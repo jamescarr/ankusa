@@ -8,12 +8,12 @@ defmodule Ankusa.Gateway.EnricherTest do
 
   use ExUnit.Case, async: false
 
-  alias Ankusa.Admin.Auth.Token
   alias Ankusa.ClaimCheck.{Reader, Stores}
   alias Ankusa.Gateway.{Authn, Cache}
+  alias Ankusa.Gateway.Authn.Token
   alias Ankusa.Gateway.Config, as: GatewayConfig
+  alias Ankusa.Gateway.Principal
   alias Ankusa.Gateway.Router
-  alias Ankusa.Principal
 
   @claim_path "/v1/claims/acme/01M39VMD8RA3C5HR4RBV67Y002"
 

@@ -11,8 +11,8 @@ defmodule Ankusa.Gateway.ObjectsRouterTest do
 
   import Ankusa.TestHelpers
 
-  alias Ankusa.Admin.Auth.Token
   alias Ankusa.BlobStore.LocalFS
+  alias Ankusa.Gateway.Authn.Token
   alias Ankusa.Gateway.Objects.Budget
   alias Ankusa.Gateway.Router
 

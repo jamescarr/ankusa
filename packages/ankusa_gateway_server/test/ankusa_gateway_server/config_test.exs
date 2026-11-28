@@ -7,7 +7,7 @@ defmodule AnkusaGatewayServer.ConfigTest do
 
   use ExUnit.Case, async: true
 
-  alias Ankusa.Admin.Auth.Token
+  alias Ankusa.Gateway.Authn.Token
   alias AnkusaGatewayServer.{Config, ConfigError}
 
   @tls_dir Path.expand("../../../ankusa/test/fixtures/tls", __DIR__)

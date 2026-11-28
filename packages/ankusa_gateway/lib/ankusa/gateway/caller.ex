@@ -48,7 +48,7 @@ defmodule Ankusa.Gateway.Caller do
 
   use GenServer
 
-  alias Ankusa.Telemetry
+  alias Ankusa.Gateway.Telemetry
 
   @tick_ms 1_000
   @backoff_window_ms 100

@@ -9,9 +9,9 @@ defmodule Ankusa.Gateway.SharingRouterTest do
 
   import Ankusa.TestHelpers
 
-  alias Ankusa.Admin.Auth.Token
   alias Ankusa.BlobStore.LocalFS
   alias Ankusa.Gateway.{ACL, Router}
+  alias Ankusa.Gateway.Authn.Token
 
   @moduletag :capture_log
   @moduletag :tmp_dir
@@ -471,12 +471,12 @@ defmodule Ankusa.Gateway.SharingRouterTest do
         }
       end
 
-      operator = Ankusa.Principal.operator()
+      operator = Ankusa.Gateway.Principal.operator()
 
       assert {:deny, _} =
                Ankusa.Gateway.Authz.decide(inst, "grants_only", request.(operator, :anonymous))
 
-      someone = Ankusa.Principal.new("someone", [])
+      someone = Ankusa.Gateway.Principal.new("someone", [])
 
       assert {:allow, %{authorizer: "grants"}} =
                Ankusa.Gateway.Authz.decide(inst, "grants_only", request.(someone, :token))

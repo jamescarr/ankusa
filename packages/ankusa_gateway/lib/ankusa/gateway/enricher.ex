@@ -39,7 +39,7 @@ defmodule Ankusa.Gateway.Enricher do
   """
 
   alias Ankusa.Gateway.{Cache, Caller, Options}
-  alias Ankusa.Principal
+  alias Ankusa.Gateway.Principal
 
   @type ctx :: %{
           instance: atom(),

@@ -9,8 +9,8 @@ defmodule Ankusa.Gateway.MetricsTest do
 
   import Ankusa.TestHelpers
 
-  alias Ankusa.Admin.Auth.Token
   alias Ankusa.ClaimCheck.Ref
+  alias Ankusa.Gateway.Authn.Token
   alias Ankusa.Gateway.Authz
   alias Ankusa.Gateway.Authz.Request
 
@@ -80,7 +80,7 @@ defmodule Ankusa.Gateway.MetricsTest do
              get(port, Ref.path(claims["a"].ref), [{"authorization", "Bearer tok"}])
 
     # One breaker transition, from the flaky authorizer.
-    principal = Ankusa.Principal.new("w", [])
+    principal = Ankusa.Gateway.Principal.new("w", [])
 
     request = %Request{
       principal: principal,

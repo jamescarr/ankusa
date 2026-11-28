@@ -10,9 +10,9 @@ defmodule Ankusa.Gateway.LinkTest do
 
   import Ankusa.TestHelpers
 
-  alias Ankusa.Admin.Auth.Token
   alias Ankusa.Gateway.ACL
   alias Ankusa.Gateway.Authn
+  alias Ankusa.Gateway.Authn.Token
   alias Ankusa.Gateway.Sharing.Link
   alias Ankusa.Gateway.Spaces
 

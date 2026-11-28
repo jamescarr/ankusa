@@ -9,11 +9,11 @@ defmodule Ankusa.Gateway.Authn.MTLS do
         "cn:reports-exporter" => %{scopes: ["claims:read", "tenant:*"], groups: ["reports"]}
       }}
 
-  A certificate offers identities in the order of
-  `Ankusa.Admin.Auth.MTLS.identities/1` (subject alternative names, then the
-  common name); the first one in the map is the principal. A request with no
-  peer certificate, or one none of whose identities is mapped, is `:skip`, so
-  a bearer authenticator later in the chain can still identify it.
+  A certificate offers identities in the order of `identities/1` (subject
+  alternative names, then the common name); the first one in the map is the
+  principal. A request with no peer certificate, or one none of whose
+  identities is mapped, is `:skip`, so a bearer authenticator later in the
+  chain can still identify it.
 
   Needs `gateway.tls` with `verify: :verify_peer` and a `cacertfile`; at most
   one per chain.
@@ -21,9 +21,11 @@ defmodule Ankusa.Gateway.Authn.MTLS do
 
   @behaviour Ankusa.Gateway.Authenticator
 
-  alias Ankusa.Admin.Auth.MTLS
   alias Ankusa.Gateway.Options
-  alias Ankusa.Principal
+  alias Ankusa.Gateway.Principal
+
+  @oid_cn {2, 5, 4, 3}
+  @oid_san {2, 5, 29, 17}
 
   @impl true
   def init!(config, key) do
@@ -104,11 +106,67 @@ defmodule Ankusa.Gateway.Authn.MTLS do
   end
 
   defp first_mapped(der, subject_map) do
-    Enum.find_value(MTLS.identities(der), fn identity ->
+    Enum.find_value(identities(der), fn identity ->
       case subject_map do
         %{^identity => entry} -> {identity, entry}
         _ -> nil
       end
     end)
   end
+
+  @doc """
+  The identities a DER certificate offers, in lookup order: subject alternative
+  names, then the common name. `[]` for a certificate that cannot be parsed.
+  """
+  @spec identities(binary()) :: [String.t()]
+  def identities(der) do
+    {:OTPCertificate,
+     {:OTPTBSCertificate, _v, _serial, _tbs_sig, _issuer, _validity, subject, _spki, _iuid, _suid,
+      extensions}, _alg, _cert_sig} =
+      :public_key.pkix_decode_cert(der, :otp)
+
+    sans(extensions) ++ common_names(subject)
+  rescue
+    _ -> []
+  catch
+    _, _ -> []
+  end
+
+  defp sans(:asn1_NOVALUE), do: []
+
+  defp sans(extensions) do
+    for {:Extension, @oid_san, _critical, names} <- extensions,
+        name <- names,
+        identity = san(name),
+        do: identity
+  end
+
+  defp san({:dNSName, name}), do: "dns:" <> to_string(name)
+  defp san({:rfc822Name, name}), do: "email:" <> to_string(name)
+  defp san({:uniformResourceIdentifier, uri}), do: "uri:" <> to_string(uri)
+
+  defp san({:iPAddress, bytes}) when byte_size(bytes) in [4, 16] do
+    "ip:" <> (bytes |> ip_tuple() |> :inet.ntoa() |> to_string())
+  end
+
+  defp san(_other), do: nil
+
+  defp ip_tuple(<<a, b, c, d>>), do: {a, b, c, d}
+
+  defp ip_tuple(<<a::16, b::16, c::16, d::16, e::16, f::16, g::16, h::16>>),
+    do: {a, b, c, d, e, f, g, h}
+
+  defp common_names({:rdnSequence, rdns}) do
+    for rdn <- rdns,
+        {:AttributeTypeAndValue, @oid_cn, value} <- rdn,
+        name = directory_string(value),
+        do: "cn:" <> name
+  end
+
+  defp directory_string({tag, value}) when tag in [:utf8String, :printableString, :teletexString],
+    do: to_string(value)
+
+  defp directory_string(value) when is_binary(value), do: value
+  defp directory_string(value) when is_list(value), do: to_string(value)
+  defp directory_string(_other), do: nil
 end

@@ -14,7 +14,7 @@ defmodule Ankusa.Gateway.Authz.OpenFGATest do
 
   alias Ankusa.Gateway.Authz
   alias Ankusa.Gateway.Authz.{OpenFGA, Request}
-  alias Ankusa.Principal
+  alias Ankusa.Gateway.Principal
 
   @key "gateway.authz.authorizers.fga"
 

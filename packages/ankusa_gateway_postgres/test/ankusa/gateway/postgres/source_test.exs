@@ -16,7 +16,7 @@ defmodule Ankusa.Gateway.Postgres.SourceTest do
   alias Ankusa.Gateway.Authz.{Request, Table}
   alias Ankusa.Gateway.Authz.Table.Snapshot
   alias Ankusa.Gateway.Postgres.Source
-  alias Ankusa.Principal
+  alias Ankusa.Gateway.Principal
 
   @key "gateway.authz.authorizers.team"
 

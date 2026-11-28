@@ -576,7 +576,7 @@ defmodule Ankusa.Gateway.Authz.OpenFGA do
   end
 
   defp fresh_request_id do
-    Ankusa.ULID.encode(
+    Ankusa.Gateway.ULID.encode(
       <<System.system_time(:millisecond)::48, :crypto.strong_rand_bytes(10)::binary>>
     )
   end

@@ -28,12 +28,11 @@ defmodule Ankusa.Gateway.Sharing do
 
   require Logger
 
-  alias Ankusa.Audit.Context
-  alias Ankusa.Gateway.{ACL, Authz, Config, Spaces}
+  alias Ankusa.Gateway.{ACL, Authz, Config, Http, Spaces, Telemetry}
   alias Ankusa.Gateway.ACL.Store
   alias Ankusa.Gateway.Authz.Request
+  alias Ankusa.Gateway.RequestContext
   alias Ankusa.Gateway.Sharing.Link
-  alias Ankusa.{Http, Telemetry}
 
   @max_body 65_536
   @max_subject 512
@@ -255,7 +254,7 @@ defmodule Ankusa.Gateway.Sharing do
   # ── bodies ──────────────────────────────────────────────────────────────────
 
   defp body(conn) do
-    read_opts = Http.read_opts(Ankusa.config(instance(conn)))
+    read_opts = Http.read_opts(Ankusa.config(instance(conn)).listener)
 
     case Http.read_body_limited(conn, @max_body, read_opts) do
       {:ok, body, conn} ->
@@ -424,7 +423,7 @@ defmodule Ankusa.Gateway.Sharing do
 
   defp write_record(conn, gateway, space, {kind, key}, fields) do
     {module, _opts} = space.store
-    context = Context.from_conn(conn)
+    context = RequestContext.from_conn(conn)
     id = ACL.ulid()
     now_ms = System.os_time(:millisecond)
     date = now_ms |> DateTime.from_unix!(:millisecond) |> DateTime.to_date() |> Date.to_iso8601()

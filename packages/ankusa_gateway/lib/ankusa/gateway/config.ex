@@ -19,8 +19,8 @@ defmodule Ankusa.Gateway.Config do
   | --- | --- | --- |
   | `instance` | `:default` | the core instance it runs beside |
   | `port` | `4001` | 0..65535 |
-  | `ip` | `"127.0.0.1"` | the address it binds (`Ankusa.Config.listen_ip!/2`) |
-  | `tls` | `nil` | a TLS block shaped like `listener.tls` (`Ankusa.Listener.normalize_tls!/2`) |
+  | `ip` | `"127.0.0.1"` | the address it binds (`Ankusa.Gateway.Listener.listen_ip!/2`) |
+  | `tls` | `nil` | a TLS block shaped like `listener.tls` (`Ankusa.Gateway.Listener.normalize_tls!/2`) |
   | `max_concurrent_requests` | `1024` | requests served at once on this node; `0` = no cap |
   | `auth.allow_insecure` | `false` | allow an empty chain on a non-loopback `ip` |
   | `auth.authenticators` | `[]` | the chain, at most 8, at most one `mtls` |
@@ -246,8 +246,8 @@ defmodule Ankusa.Gateway.Config do
     end
 
     ip = Map.get(given, :ip, base.ip)
-    address = Ankusa.Config.listen_ip!(ip, "gateway.ip")
-    tls = Ankusa.Listener.normalize_tls!(Map.get(given, :tls), "gateway.tls")
+    address = Ankusa.Gateway.Listener.listen_ip!(ip, "gateway.ip")
+    tls = Ankusa.Gateway.Listener.normalize_tls!(Map.get(given, :tls), "gateway.tls")
 
     authz = given |> Map.get(:authz, %{}) |> section!("gateway.authz", @authz_keys)
     sharing = sharing!(Map.get(given, :sharing, %{}))
@@ -342,13 +342,13 @@ defmodule Ankusa.Gateway.Config do
 
   @doc """
   A JSON-encodable view of `config` safe to print: closed-mode redaction
-  (`Ankusa.Admin.Redact.closed_view/2`), so every string it is not told to
+  (`Ankusa.Gateway.Redact.closed_view/2`), so every string it is not told to
   show (a token's hash, a static key, a secret option of a custom
   authorizer) is `"[REDACTED]"`.
   """
   @spec redact(t()) :: map()
   def redact(%__MODULE__{} = config),
-    do: Ankusa.Admin.Redact.closed_view(Map.from_struct(config), @shown)
+    do: Ankusa.Gateway.Redact.closed_view(Map.from_struct(config), @shown)
 
   # ── auth ────────────────────────────────────────────────────────────────────
 

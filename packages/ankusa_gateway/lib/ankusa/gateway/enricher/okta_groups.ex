@@ -23,9 +23,8 @@ defmodule Ankusa.Gateway.Enricher.OktaGroups do
 
   @behaviour Ankusa.Gateway.Enricher
 
-  alias Ankusa.Gateway.{Enricher, Options, Template}
+  alias Ankusa.Gateway.{Enricher, Options, Principal, Template}
   alias Ankusa.HttpClient
-  alias Ankusa.Principal
 
   @own_keys [:domain, :api_token, :user_id, :max_groups, :req_options]
   @domain ~r/\A[a-z0-9.-]+\z/

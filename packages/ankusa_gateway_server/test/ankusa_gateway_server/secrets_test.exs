@@ -14,7 +14,7 @@ defmodule AnkusaGatewayServer.SecretsTest do
 
   import ExUnit.CaptureLog
 
-  alias Ankusa.Admin.Auth.Token
+  alias Ankusa.Gateway.Authn.Token
   alias AnkusaGatewayServer.{Config, ConfigError, Secrets}
 
   @moduletag capture_log: true

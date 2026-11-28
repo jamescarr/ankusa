@@ -15,7 +15,7 @@ defmodule Ankusa.Gateway.GrantsTest do
   alias Ankusa.Gateway.ACL.Store
   alias Ankusa.Gateway.{Authn, Authz}
   alias Ankusa.Gateway.Authz.Request
-  alias Ankusa.Principal
+  alias Ankusa.Gateway.Principal
 
   @moduletag :capture_log
   @moduletag :tmp_dir

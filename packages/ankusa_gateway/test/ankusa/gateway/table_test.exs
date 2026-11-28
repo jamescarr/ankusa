@@ -17,8 +17,8 @@ defmodule Ankusa.Gateway.Authz.TableTest do
   alias Ankusa.Gateway.Authz.Table
   alias Ankusa.Gateway.Authz.Table.Snapshot
   alias Ankusa.Gateway.Health
+  alias Ankusa.Gateway.Principal
   alias Ankusa.Gateway.Router
-  alias Ankusa.Principal
 
   defmodule Stub do
     @moduledoc false

@@ -9,7 +9,7 @@ defmodule AnkusaGatewayServer.ApplicationTest do
 
   import ExUnit.CaptureLog
 
-  alias Ankusa.Admin.Auth.Token
+  alias Ankusa.Gateway.Authn.Token
   alias AnkusaGatewayServer.LogFormatter
 
   @moduletag :capture_log

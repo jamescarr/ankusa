@@ -51,7 +51,7 @@ defmodule Ankusa.Gateway.Template do
   """
 
   alias Ankusa.Gateway.Authz.Request
-  alias Ankusa.Principal
+  alias Ankusa.Gateway.Principal
 
   defstruct parts: [], url?: false
 

@@ -26,7 +26,7 @@ defmodule Ankusa.Gateway.ACL do
   """
 
   alias Ankusa.Gateway.Authz.Request
-  alias Ankusa.Principal
+  alias Ankusa.Gateway.Principal
 
   @actions [:read, :write, :delete, :list, :share]
   @action_names Map.new(@actions, &{Atom.to_string(&1), &1})
@@ -80,7 +80,7 @@ defmodule Ankusa.Gateway.ACL do
   @spec ulid() :: String.t()
   def ulid,
     do:
-      Ankusa.ULID.encode(
+      Ankusa.Gateway.ULID.encode(
         <<System.system_time(:millisecond)::48, :crypto.strong_rand_bytes(10)::binary>>
       )
 

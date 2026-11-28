@@ -8,7 +8,7 @@ defmodule Ankusa.Gateway.Authz.RulesTest do
   use ExUnit.Case, async: true
 
   alias Ankusa.Gateway.Authz.{Request, Rules}
-  alias Ankusa.Principal
+  alias Ankusa.Gateway.Principal
 
   @key "gateway.authz.authorizers.team"
 

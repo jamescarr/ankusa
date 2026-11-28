@@ -11,7 +11,7 @@ defmodule Ankusa.Gateway.IntrospectionTest do
   alias Ankusa.Gateway.Authn
   alias Ankusa.Gateway.Cache
   alias Ankusa.Gateway.Config, as: GatewayConfig
-  alias Ankusa.Principal
+  alias Ankusa.Gateway.Principal
 
   @identity "https://idp.test/oauth2/v1/introspect"
   @token "opaque-access-token"

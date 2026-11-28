@@ -12,8 +12,8 @@ defmodule Ankusa.Gateway.TemplateTest do
   import StreamData
 
   alias Ankusa.Gateway.Authz.Request
+  alias Ankusa.Gateway.Principal
   alias Ankusa.Gateway.Template
-  alias Ankusa.Principal
 
   @label "gateway.authz.authorizers.team.rules[0].when.groups_any[0]"
   @all_roots ~w(principal claims action kind space key tenant vars)

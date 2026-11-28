@@ -12,12 +12,12 @@ defmodule Ankusa.Gateway.Authz.HttpAuthorizerTest do
 
   import Ankusa.TestHelpers
 
-  alias Ankusa.Admin.Auth.Token
   alias Ankusa.BlobStore.LocalFS
+  alias Ankusa.Gateway.Authn.Token
   alias Ankusa.Gateway.Authz
   alias Ankusa.Gateway.Authz.{Http, Request}
+  alias Ankusa.Gateway.Principal
   alias Ankusa.Gateway.Router
-  alias Ankusa.Principal
 
   @key "gateway.authz.authorizers.pdp"
 

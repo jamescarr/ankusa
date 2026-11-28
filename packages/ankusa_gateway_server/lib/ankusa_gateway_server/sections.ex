@@ -205,9 +205,9 @@ defmodule AnkusaGatewayServer.Sections do
 
   # ── control-plane auth ──────────────────────────────────────────────────────
 
-  # A control plane's `auth` block (`Ankusa.Admin.Auth`), or nil. Core checks
-  # what has to go together: a mode needs its own block, and `mode: none` is
-  # only accepted on loopback.
+  # A control plane's `auth` block, or nil. The core config checks what has to
+  # go together: a mode needs its own block, and `mode: none` is only accepted
+  # on loopback.
   def auth_opt(parent, path) do
     case parent["auth"] do
       nil ->
@@ -268,7 +268,7 @@ defmodule AnkusaGatewayServer.Sections do
         if plain == "",
           do: raise(ConfigError, message: "#{render_path(path ++ ["token"])}: must not be empty")
 
-        Ankusa.Admin.Auth.Token.hash(plain)
+        Ankusa.Gateway.Authn.Token.hash(plain)
 
       {nil, hex} ->
         expect_string(hex, path ++ ["sha256"])

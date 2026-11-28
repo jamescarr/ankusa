@@ -24,7 +24,7 @@ defmodule Ankusa.Gateway.Authz.Table.Snapshot do
   use GenServer
 
   alias Ankusa.Gateway.Authz.Table
-  alias Ankusa.Telemetry
+  alias Ankusa.Gateway.Telemetry
 
   @drop_delay_ms 1_000
   @load_deadline_ms 300_000

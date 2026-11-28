@@ -12,7 +12,7 @@ defmodule Ankusa.Gateway.Gauges do
 
   alias Ankusa.Gateway.Cache
   alias Ankusa.Gateway.Objects.Budget
-  alias Ankusa.Telemetry
+  alias Ankusa.Gateway.Telemetry
 
   @interval_ms 5_000
   @caches [:authn, :authz, :acl]

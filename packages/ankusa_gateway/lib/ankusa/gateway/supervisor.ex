@@ -18,8 +18,9 @@ defmodule Ankusa.Gateway.Supervisor do
        (`Ankusa.ClaimCheck.Reader`, always: it owns the request gate),
        `Ankusa.Gateway.Gauges`, and the listener, last.
 
-  The listener takes core's `listener.*` limits (`Ankusa.Listener.bandit_options/3`)
-  with `gateway.tls`, `gateway.ip` and `gateway.port`.
+  The listener takes the gateway `listener.*` limits
+  (`Ankusa.Gateway.Listener.bandit_options/3`) with `gateway.tls`, `gateway.ip`
+  and `gateway.port`.
 
   The instance must be running: `init/1` raises otherwise.
   """
@@ -98,7 +99,7 @@ defmodule Ankusa.Gateway.Supervisor do
     if realms == %{},
       do: [],
       else: [
-        {Ankusa.Admin.Auth.JWT.Keys,
+        {Ankusa.Gateway.Authn.JWT.Keys,
          instance: instance, server: Authn.JWT.keys_server(), realms: realms}
       ]
   end
@@ -182,10 +183,10 @@ defmodule Ankusa.Gateway.Supervisor do
   defp listener(config, %Config{} = gateway) do
     Supervisor.child_spec(
       {Bandit,
-       Ankusa.Listener.bandit_options(config, gateway.tls) ++
+       Ankusa.Gateway.Listener.bandit_options(config.listener, gateway.tls) ++
          [
            plug: {Ankusa.Gateway.Router, [instance: gateway.instance]},
-           ip: Ankusa.Config.listen_ip!(gateway.ip, "gateway.ip"),
+           ip: Ankusa.Gateway.Listener.listen_ip!(gateway.ip, "gateway.ip"),
            port: gateway.port
          ]},
       id: Ankusa.Gateway.Router
@@ -230,5 +231,5 @@ defmodule Ankusa.Gateway.Supervisor do
   end
 
   defp address(%Config{ip: ip, port: port}),
-    do: "#{:inet.ntoa(Ankusa.Config.listen_ip!(ip, "gateway.ip"))}:#{port}"
+    do: "#{:inet.ntoa(Ankusa.Gateway.Listener.listen_ip!(ip, "gateway.ip"))}:#{port}"
 end

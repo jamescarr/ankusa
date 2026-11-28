@@ -30,7 +30,8 @@ defmodule Ankusa.Gateway.ClaimsRouterTest do
   defp put_gateway(inst, fun),
     do: Ankusa.Gateway.put_config(fun.(Ankusa.Gateway.config(inst)))
 
-  defp token(id, scopes), do: %{id: id, sha256: Ankusa.Admin.Auth.Token.hash(id), scopes: scopes}
+  defp token(id, scopes),
+    do: %{id: id, sha256: Ankusa.Gateway.Authn.Token.hash(id), scopes: scopes}
 
   defp with_tokens(inst, tokens, opts \\ []) do
     Ankusa.Gateway.put_config(

@@ -89,10 +89,10 @@ defmodule AnkusaGateway.MixProject do
         {:async_api_spex, path: "../async_api_spex", override: true}
       ]
     else
-      # `~> 0.8`: the first core release with the gateway's seams
-      # (`Ankusa.Admin.Auth.JWT.verify/5`, named key realms, `metrics.extra`,
-      # `Ankusa.Admin.Redact.closed_view/2`) and without the `:claim_check` role
-      # and `Ankusa.ClaimCheck.Router`. Publish core first.
+      # `~> 0.8`: the first core release with the gateway's seams (the JWT
+      # verifier, named key realms, `metrics.extra`, the closed-view redaction)
+      # and without the `:claim_check` role and `Ankusa.ClaimCheck.Router`.
+      # Publish core first.
       [{:ankusa, "~> 0.8"}]
     end
   end

@@ -103,9 +103,8 @@ defmodule Ankusa.Gateway.Authz.Http do
   @behaviour Ankusa.Gateway.Authorizer
 
   alias Ankusa.Gateway.Authz.{Remote, Request}
-  alias Ankusa.Gateway.{Options, Template}
+  alias Ankusa.Gateway.{Options, Principal, Template}
   alias Ankusa.HttpClient
-  alias Ankusa.Principal
 
   @actions [:read, :write, :delete, :list, :share]
   @action_names Enum.map(@actions, &Atom.to_string/1)
@@ -801,7 +800,7 @@ defmodule Ankusa.Gateway.Authz.Http do
   defp request_id(_request), do: fresh_request_id()
 
   defp fresh_request_id do
-    Ankusa.ULID.encode(
+    Ankusa.Gateway.ULID.encode(
       <<System.system_time(:millisecond)::48, :crypto.strong_rand_bytes(10)::binary>>
     )
   end

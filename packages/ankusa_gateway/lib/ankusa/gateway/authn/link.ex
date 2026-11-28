@@ -21,9 +21,8 @@ defmodule Ankusa.Gateway.Authn.Link do
 
   @behaviour Ankusa.Gateway.Authenticator
 
-  alias Ankusa.Gateway.{ACL, Spaces}
+  alias Ankusa.Gateway.{ACL, Principal, Spaces}
   alias Ankusa.Gateway.Sharing.Link
-  alias Ankusa.Principal
 
   @impl true
   def init!(sharing, _key), do: %{signing_keys: Map.fetch!(sharing, :signing_keys)}

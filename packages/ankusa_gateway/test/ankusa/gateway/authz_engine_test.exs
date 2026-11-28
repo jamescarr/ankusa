@@ -13,7 +13,7 @@ defmodule Ankusa.Gateway.AuthzEngineTest do
 
   alias Ankusa.Gateway.{Authn, Authz, Cache}
   alias Ankusa.Gateway.Authz.Request
-  alias Ankusa.Principal
+  alias Ankusa.Gateway.Principal
 
   defmodule Stub do
     @moduledoc false

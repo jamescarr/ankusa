@@ -6,10 +6,10 @@ defmodule Ankusa.Gateway.AuthnTest do
 
   use ExUnit.Case, async: false
 
-  alias Ankusa.Admin.Auth.Token
   alias Ankusa.Gateway.Authn
+  alias Ankusa.Gateway.Authn.Token
   alias Ankusa.Gateway.Config, as: GatewayConfig
-  alias Ankusa.Principal
+  alias Ankusa.Gateway.Principal
 
   @tls_dir Path.expand("../../../../ankusa/test/fixtures/tls", __DIR__)
   @first "https://first.test/"
@@ -140,7 +140,7 @@ defmodule Ankusa.Gateway.AuthnTest do
 
       def authenticate(_conn, _ctx) do
         send(self(), :spy_asked)
-        {:ok, Ankusa.Principal.operator(), nil}
+        {:ok, Ankusa.Gateway.Principal.operator(), nil}
       end
     end
 

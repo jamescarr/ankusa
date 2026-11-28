@@ -35,7 +35,7 @@ defmodule Ankusa.Gateway.Authenticator do
   @doc "The bytes this authenticator would judge, or `:none` when the request carries none in its form."
   @callback credential(Plug.Conn.t(), ctx()) :: {:ok, binary()} | :none
   @callback authenticate(Plug.Conn.t(), ctx()) ::
-              {:ok, Ankusa.Principal.t(), expires_at :: pos_integer() | nil}
+              {:ok, Ankusa.Gateway.Principal.t(), expires_at :: pos_integer() | nil}
               | :skip
               | {:error, :unauthenticated}
               | {:error, :link_expired}

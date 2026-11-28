@@ -246,7 +246,11 @@ inst =
 
 bare = B.start("bare", auth: %{authenticators: []})
 
-principal = %{Ankusa.Principal.new("alice", ["claims:read"], ["acme"]) | groups: B.groups()}
+principal = %{
+  Ankusa.Gateway.Principal.new("alice", ["claims:read"], ["acme"])
+  | groups: B.groups()
+}
+
 request = B.request(principal, :jwt)
 
 {:allow, _} = Authz.decide(inst, "rules", request)

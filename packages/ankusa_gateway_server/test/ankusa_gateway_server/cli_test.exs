@@ -8,7 +8,7 @@ defmodule AnkusaGatewayServer.CLITest do
 
   use ExUnit.Case, async: true
 
-  alias Ankusa.Admin.Auth.Token
+  alias Ankusa.Gateway.Authn.Token
   alias AnkusaGatewayServer.{CLI, Config}
 
   defp load!(yaml) do

@@ -28,7 +28,7 @@ defmodule Ankusa.Gateway.Sharing.Link do
   @spec valid?([String.t()], String.t(), String.t(), String.t(), String.t()) :: boolean()
   def valid?(keys, space, grant_id, exp, sig) do
     canonical = canonical(space, grant_id, exp)
-    Enum.any?(keys, &Ankusa.Verifier.secure_compare(mac(&1, canonical), sig))
+    Enum.any?(keys, &Plug.Crypto.secure_compare(mac(&1, canonical), sig))
   end
 
   defp mac(key, data),

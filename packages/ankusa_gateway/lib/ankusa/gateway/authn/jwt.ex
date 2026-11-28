@@ -1,15 +1,15 @@
 defmodule Ankusa.Gateway.Authn.JWT do
   @moduledoc """
-  OIDC / OAuth2 access tokens (`type: :jwt`), verified with core's
-  `Ankusa.Admin.Auth.JWT.verify/5` (asymmetric signature by a key of the set,
-  `iss`, `aud`, `exp`, `nbf`, `sub`):
+  OIDC / OAuth2 access tokens (`type: :jwt`), verified with
+  `Ankusa.Gateway.Authn.JWT.Verifier` (asymmetric signature by a key of the
+  set, `iss`, `aud`, `exp`, `nbf`, `sub`):
 
       %{type: :jwt, issuer: "https://login.example.com/", audience: "ankusa",
         jwks_url: "https://login.example.com/.well-known/jwks.json"}
 
   | Key | Default | |
   | --- | --- | --- |
-  | `issuer`, `audience` | required | as `Ankusa.Admin.Auth.JWT` |
+  | `issuer`, `audience` | required | the token's `iss`, and its `aud` |
   | `jwks_url`, `keys` | one required | https (or http to loopback); static public keys |
   | `refresh_ms`, `min_refresh_ms`, `leeway_s` | `300000`, `10000`, `30` | |
   | `scope_claim`, `tenants_claim` | `"scope"`, `"ankusa_tenants"` | the principal's scopes and tenants |
@@ -24,13 +24,14 @@ defmodule Ankusa.Gateway.Authn.JWT do
   an `alice`: the principal id is what grants and table rows name.
 
   The keys of every `jwt` authenticator of the chain live in one
-  `Ankusa.Admin.Auth.JWT.Keys` server the gateway starts (`server:
+  `Ankusa.Gateway.Authn.JWT.Keys` server the gateway starts (`server:
   :gateway_auth_keys`), one realm per authenticator, keyed by its index.
   """
 
   @behaviour Ankusa.Gateway.Authenticator
 
-  alias Ankusa.Admin.Auth
+  alias Ankusa.Gateway.Authn
+  alias Ankusa.Gateway.Authn.JWT.Verifier
   alias Ankusa.Gateway.Options
 
   @core_keys [
@@ -54,14 +55,14 @@ defmodule Ankusa.Gateway.Authn.JWT do
   @spec keys() :: [atom()]
   def keys, do: @core_keys ++ @own_keys
 
-  @doc "The `Ankusa.Admin.Auth.JWT.Keys` server every `jwt` authenticator's keys live in."
+  @doc "The `Ankusa.Gateway.Authn.JWT.Keys` server every `jwt` authenticator's keys live in."
   @spec keys_server() :: atom()
   def keys_server, do: :gateway_auth_keys
 
   @impl true
   def init!(config, key) do
     Options.unknown_keys!(config, @core_keys ++ @own_keys, key)
-    jwt = Auth.jwt_block!(Map.take(config, @core_keys), key)
+    jwt = Verifier.jwt_block!(Map.take(config, @core_keys), key)
 
     groups_claim =
       Options.string!(Map.get(config, :groups_claim, "groups"), "#{key}.groups_claim")
@@ -86,7 +87,7 @@ defmodule Ankusa.Gateway.Authn.JWT do
 
   @impl true
   def credential(conn, %{config: %{header: "authorization"}}) do
-    case Auth.bearer(conn) do
+    case Authn.bearer(conn) do
       {:ok, token} -> {:ok, token}
       :error -> :none
     end
@@ -110,8 +111,8 @@ defmodule Ankusa.Gateway.Authn.JWT do
   end
 
   defp verified(token, jwt, instance, index) do
-    with {:ok, claims} <- Ankusa.Admin.Auth.JWT.verify(token, jwt, instance, index, keys_server()),
-         {:ok, principal} <- Ankusa.Admin.Auth.JWT.principal(claims, jwt) do
+    with {:ok, claims} <- Verifier.verify(token, jwt, instance, index, keys_server()),
+         {:ok, principal} <- Verifier.principal(claims, jwt) do
       principal = %{
         principal
         | id: jwt.subject_prefix <> principal.id,

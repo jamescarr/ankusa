@@ -4,7 +4,7 @@ defmodule Ankusa.Gateway.Authn do
   `gateway.auth.authenticators` (see `Ankusa.Gateway.Authenticator`) for every
   route but `GET /health` and `GET /ready`, and assigns
 
-    * `principal` — the `Ankusa.Principal` the first accepting authenticator
+    * `principal` — the `Ankusa.Gateway.Principal` the first accepting authenticator
       returned;
     * `principal_via` — the `type` of that authenticator (`:token`, `:jwt`,
       `:mtls`, ...; a custom authenticator's module), or `:anonymous` for the
@@ -21,7 +21,7 @@ defmodule Ankusa.Gateway.Authn do
   realm="ankusa"`, as is an authenticator's refusal; one that could not decide
   is `503 {"error":"auth_unavailable"}` with a `retry-after` of 1 to 3 seconds.
 
-  An empty chain hands every request `Ankusa.Principal.operator/0` (every
+  An empty chain hands every request `Ankusa.Gateway.Principal.operator/0` (every
   scope, every tenant); `Ankusa.Gateway.Config` only accepts it on loopback or
   with `auth.allow_insecure: true`. With `gateway.sharing.enabled` the chain
   ends with the share-link authenticator (`Ankusa.Gateway.Authn.Link`); a
@@ -60,12 +60,12 @@ defmodule Ankusa.Gateway.Authn do
 
   import Plug.Conn
 
-  alias Ankusa.Gateway.{Authenticator, Cache, Caller, Enricher}
-  alias Ankusa.{Http, Principal, Telemetry}
+  alias Ankusa.Gateway.{Authenticator, Cache, Caller, Enricher, Http, Principal, Telemetry}
 
   @exempt [["health"], ["ready"]]
   @challenge ~s(Bearer realm="ankusa")
   @max_credential_bytes 16_384
+  @max_token_bytes 8_192
   @max_groups 1_000
 
   @impl true
@@ -119,6 +119,25 @@ defmodule Ankusa.Gateway.Authn do
   def subject_key(via, %Principal{} = p) do
     term = {via, p.id, p.scopes, p.tenants, p.groups, p.claims}
     binary_part(:crypto.hash(:sha256, :erlang.term_to_binary(term, [:deterministic])), 0, 16)
+  end
+
+  @doc """
+  The bearer token of `conn`: exactly one `Authorization: Bearer <token>`
+  header, the scheme matched case-insensitively. A bare or oversized token, a
+  second header, or another scheme is `:error`.
+  """
+  @spec bearer(Plug.Conn.t()) :: {:ok, binary()} | :error
+  def bearer(conn) do
+    case get_req_header(conn, "authorization") do
+      [<<scheme::binary-size(6), " ", token::binary>>]
+      when byte_size(token) in 1..@max_token_bytes ->
+        if String.downcase(scheme) == "bearer" and not String.contains?(token, " "),
+          do: {:ok, token},
+          else: :error
+
+      _ ->
+        :error
+    end
   end
 
   defp result_tag({:ok, _principal, _via, _key}), do: :ok

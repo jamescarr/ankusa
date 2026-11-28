@@ -11,7 +11,7 @@ defmodule Ankusa.Gateway.Authz.Scopes do
   @behaviour Ankusa.Gateway.Authorizer
 
   alias Ankusa.Gateway.Authz.Request
-  alias Ankusa.Principal
+  alias Ankusa.Gateway.Principal
 
   @impl true
   def init!(_opts, _key), do: %{}

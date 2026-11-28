@@ -62,16 +62,16 @@ defmodule Ankusa.Gateway.Metrics do
     [
       counter(
         "ankusa.gateway.requests.total",
-        Ankusa.Metrics.scope(instance,
+        scope(instance,
           event_name: [:ankusa, :gateway, :request],
           tags: [:instance, :api, :status]
         )
       ),
       distribution(
         "ankusa.gateway.request.duration.seconds",
-        Ankusa.Metrics.scope(instance,
+        scope(instance,
           event_name: [:ankusa, :gateway, :request],
-          measurement: &Ankusa.Metrics.duration_seconds/1,
+          measurement: &duration_seconds/1,
           unit: :second,
           tags: [:instance, :api],
           reporter_options: [buckets: @seconds_buckets]
@@ -79,23 +79,23 @@ defmodule Ankusa.Gateway.Metrics do
       ),
       counter(
         "ankusa.gateway.authn.total",
-        Ankusa.Metrics.scope(instance,
+        scope(instance,
           event_name: [:ankusa, :gateway, :authn],
           tags: [:instance, :authenticator, :result, :cached]
         )
       ),
       counter(
         "ankusa.gateway.authz.decisions.total",
-        Ankusa.Metrics.scope(instance,
+        scope(instance,
           event_name: [:ankusa, :gateway, :authz],
           tags: [:instance, :policy, :action, :decision, :cached]
         )
       ),
       distribution(
         "ankusa.gateway.authz.duration.seconds",
-        Ankusa.Metrics.scope(instance,
+        scope(instance,
           event_name: [:ankusa, :gateway, :authz],
-          measurement: &Ankusa.Metrics.duration_seconds/1,
+          measurement: &duration_seconds/1,
           unit: :second,
           tags: [:instance, :policy],
           reporter_options: [buckets: @authz_buckets]
@@ -103,16 +103,16 @@ defmodule Ankusa.Gateway.Metrics do
       ),
       counter(
         "ankusa.gateway.calls.total",
-        Ankusa.Metrics.scope(instance,
+        scope(instance,
           event_name: [:ankusa, :gateway, :call],
           tags: [:instance, :caller, :result]
         )
       ),
       distribution(
         "ankusa.gateway.call.duration.seconds",
-        Ankusa.Metrics.scope(instance,
+        scope(instance,
           event_name: [:ankusa, :gateway, :call],
-          measurement: &Ankusa.Metrics.duration_seconds/1,
+          measurement: &duration_seconds/1,
           unit: :second,
           tags: [:instance, :caller],
           reporter_options: [buckets: @seconds_buckets]
@@ -120,14 +120,14 @@ defmodule Ankusa.Gateway.Metrics do
       ),
       counter(
         "ankusa.gateway.shares.total",
-        Ankusa.Metrics.scope(instance,
+        scope(instance,
           event_name: [:ankusa, :gateway, :share],
           tags: [:instance, :action, :result]
         )
       ),
       counter(
         "ankusa.gateway.caller.breaker.transitions.total",
-        Ankusa.Metrics.scope(instance,
+        scope(instance,
           event_name: [:ankusa, :gateway, :caller_breaker],
           tags: [:instance, :caller, :state]
         )
@@ -138,7 +138,7 @@ defmodule Ankusa.Gateway.Metrics do
       [
         last_value(
           "ankusa.gateway.objects.inflight.bytes",
-          Ankusa.Metrics.scope(instance,
+          scope(instance,
             event_name: [:ankusa, :gateway, :objects_state],
             measurement: :inflight_bytes,
             tags: [:instance]
@@ -151,7 +151,7 @@ defmodule Ankusa.Gateway.Metrics do
     [
       counter(
         "ankusa.gateway.table.refreshes.total",
-        Ankusa.Metrics.scope(instance,
+        scope(instance,
           event_name: [:ankusa, :gateway, :table_refresh],
           tags: [:instance, :authorizer, :result]
         )
@@ -160,7 +160,7 @@ defmodule Ankusa.Gateway.Metrics do
       for measurement <- [:rows, :bytes] do
         last_value(
           "ankusa.gateway.table.#{measurement}",
-          Ankusa.Metrics.scope(instance,
+          scope(instance,
             event_name: [:ankusa, :gateway, :table_refresh],
             measurement: measurement,
             tags: [:instance, :authorizer]
@@ -173,7 +173,7 @@ defmodule Ankusa.Gateway.Metrics do
     for measurement <- [:limit, :inflight, :queued] do
       last_value(
         "ankusa.gateway.caller.#{measurement}",
-        Ankusa.Metrics.scope(instance,
+        scope(instance,
           event_name: [:ankusa, :gateway, :caller_state],
           measurement: measurement,
           tags: [:instance, :caller]
@@ -186,12 +186,53 @@ defmodule Ankusa.Gateway.Metrics do
     for measurement <- [:entries, :bytes] do
       last_value(
         "ankusa.gateway.cache.#{measurement}",
-        Ankusa.Metrics.scope(instance,
+        scope(instance,
           event_name: [:ankusa, :gateway, :cache_state],
           measurement: measurement,
           tags: [:instance, :cache]
         )
       )
     end
+  end
+
+  @doc """
+  The options every definition of `instance` shares, for a `metrics.extra`
+  module: only events whose `:instance` metadata is `instance` (ANDed with
+  `opts[:keep]`), and label values normalized to bounded strings.
+  """
+  @spec scope(atom(), keyword()) :: keyword()
+  def scope(instance, opts), do: scoped(&(&1[:instance] == instance), opts)
+
+  # What every definition shares: only this instance's events (ANDed with a
+  # metric's own `:keep`), and bounded label values.
+  defp scoped(own, opts) do
+    keep =
+      case opts[:keep] do
+        nil -> own
+        keep -> &(own.(&1) and keep.(&1))
+      end
+
+    Keyword.merge(opts, keep: keep, tag_values: &normalize/1)
+  end
+
+  # `Telemetry.Metrics` calls this with the whole metadata map.
+  defp normalize(meta), do: Map.new(meta, fn {k, v} -> {k, normalize_value(v)} end)
+
+  defp normalize_value(v) when is_binary(v), do: v
+
+  defp normalize_value(v) when is_atom(v) do
+    case Atom.to_string(v) do
+      "Elixir." <> _ -> inspect(v)
+      _ -> v
+    end
+  end
+
+  defp normalize_value({tag, _rest}), do: tag
+  defp normalize_value(v) when is_integer(v), do: Integer.to_string(v)
+  defp normalize_value(_other), do: :other
+
+  @doc false
+  def duration_seconds(%{duration: native}) when is_integer(native) do
+    System.convert_time_unit(native, :native, :microsecond) / 1_000_000
   end
 end

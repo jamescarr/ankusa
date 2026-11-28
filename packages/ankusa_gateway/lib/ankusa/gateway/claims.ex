@@ -55,10 +55,11 @@ defmodule Ankusa.Gateway.Claims do
   With `gateway.claims.enabled: false` every claim route is `404`.
   """
 
-  alias Ankusa.{ClaimCheck, Http, Telemetry}
+  alias Ankusa.ClaimCheck
   alias Ankusa.ClaimCheck.{Reader, Ref}
   alias Ankusa.Gateway.{Authz, Range}
   alias Ankusa.Gateway.Authz.Request
+  alias Ankusa.Gateway.{Http, Telemetry}
 
   @cache_control "private, max-age=31536000, immutable"
 
