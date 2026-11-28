@@ -31,5 +31,5 @@ def resolve_body(message: dict) -> bytes:
 ```
 
 SDK README: https://github.com/jamescarr/ankusa/blob/main/packages/sdk-python/README.md
-Launch post: {{BLOG_URL}}/ankusa-launch
+Launch post: https://james-carr.org/posts/2026-11-28-introducing-ankusa-the-webhook-ingestion-framework-i-always-wanted-to-build/
 Repo: https://github.com/jamescarr/ankusa

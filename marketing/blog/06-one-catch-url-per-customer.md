@@ -9,7 +9,7 @@ draft: true
 
 If you run a SaaS that receives webhooks on behalf of your customers, you have probably built this twice. The first version was one shared endpoint with the customer sorted out in application code. The second was a small service that mints URLs, stores secrets, and forwards to the real app. That second service ends up with its own database, its own deploys, and its own outage.
 
-I wanted the catch-URL part to be a seam in the receiver instead of a product next to it. This post covers how that works in Ankusa, where it is node-local, and what I left unauthenticated on purpose. If you are new to the project, start with [the launch post]({{BLOG_URL}}/ankusa-launch). For what happens after a hook is accepted, see [Never ack what you didn't save]({{BLOG_URL}}/never-ack-what-you-didnt-save).
+I wanted the catch-URL part to be a seam in the receiver instead of a product next to it. This post covers how that works in Ankusa, where it is node-local, and what I left unauthenticated on purpose. If you are new to the project, start with [the launch post](https://james-carr.org/posts/2026-11-28-introducing-ankusa-the-webhook-ingestion-framework-i-always-wanted-to-build/). For what happens after a hook is accepted, see [Never ack what you didn't save]({{BLOG_URL}}/never-ack-what-you-didnt-save).
 
 ## The need
 

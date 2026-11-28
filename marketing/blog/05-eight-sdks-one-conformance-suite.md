@@ -9,7 +9,7 @@ draft: true
 
 Eight SDKs written by one person in eight languages will drift: one treats an empty header as absent, another as an empty string, and nobody notices until a worker in production disagrees with its neighbour. So I did not write SDK tests per language. I wrote one suite that every SDK has to pass.
 
-This post is about that suite, what it makes the SDKs do, and what I deliberately kept out of them. If you have not read the launch post, it is at {{BLOG_URL}}/ankusa-launch. Everything below is 0.x and APIs may change.
+This post is about that suite, what it makes the SDKs do, and what I deliberately kept out of them. If you have not read the launch post, it is at https://james-carr.org/posts/2026-11-28-introducing-ankusa-the-webhook-ingestion-framework-i-always-wanted-to-build/. Everything below is 0.x and APIs may change.
 
 ## Why consumer SDKs at all
 

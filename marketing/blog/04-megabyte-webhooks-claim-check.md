@@ -192,7 +192,7 @@ This is what a claim check does not do today:
 
 There is no throughput number for the claim check in this post. The only figures I publish are the chaos-run numbers in the [kill-the-pods post]({{BLOG_URL}}/killing-pods-mid-run), measured on an Apple M4 Pro laptop under kind/OrbStack, not a production-scale claim. If you run claim-check traffic through your own bucket, measure that.
 
-If you have a broker, an object store, or a size distribution that makes this design look wrong, I want to hear about it. The launch post is at [{{BLOG_URL}}/ankusa-launch]({{BLOG_URL}}/ankusa-launch), and the SDK side of this story is in [{{BLOG_URL}}/eight-sdks-one-conformance-suite]({{BLOG_URL}}/eight-sdks-one-conformance-suite).
+If you have a broker, an object store, or a size distribution that makes this design look wrong, I want to hear about it. The launch post is at [https://james-carr.org/posts/2026-11-28-introducing-ankusa-the-webhook-ingestion-framework-i-always-wanted-to-build/](https://james-carr.org/posts/2026-11-28-introducing-ankusa-the-webhook-ingestion-framework-i-always-wanted-to-build/), and the SDK side of this story is in [{{BLOG_URL}}/eight-sdks-one-conformance-suite]({{BLOG_URL}}/eight-sdks-one-conformance-suite).
 
 ## Try it
 
