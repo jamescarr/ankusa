@@ -1070,7 +1070,7 @@ Consumers on SQS (Lambda, Celery's SQS transport, a worker polling
 sink lives in `ankusa` core: dispatch's deliveries go out in a SigV4-signed
 `SendMessageBatch` of up to 10 ([Batching](#sinksqs-queue-delivery), below);
 anything else is one `SendMessage`. Both go through `Ankusa.HttpClient`, with the
-signer `BlobStore.S3` already uses and the same credential chain
+signer `Ankusa.Gateway.BlobStore.S3` uses (`aws_signature`) and the same credential chain
 (`Ankusa.AWS.Credentials`), so it adds no dependency.
 
 ```elixir
@@ -1202,7 +1202,7 @@ deliveries go out in one `topics.publish` REST `POST` of up to 1 000
 ([Batching](#sinkgooglepubsub-google-cloud-pubsub-delivery), below), anything
 else in one of its own, through `Ankusa.HttpClient`, so it adds no dependency.
 Auth is a `:token_provider` MFA, as
-for `BlobStore.GCS`; Ankusa bundles no OAuth client. (The `ankusa_server`
+for `Ankusa.Gateway.BlobStore.GCS`; Ankusa bundles no OAuth client. (The `ankusa_server`
 image ships one for the metadata server, `auth: metadata`.)
 
 ```elixir

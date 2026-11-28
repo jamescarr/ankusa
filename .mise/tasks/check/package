@@ -271,6 +271,12 @@ case "$kind" in
       case "$pkg" in
         ankusa | ankusa_gateway | ankusa_gateway_server | ankusa_server) mix sobelow --exit --skip ;;
       esac
+      # Core takes the gateway as an optional dependency (ADR 0006): it must
+      # build, without a warning, for an embedder who leaves it out. `--force`
+      # because the tree above was compiled with the dependency present.
+      if [ "$pkg" = ankusa ]; then
+        mix compile --force --no-optional-deps --warnings-as-errors
+      fi
     fi
     if [ "$lane" != static ]; then
       # `--cover` enforces the package's

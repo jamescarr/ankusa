@@ -75,7 +75,9 @@ defmodule AnkusaServer.Config do
   section, and core gets the other roles (none at all is a gateway-only node;
   under `wal.type: none` the gateway's node drops `dispatch` and `storage`, as
   it always has). `load!/1` returns the gateway's config as `gateway`, `nil`
-  without the role. The section is validated either way.
+  without the role. The section is validated either way. The gateway reads
+  claims through the instance's claim engine (`claim_check: :external`), so the
+  `claim_check:` section configures one engine for both.
 
   `config_version: 2` moved the gateway's keys out of `claim_check:` (see
   `migrate_gateway_keys/1`, which rewrites a version-1 file on load).
@@ -91,12 +93,13 @@ defmodule AnkusaServer.Config do
   @default_path "/etc/ankusa/ankusa.yml"
   @fallback_path "./ankusa.yml"
 
-  # The node's blob stores (`storage`, `claim_check`, `backup`). The gateway it
-  # may run builds its own from the same sections (`gateway_adapters/1`).
+  # The node's blob stores (`storage`, `claim_check`, `backup`): core's own
+  # local filesystem store, and the gateway library's cloud adapters, which
+  # core takes through its optional dependency (ADR 0006).
   @core_adapters %{
     local: {Ankusa.BlobStore.LocalFS, nil},
-    s3: Ankusa.BlobStore.S3,
-    gcs: Ankusa.BlobStore.GCS
+    s3: Ankusa.Gateway.BlobStore.S3,
+    gcs: Ankusa.Gateway.BlobStore.GCS
   }
 
   @node_keys ~w(roles data_dir min_free_bytes region)
@@ -470,8 +473,8 @@ defmodule AnkusaServer.Config do
       Ankusa.BlobStore.validate_config!(config)
       Ankusa.Lifecycle.validate_config!(config)
       Ankusa.HttpClient.Egress.validate_config!(config)
-      # After core's checks: the gateway's own engine validates the same stores
-      # again, and a bad store is named under the node's key first.
+      # After core's checks, so a bad store is named under the node's key
+      # first.
       gateway = gateway_section(doc, gateway?)
       {config, if(gateway?, do: Ankusa.Gateway.Config.put_instance(gateway, config.instance))}
     rescue
@@ -480,18 +483,21 @@ defmodule AnkusaServer.Config do
     end
   end
 
-  # The gateway's section, with what it takes from the shared sections: its own
-  # claim engine over the node's claim stores, built with the gateway's
-  # adapters. Its series join the node's scrape (`metrics.extra`), so it runs
-  # no metrics listener of its own.
+  # The gateway's section, with what it takes from the shared sections. The
+  # claim engine is the instance's (`:external`): core publishes it from this
+  # node's `claim_check` section and starts its stores before the gateway.
+  # Its series join the node's scrape (`metrics.extra`), so it runs no metrics
+  # listener of its own.
   defp gateway_section(doc, gateway?) do
     adapters = gateway_adapters(default_root(data_dir(doc)))
 
-    GatewaySection.parse!(doc,
-      check_exposure: gateway?,
-      adapters: adapters,
-      runtime: Keyword.put(gateway_runtime(doc, adapters), :metrics, enabled: false)
-    )
+    runtime =
+      doc
+      |> gateway_runtime(adapters)
+      |> Keyword.put(:metrics, enabled: false)
+      |> Keyword.put(:claim_check, :external)
+
+    GatewaySection.parse!(doc, check_exposure: gateway?, adapters: adapters, runtime: runtime)
   end
 
   # `node.data_dir`, or core's default; a malformed one is `node_section/1`'s

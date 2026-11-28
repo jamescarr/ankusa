@@ -2,7 +2,7 @@ defmodule Ankusa.Sink.SQS do
   @moduledoc """
   Sends delivered hooks to an **Amazon SQS** queue, standard or FIFO (or to
   anything that speaks SQS's JSON protocol, such as the `floci` emulator in
-  `docker-compose.integration.yml`). The message body is
+  `packages/ankusa_gateway/docker-compose.integration.yml`). The message body is
   `Ankusa.Sink.Message`, byte-identical to what `Ankusa.Sink.Kafka` and
   `Ankusa.Sink.NATS` publish: inline up to `:inline_max_bytes`, a claim ticket
   above it.

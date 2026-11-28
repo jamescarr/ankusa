@@ -2,7 +2,8 @@ defmodule Ankusa.TenantS3IntegrationTest do
   @moduledoc """
   A tenant erase deletes the tenant's `claims/tenant=<t>/` prefix from an object
   store, and only that prefix. Integration test against the floci S3 emulator;
-  requires `docker compose -f docker-compose.integration.yml up -d floci s3-bootstrap`
+  requires
+  `docker compose -f ../ankusa_gateway/docker-compose.integration.yml up -d floci s3-bootstrap`
   and `mix test --include integration` (`mise run test:integration`).
   """
 
@@ -11,7 +12,7 @@ defmodule Ankusa.TenantS3IntegrationTest do
 
   import Ankusa.TestHelpers
 
-  alias Ankusa.BlobStore.S3
+  alias Ankusa.Gateway.BlobStore.S3
   alias Ankusa.Tenant
 
   @opts [

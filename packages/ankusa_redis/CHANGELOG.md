@@ -6,6 +6,14 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Claim checks need core's optional `:ankusa_gateway` dependency (ADR 0006).
+  Without it in your deps, a body over the sink's `inline_max_bytes` fails its
+  delivery with `{:claim_check, {:unavailable, :no_engine}}` and nothing is
+  published; add `{:ankusa_gateway, "~> 0.1"}` to keep them. This package
+  itself does not depend on it.
+
 ## [0.7.0] - 2026-10-30
 
 ### Changed

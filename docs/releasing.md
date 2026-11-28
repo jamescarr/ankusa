@@ -133,10 +133,12 @@ live fails the same way. Tag `async_api_spex` alone first, wait for
 `release:preflight` fails a core tag until the `async_api_spex` version in the
 tree is on Hex.
 
-`ankusa_gateway` comes before anything that depends on it on Hex, and after
-core: it requires `{:ankusa, "~> 0.8"}`, so tag `ankusa` (0.8.0 or later)
-first, then `ankusa_gateway` (0.1.0), then `ankusa_gateway_postgres` (whose
-`mix.exs` requires it) — `release:preflight` fails a Hex package whose `mix.exs`
+`ankusa_gateway` comes before core too (ADR 0006): it depends on nothing here,
+and `ankusa` names it as an optional dependency (`{:ankusa_gateway, "~> 0.1",
+optional: true}`), so tag `ankusa_gateway` (0.1.0) first, then `ankusa` (0.8.0
+or later), then the adapters; `ankusa_gateway_postgres` (whose `mix.exs`
+requires the gateway) any time after `ankusa_gateway`. `release:preflight`
+fails a Hex package whose `mix.exs`
 names `{:ankusa_gateway, "~> …"}` until that version is on Hex. The gateway
 image (`ankusa_gateway_server`) has no such constraint: it builds from this
 checkout with path dependencies, like the server image.

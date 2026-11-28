@@ -59,7 +59,7 @@ done
 # The compose files `check:package` brings up and `test:integration` starts.
 # Each `image:` is the same kind of input as a `FROM`: a mutable tag unless the
 # digest is there.
-for compose in packages/*/docker-compose.yml packages/ankusa/docker-compose.integration.yml; do
+for compose in packages/*/docker-compose.yml packages/ankusa_gateway/docker-compose.integration.yml; do
   [ -f "$compose" ] || continue
   while IFS= read -r line; do
     image=$(echo "${line#*image:}" | awk '{print $1}')

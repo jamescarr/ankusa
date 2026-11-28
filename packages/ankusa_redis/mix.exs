@@ -87,6 +87,8 @@ defmodule AnkusaRedis.MixProject do
         # when it loads `../ankusa` as a dependency (deps load under :prod), so
         # the checkout is pinned here the same way `:ankusa` is.
         {:async_api_spex, path: "../async_api_spex", override: true}
+        # No `:ankusa_gateway` here, on purpose: this package is the standing
+        # proof that core runs without its optional dependency (ADR 0006).
       ]
     else
       # `~> 0.7`, not older: the sink is built on `Ankusa.Sink.Messaging` and

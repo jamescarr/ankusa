@@ -1,7 +1,7 @@
 defmodule Ankusa.AWS.Credentials do
   @moduledoc """
-  Where `Ankusa.BlobStore.S3` and `Ankusa.Sink.SQS` get the credentials they
-  sign with, in the order the AWS SDKs look:
+  Where `Ankusa.Sink.SQS` gets the credentials it signs with, in the order the
+  AWS SDKs look:
 
     1. `opts`: `:access_key_id` and `:secret_access_key` (plus an optional
        `:session_token`).

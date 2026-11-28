@@ -11,6 +11,26 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 
 ## [Unreleased]
 
+### Changed
+
+- **The claim engine and the cloud object stores moved to `ankusa_gateway`,
+  now an optional dependency (ADR 0006).** `Ankusa.BlobStore.{S3,GCS,Azure,OCI}`
+  are `Ankusa.Gateway.BlobStore.{S3,GCS,Azure,OCI}`; packs, store placement and
+  failover, the read cache and the reader are `Ankusa.Gateway.ClaimCheck.*`. Add
+  `{:ankusa_gateway, "~> 0.1"}` for a cloud segment, backup or claim store, or
+  for claim checks at all: a store module under `Ankusa.Gateway.` that is not
+  available fails `Ankusa.BlobStore.validate_config!/1` naming the dependency,
+  and `claim_check.blob_stores` without it fails boot. Without it, a body over a
+  sink's `inline_max_bytes` fails its delivery with
+  `{:claim_check, {:unavailable, :no_engine}}` (retried, then the DLQ), and boot
+  logs one warning when a static source could need a claim.
+  `Ankusa.put_config/1` publishes the engine's config from `claim_check` and
+  `storage`. `Ankusa.ClaimCheck.Ref` keeps its struct (what claim rows store),
+  so the store format stays 8; its parse, sign and key functions are
+  `Ankusa.Gateway.ClaimCheck.Ref`'s. `Ankusa.SecretProvider` is
+  `AnkusaGatewayServer.SecretProvider`. Core's `LocalFS` drops the object
+  callbacks; the gateway's `Ankusa.Gateway.BlobStore.LocalFS` has them.
+
 ### Removed
 
 - **The claim-check gateway left core (ADR 0005).** `Ankusa.ClaimCheck.Router`

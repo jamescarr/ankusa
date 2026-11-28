@@ -336,7 +336,7 @@ defmodule Ankusa.StorageTest do
     refute json =~ "topsecret"
     assert "urn:ankusa:claim:v1:default:" <> _ = JSON.decode!(json)["claim"]
 
-    [{_index, mod, opts}] = Ankusa.ClaimCheck.Stores.list(Ankusa.config(inst))
+    [{_index, mod, opts}] = Ankusa.ClaimCheck.stores(Ankusa.config(inst))
     assert {:ok, [_ | _] = claim_keys} = mod.list(inst, "claims/", opts)
 
     for key <- claim_keys do
@@ -674,7 +674,8 @@ defmodule Ankusa.StorageTest do
       {:ok, %{"evt_claim" => %{ref: ref}}} =
         Ankusa.ClaimCheck.check_in(a.instance, "acme", [item])
 
-      assert {:ok, "claimed bytes"} = Ankusa.ClaimCheck.read(b.instance, "acme", ref.claim_id)
+      assert {:ok, "claimed bytes"} =
+               Ankusa.Gateway.ClaimCheck.read(b.instance, "acme", ref.claim_id)
     end
   end
 

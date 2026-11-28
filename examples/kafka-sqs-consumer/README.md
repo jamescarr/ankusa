@@ -16,7 +16,7 @@ credentials of its own.
   the default) configured entirely from environment variables.
   `Ankusa.Sink.Kafka` produces every delivered hook to the `ankusa.events`
   topic, keyed `tenant_id/source_id`;
-  `Ankusa.BlobStore.S3` backs both segment compaction (the framework's own
+  `Ankusa.Gateway.BlobStore.S3` backs both segment compaction (the framework's own
   async archival, `seg/...` keys) and the sink's fat-payload claim check
   (`claims/...` keys): same bucket, same credentials, no separate storage
   code.

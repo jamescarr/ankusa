@@ -2,7 +2,7 @@ defmodule Ankusa.Sink.GooglePubSub do
   @moduledoc """
   Publishes delivered hooks to a **Google Cloud Pub/Sub** topic (or to anything
   that speaks Pub/Sub's REST API, such as the `floci-gcp` emulator in
-  `docker-compose.integration.yml`). The message data is `Ankusa.Sink.Message`,
+  `packages/ankusa_gateway/docker-compose.integration.yml`). The message data is `Ankusa.Sink.Message`,
   byte-identical to what `Ankusa.Sink.Kafka`, `Ankusa.Sink.NATS` and
   `Ankusa.Sink.SQS` publish: inline up to `:inline_max_bytes`, a claim ticket
   above it.
@@ -13,7 +13,7 @@ defmodule Ankusa.Sink.GooglePubSub do
   `Ankusa.HttpClient` (Req's connection pool, no hidden retries or redirects).
   The sink needs nothing beyond core's `req`; its batchers are started by
   `Ankusa.Instance`. Credentials are a bearer token from a caller-supplied
-  `:token_provider`, the way `Ankusa.BlobStore.GCS` gets one: Ankusa bundles no
+  `:token_provider`, the way `Ankusa.Gateway.BlobStore.GCS` gets one: Ankusa bundles no
   OAuth client.
 
   This sink **never creates a topic or a subscription**. Retention, schema,

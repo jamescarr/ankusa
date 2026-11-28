@@ -63,6 +63,9 @@ defmodule Ankusa.AuditHarness do
     {:ok, _} = Application.ensure_all_started(:bandit)
     # The route guard's decision cache is a Nebulex cache.
     {:ok, _} = Application.ensure_all_started(:nebulex)
+    # The claim engine (core's optional dependency): its registry, pools and
+    # tables, which `:ankusa`'s own start would have brought up first.
+    {:ok, _} = Application.ensure_all_started(:ankusa_gateway)
     {:ok, _} = Registry.start_link(keys: :unique, name: Ankusa.Registry)
     Ankusa.put_config(config)
     {:ok, _} = Ankusa.Instance.start_link(config)

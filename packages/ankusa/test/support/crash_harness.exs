@@ -117,6 +117,9 @@ defmodule Ankusa.CrashHarness do
     end
 
     {:ok, _} = Application.ensure_all_started(:bandit)
+    # The claim engine (core's optional dependency): its registry, pools and
+    # tables, which `:ankusa`'s own start would have brought up first.
+    {:ok, _} = Application.ensure_all_started(:ankusa_gateway)
     {:ok, _} = Registry.start_link(keys: :unique, name: Ankusa.Registry)
     Ankusa.put_config(config)
     {:ok, _} = Ankusa.Instance.start_link(config)

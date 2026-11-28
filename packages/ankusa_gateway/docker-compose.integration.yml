@@ -1,8 +1,8 @@
 name: ankusa
 
 # Local emulators for developing/testing the object-store blob adapters
-# (`Ankusa.BlobStore.{S3,GCS,Azure,OCI}`) and `Ankusa.Sink.SQS` without a cloud
-# account. See
+# (`Ankusa.Gateway.BlobStore.{S3,GCS,Azure,OCI}`) and, in ankusa core, its
+# backup round trip and SQS and Pub/Sub sinks, without a cloud account. See
 # https://floci.io.
 #
 #   # start the emulators + bucket/container bootstrap
@@ -13,7 +13,8 @@ name: ankusa
 #   docker compose -f docker-compose.integration.yml down -v
 #
 # Endpoints/buckets match the defaults the adapters expect in
-# test/ankusa/blob_store_*_test.exs and the README examples.
+# test/ankusa/gateway/blob_store_*_test.exs and the README examples. Core's
+# `:integration` suite (`packages/ankusa`) runs against the same emulators.
 
 services:
   # AWS emulator: serves S3 (the blob store) and SQS (`Sink.SQS`; its

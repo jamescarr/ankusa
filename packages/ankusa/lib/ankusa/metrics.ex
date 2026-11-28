@@ -488,27 +488,6 @@ defmodule Ankusa.Metrics do
         )
       ),
       counter(
-        "ankusa.claim_check.operations.total",
-        scoped(own,
-          event_name: [:ankusa, :claim_check, :check_in],
-          tags: [:instance, :result]
-        )
-      ),
-      counter(
-        "ankusa.claim_check.redeems.total",
-        scoped(own,
-          event_name: [:ankusa, :claim_check, :redeem],
-          tags: [:instance, :result]
-        )
-      ),
-      counter(
-        "ankusa.claim_check.store_breaker.transitions.total",
-        scoped(own,
-          event_name: [:ankusa, :claim_check, :store_breaker],
-          tags: [:instance, :store, :state]
-        )
-      ),
-      counter(
         "ankusa.claim.sweeps.total",
         scoped(own,
           event_name: [:ankusa, :claim_check, :sweep],
@@ -523,10 +502,6 @@ defmodule Ankusa.Metrics do
         "ankusa.compact.failures.total",
         scoped(own, event_name: [:ankusa, :compact, :failure], tags: [:instance, :stage])
       ),
-      counter(
-        "ankusa.claim_check.failures.total",
-        scoped(own, event_name: [:ankusa, :claim_check, :failure], tags: [:instance, :op])
-      ),
       # A failure domain's subtree exhausted its restart budget and is down until
       # its backoff ends (`Ankusa.Instance.Isolated`): the node still answers
       # `/health`, so this is what an alert on a dead dispatch or edge subtree
@@ -534,20 +509,6 @@ defmodule Ankusa.Metrics do
       counter(
         "ankusa.instance.subtree_down.total",
         scoped(own, event_name: [:ankusa, :instance, :subtree_down], tags: [:instance, :domain])
-      ),
-      counter(
-        "ankusa.claim_check.reads.total",
-        scoped(own,
-          event_name: [:ankusa, :claim_check, :read],
-          tags: [:instance, :kind, :source, :result]
-        )
-      ),
-      counter(
-        "ankusa.blob_store.retries.total",
-        scoped(own,
-          event_name: [:ankusa, :blob_store, :retry],
-          tags: [:instance, :status]
-        )
       ),
       counter(
         "ankusa.lifecycle.delivered.total",
@@ -616,7 +577,7 @@ defmodule Ankusa.Metrics do
     (definitions ++
        gauges(own) ++
        intake_metrics(own) ++
-       read_gauges(own) ++
+       Ankusa.ClaimCheck.metrics(instance) ++
        tenant_gauges(own, policy.detail) ++
        Enum.flat_map(policy.extra, & &1.metrics(instance)))
     |> Enum.map(&police(&1, instance, policy))
@@ -800,22 +761,6 @@ defmodule Ankusa.Metrics do
         )
       )
     ]
-  end
-
-  # The gateway reader's per-store state, every second. Tagged by store too,
-  # which `gauges/1` (tags `[:instance]` only) can't do.
-  defp read_gauges(own) do
-    for measurement <- [:limit, :inflight, :queued] do
-      last_value(
-        "ankusa.claim_check.read.#{measurement}",
-        scoped(own,
-          event_name: [:ankusa, :claim_check, :read_state],
-          measurement: measurement,
-          unit: :unit,
-          tags: [:instance, :store]
-        )
-      )
-    end
   end
 
   # What every definition shares: only this instance's events (ANDed with a

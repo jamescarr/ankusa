@@ -175,6 +175,7 @@ jobs:
           # does not recognise runs everything.
           every=0
           core=0
+          gateway=0
           touched=""
           conformance=false
           integration=false
@@ -204,6 +205,9 @@ jobs:
                 case "$path" in
                   packages/ankusa/* | packages/async_api_spex/*) core=1 ;;
                 esac
+                case "$path" in
+                  packages/ankusa_gateway/*) gateway=1 ;;
+                esac
                 # The producer vectors are core's encoder's output, and the
                 # shared job is the only thing that regenerates and validates
                 # them. Each SDK's own `check:package` already runs that SDK's
@@ -211,8 +215,9 @@ jobs:
                 case "$path" in
                   packages/ankusa/*) conformance=true ;;
                 esac
-                # The object-store adapters live in the gateway (ADR 0006); core
-                # still runs its backup round trip against the same emulators.
+                # The object-store adapters and their emulators live in the
+                # gateway (ADR 0006); core runs its backup round trip against
+                # the same emulators, through those adapters.
                 case "$path" in
                   packages/ankusa/* | packages/ankusa_gateway/*) integration=true ;;
                 esac
@@ -270,22 +275,35 @@ jobs:
             everything "a toolchain, CI or script file, or a path this filter does not know, changed: every job runs"
           fi
 
-          # The dependency rule from AGENTS.md: every adapter package and
-          # `ankusa_server` path-depend on `ankusa` core, so a core change is
-          # not finished until they pass — the whole Mix group, which is every
-          # `hex` package (`ankusa`, the five adapters, `async_api_spex`,
-          # `sdk-elixir`) plus `ankusa_server` (kind `docker`).
-          if [ "$core" = 1 ]; then
+          # The dependency rule from AGENTS.md, which follows the path
+          # dependencies (ADR 0006). The gateway library is at the bottom:
+          # core takes it as an optional dependency, and every adapter and both
+          # images build on one or the other, so a gateway change is not
+          # finished until the whole Mix group passes — every `hex` package
+          # plus the two images (kind `docker`).
+          if [ "$gateway" = 1 ]; then
             for name in $all; do
               case "$(pkg_kind "$name")" in
                 hex | docker) touched="$touched $name" ;;
               esac
             done
           fi
+          # A core change reaches the same group except the three gateway
+          # packages, which never depend on core.
+          if [ "$core" = 1 ]; then
+            for name in $all; do
+              case "$name" in
+                ankusa_gateway | ankusa_gateway_postgres | ankusa_gateway_server) continue ;;
+              esac
+              case "$(pkg_kind "$name")" in
+                hex | docker) touched="$touched $name" ;;
+              esac
+            done
+          fi
 
-          # Path dependencies beyond core: the Postgres table source implements the
-          # gateway library's behaviour, and the two images embed the library.
-          case " $touched " in *" ankusa_gateway "*) touched="$touched ankusa_gateway_postgres" ;; esac
+          # Path dependencies beyond those two rules: the gateway image embeds
+          # the Postgres table source, and the full image embeds all three
+          # gateway packages.
           case " $touched " in *" ankusa_gateway "* | *" ankusa_gateway_postgres "*) touched="$touched ankusa_gateway_server ankusa_server" ;; esac
           case " $touched " in *" ankusa_gateway_server "*) touched="$touched ankusa_server" ;; esac
 
@@ -831,7 +849,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/docker-images
-          key: images-v1-${{ runner.os }}-${{ runner.arch }}-integration-${{ hashFiles('packages/ankusa/docker-compose.integration.yml') }}
+          key: images-v1-${{ runner.os }}-${{ runner.arch }}-integration-${{ hashFiles('packages/ankusa_gateway/docker-compose.integration.yml') }}
           restore-keys: |
             images-v1-${{ runner.os }}-${{ runner.arch }}-integration-
       - name: load the emulators' images
@@ -839,7 +857,7 @@ jobs:
           set -euo pipefail
           refs=()
           while IFS= read -r ref; do refs+=("$ref"); done < <(
-            docker compose -f packages/ankusa/docker-compose.integration.yml config --images
+            docker compose -f packages/ankusa_gateway/docker-compose.integration.yml config --images
           )
           scripts/ci/images.sh sync "${{ runner.temp }}/docker-images" "${refs[@]}"
       - run: mise run test:integration
@@ -849,7 +867,7 @@ jobs:
           set -euo pipefail
           refs=()
           while IFS= read -r ref; do refs+=("$ref"); done < <(
-            docker compose -f packages/ankusa/docker-compose.integration.yml config --images
+            docker compose -f packages/ankusa_gateway/docker-compose.integration.yml config --images
           )
           scripts/ci/images.sh save "${{ runner.temp }}/docker-images" "${refs[@]}"
 

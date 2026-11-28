@@ -365,8 +365,9 @@ defmodule Ankusa.Store.Backup do
   end
 
   defp warn_if_local(instance, config) do
-    for %{mod: Ankusa.BlobStore.LocalFS, opts: opts, name: name} <- targets(config) do
-      root = Keyword.get(opts, :root) || Config.path(config, "segments")
+    for %{mod: mod, opts: opts, name: name} <- targets(config),
+        Ankusa.BlobStore.local_fs?(mod) do
+      root = mod.root(instance, opts)
 
       Logger.warning(
         "[ankusa] #{name} backup store for #{inspect(instance)} is the local filesystem " <>

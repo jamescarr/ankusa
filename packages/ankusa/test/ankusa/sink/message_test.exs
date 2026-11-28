@@ -32,7 +32,7 @@ defmodule Ankusa.Sink.MessageTest do
   end
 
   defp list_claims(instance) do
-    [{0, mod, opts}] = ClaimCheck.Stores.list(Ankusa.config(instance))
+    [{0, mod, opts}] = ClaimCheck.stores(Ankusa.config(instance))
     mod.list(instance, "claims/", opts)
   end
 
@@ -82,7 +82,10 @@ defmodule Ankusa.Sink.MessageTest do
 
   test "a claim dispatch already checked in is used as-is, with no second write", %{ctx: ctx} do
     claim = %{
-      ref: %Ref{tenant_id: "t1", claim_id: Ref.claim_id(Ref.new_pack_id(), 3)},
+      ref: %Ref{
+        tenant_id: "t1",
+        claim_id: Ankusa.Gateway.ClaimCheck.Ref.claim_id(Ref.new_pack_id(), 3)
+      },
       sha256: String.duplicate("0", 64)
     }
 

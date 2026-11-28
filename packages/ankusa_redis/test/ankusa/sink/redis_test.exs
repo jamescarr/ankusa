@@ -109,10 +109,14 @@ defmodule Ankusa.Sink.RedisTest do
              deliver(envelope(), ctx(inst), url: @url, channel: channel)
   end
 
-  test "a fat payload is checked in through ClaimCheck and the message carries a ticket", %{
+  # This package takes no `:ankusa_gateway` dependency: it is the proof that
+  # core runs without its claim engine.
+  test "without the claim engine a fat payload fails its delivery and nothing is published", %{
     instance: inst,
     channel: channel
   } do
+    refute ClaimCheck.available?()
+
     {ps, ref} = subscribe!(channel)
 
     dir = Path.join(System.tmp_dir!(), "ankusa_#{inst}_#{System.os_time(:microsecond)}")
@@ -122,14 +126,10 @@ defmodule Ankusa.Sink.RedisTest do
     body = :crypto.strong_rand_bytes(20_000)
     env = envelope(%{body: body, size: byte_size(body)})
 
-    assert :ok =
+    assert {:error, {:claim_check, {:unavailable, :no_engine}}} =
              deliver(env, ctx(inst), url: @url, channel: channel, inline_max_bytes: 1_000)
 
-    assert_receive {:redix_pubsub, ^ps, ^ref, :message, %{payload: payload}}, 2_000
-    decoded = JSON.decode!(payload)
-    refute Map.has_key?(decoded, "body_base64")
-
-    assert {:ok, ^body} = ClaimCheck.redeem(inst, decoded["claim"], decoded["sha256"])
+    refute_receive {:redix_pubsub, ^ps, ^ref, :message, _message}, 200
   end
 
   test "channel accepts a static string or a 1-arity function", %{

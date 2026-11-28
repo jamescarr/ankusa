@@ -242,7 +242,7 @@ defmodule Ankusa.SourceStorePersistentTest do
 
   describe "a source's retry horizon against claim_check.bucket_expiry_days" do
     @day_ms 86_400_000
-    @s3 {Ankusa.BlobStore.S3, bucket: "b", region: "us-east-1"}
+    @s3 {Ankusa.Gateway.BlobStore.S3, bucket: "b", region: "us-east-1"}
     @long %{"sinks" => [%{"type" => "sqs"}], "retry" => %{"max_elapsed_ms" => 10 * @day_ms}}
 
     test "a write past the rule is refused and stores nothing" do

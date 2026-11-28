@@ -36,9 +36,9 @@ gate.
 | --- | --- |
 | `docs/**`, any `*.md`, `marketing/**`, `static/**` | none of the package jobs; `lint` is the guard, and the summary says "docs-only" |
 | `deploy/monitoring/**` | none of the package jobs; `check:monitoring` is one of `lint`'s steps |
-| `packages/ankusa/**` | the whole Mix group — `ankusa (static)`, `ankusa (tests, 1/4)` … `(tests, 4/4)`, `ankusa (coverage)`, the five adapters, `ankusa_gateway`, `ankusa_gateway_server`, `ankusa_server`, `async_api_spex`, `sdk-elixir` — plus `core integration`, `sdk conformance`, both crash drills and `examples`. Every adapter package, the gateway packages and `ankusa_server` path-depend on `ankusa`, so a core change is not finished until they pass, and the producer vectors `sdk conformance` regenerates are core's encoder's output |
+| `packages/ankusa/**` | the Mix group except the three gateway packages — `ankusa (static)`, `ankusa (tests, 1/4)` … `(tests, 4/4)`, `ankusa (coverage)`, the five adapters, `ankusa_server`, `async_api_spex`, `sdk-elixir` — plus `core integration`, `sdk conformance`, both crash drills and `examples`. Every adapter package and `ankusa_server` path-depend on `ankusa`, so a core change is not finished until they pass, and the producer vectors `sdk conformance` regenerates are core's encoder's output. `ankusa_gateway`, `ankusa_gateway_postgres` and `ankusa_gateway_server` do not depend on core (ADR 0006), so a core change cannot reach them |
 | `packages/async_api_spex/**` | the whole Mix group (`ankusa`'s `Ankusa.AsyncApi` and every project that pins it by path) and `examples` |
-| `packages/ankusa_gateway/**` | `ankusa_gateway`, `ankusa_gateway_postgres` (it implements the gateway's table source behaviour), `ankusa_gateway_server` and `ankusa_server` (all three path-depend on it), both crash drills (its `lib/` is in the drill rule), and `examples` for the two example apps that path-depend on it |
+| `packages/ankusa_gateway/**` | the whole Mix group: `ankusa_gateway`, `ankusa_gateway_postgres` (it implements the gateway's table source behaviour), `ankusa_gateway_server`, and `ankusa` with everything that depends on it (core takes the gateway as its optional dependency for claim checks and the object stores); `core integration` (the gateway's emulator suite runs there), both crash drills (its `lib/` is in the drill rule), and `examples` for the two example apps that path-depend on it |
 | `packages/ankusa_gateway/{lib,bench}/**`, `.mise/tasks/bench/gateway` | `bench-gateway` (`mise run bench:gateway`: the gateway's own budgets, [below](#the-gateways-budgets-mise-run-benchgateway)) |
 | `packages/ankusa_gateway_server/**` | `ankusa_gateway_server` and `ankusa_server` (it path-depends on it); both crash drills when the diff touches its `lib/` or `mix.exs` |
 | `packages/ankusa_gateway_postgres/**` | `ankusa_gateway_postgres` (its compose Postgres), plus `ankusa_gateway_server` and `ankusa_server` (both bundle it) |
@@ -357,7 +357,7 @@ The always-on tests cover:
   signature (computed with OpenSSL) and reconstructed from captured requests;
   the `BlobStore.Azure` request plumbing (Put Blob headers, SAS appending vs.
   bearer `:token_provider`, `get_range` windows, `list` XML, `:not_found`); the
-  `Ankusa.BlobStore.Azure.ManagedIdentity` token provider (IMDS fetch shape,
+  `Ankusa.Gateway.BlobStore.Azure.ManagedIdentity` token provider (IMDS fetch shape,
   caching, expiry-window refresh); `Sink.Http` forwarding, status mapping, the
   signed-by-default rule (a sink with neither `secret` nor `allow_unsigned: true`
   fails `validate_opts!/1` with "requires secret", and a delivery for one that
@@ -698,7 +698,8 @@ The always-on tests cover:
   5 000 runs per property by default; `PROPERTY_RUNS=50000 mix test
   test/ankusa/property` for a long soak; generators in
   `test/support/generators.ex`). Each one states what a parser or codec must
-  hold for *any* input, not for the examples someone thought of: a claim ref
+  hold for *any* input, not for the examples someone thought of: (in the
+  gateway package's suite, with the claim engine) a claim ref
   parses back to itself, and whatever `Ref.parse/1` accepts is the canonical
   spelling; a pack built from 1–600 claims of 0–1 MiB reads back byte for byte
   by `Pack.locate/2` and by a standard ZIP reader (and the 65 532-claim
@@ -834,7 +835,8 @@ The always-on tests cover:
   validates. The adapters' `*_describe_test.exs` pin what each sink advertises
   (and that no credential reaches it) without a broker.
 
-The object-store transport has its own unit suites against `Req.Test` stubs, no
+The object-store transport has its own unit suites against `Req.Test` stubs
+(in `packages/ankusa_gateway/test/ankusa/gateway/`, with the adapters), no
 emulator needed: `blob_store_retry_test.exs` (full-jitter retries, `Retry-After`
 honoured and `{:throttled, seconds}` when it does not fit, the one operation
 deadline, the per-bucket breaker on failures and on p99 latency),
@@ -872,9 +874,10 @@ sweep). It also compares the owned pool with Req's default at one origin
 default's requests per second; the zero-latency sink's ratio is printed and not
 gated, since there it measures the pool's per-request bookkeeping alone.
 
-The `:integration`-tagged tests (`test/ankusa/blob_store_s3_test.exs`,
+The `:integration`-tagged tests of the gateway package
+(`packages/ankusa_gateway/test/ankusa/gateway/blob_store_s3_test.exs`,
 `blob_store_gcs_test.exs`, `blob_store_azure_integration_test.exs`,
-`blob_store_oci_integration_test.exs`) exercise `BlobStore.{S3,GCS,Azure,OCI}`
+`blob_store_oci_integration_test.exs`) exercise `Ankusa.Gateway.BlobStore.{S3,GCS,Azure,OCI}`
 against real running emulators: put/get round-trip, `get_range` byte-slicing,
 `:not_found`, `list`+`delete`, `put_if_absent` on an existing key, and a 16 MiB
 multipart round-trip. `store/backup_s3_integration_test.exs` runs a
@@ -904,10 +907,10 @@ need live infra:
 mise run test:integration
 ```
 
-It starts `packages/ankusa/docker-compose.integration.yml` (floci S3 and SQS on
+It starts `packages/ankusa_gateway/docker-compose.integration.yml` (floci S3 and SQS on
 :4566, floci-gcp (GCS and Pub/Sub) on :4588, floci-az on :4577, floci-oci on :4599), waits for
 the bucket/container bootstrap, runs `mix test --only integration` (the tagged tests alone; the rest is
-`check:package ankusa`'s) in
+`check:package`'s) in `packages/ankusa_gateway` and then in
 `packages/ankusa`, and tears the emulators down. CI runs it as the
 `core integration (floci)` job.
 

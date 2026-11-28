@@ -41,7 +41,7 @@ defmodule AnkusaExample.Ingest.Application do
       port: env_int("PORT", 4000),
       data_dir: env("DATA_DIR", "./data"),
       roles: roles,
-      storage: %{blob_store: {Ankusa.BlobStore.S3, s3_opts()}},
+      storage: %{blob_store: {Ankusa.Gateway.BlobStore.S3, s3_opts()}},
       source_store: {Ankusa.SourceStore.Static, sources: %{"demo" => source()}}
     )
   end
@@ -56,9 +56,9 @@ defmodule AnkusaExample.Ingest.Application do
       # Demo: the compose network is the boundary. Real deployments list
       # authenticators (token, jwt, mtls) under auth.authenticators.
       auth: %{allow_insecure: true},
-      # The gateway reads claims with its own engine, from the bucket the
-      # dispatch nodes write them to.
-      claim_check: [blob_stores: [{Ankusa.Gateway.BlobStore.S3, s3_opts()}]]
+      # The gateway reads claims through the instance's engine (the instance
+      # starts first), so from the bucket the dispatch nodes write them to.
+      claim_check: :external
     )
   end
 

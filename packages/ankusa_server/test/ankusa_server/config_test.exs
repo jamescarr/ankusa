@@ -346,7 +346,7 @@ defmodule AnkusaServer.ConfigTest do
     config = Config.load!(path: path, env: %{}).config
     assert config.storage.key_prefix == "node-a/"
 
-    assert [{Ankusa.BlobStore.S3, opts}] = config.claim_check.blob_stores
+    assert [{Ankusa.Gateway.BlobStore.S3, opts}] = config.claim_check.blob_stores
     assert opts[:bucket] == "claims"
     assert opts[:session_token] == "tok"
     assert config.storage.blob_store == {Ankusa.BlobStore.LocalFS, []}
@@ -369,7 +369,9 @@ defmodule AnkusaServer.ConfigTest do
 
     cc = Config.load!(path: path, env: %{}).config.claim_check
 
-    assert [{Ankusa.BlobStore.S3, s3}, {Ankusa.BlobStore.GCS, gcs}] = cc.blob_stores
+    assert [{Ankusa.Gateway.BlobStore.S3, s3}, {Ankusa.Gateway.BlobStore.GCS, gcs}] =
+             cc.blob_stores
+
     assert {s3[:bucket], s3[:region]} == {"claims-east", "us-east-1"}
     assert gcs[:bucket] == "claims-gcs"
     assert {cc.placement, cc.key_layout, cc.store_cooldown_ms} == {:hash, :sharded, 5000}
@@ -415,14 +417,14 @@ defmodule AnkusaServer.ConfigTest do
 
     config = Config.load!(path: path, env: %{}).config
 
-    assert {Ankusa.BlobStore.S3, s3} = config.storage.blob_store
+    assert {Ankusa.Gateway.BlobStore.S3, s3} = config.storage.blob_store
     assert s3[:op_deadline_ms] == 90_000
     assert s3[:upload_timeout_ms] == 45_000
     assert s3[:multipart_threshold_bytes] == 16_777_216
     assert s3[:pool_size] == 64
     assert s3[:breaker_failures] == 3
 
-    assert [{Ankusa.BlobStore.GCS, gcs}] = config.claim_check.blob_stores
+    assert [{Ankusa.Gateway.BlobStore.GCS, gcs}] = config.claim_check.blob_stores
     assert {gcs[:pool_count], gcs[:pool_timeout], gcs[:retries]} == {2, 2000, 4}
 
     # Core's range check runs when the file loads, and names the store and the key.
@@ -561,7 +563,7 @@ defmodule AnkusaServer.ConfigTest do
 
     backup = Config.load!(path: path, env: %{}).config.backup
     assert %{enabled: true, interval_ms: 30_000, keep: 5} = backup
-    assert {Ankusa.BlobStore.S3, opts} = backup.blob_store
+    assert {Ankusa.Gateway.BlobStore.S3, opts} = backup.blob_store
     assert opts[:bucket] == "b"
     assert opts[:region] == "r"
 
@@ -609,7 +611,7 @@ defmodule AnkusaServer.ConfigTest do
              signing_key: [^key1, ^key2]
            } = backup
 
-    assert {Ankusa.BlobStore.S3, opts} = backup.secondary
+    assert {Ankusa.Gateway.BlobStore.S3, opts} = backup.secondary
     assert opts[:bucket] == "dr"
     assert opts[:region] == "eu-west-1"
 
@@ -714,13 +716,13 @@ defmodule AnkusaServer.ConfigTest do
 
     config = Config.load!(path: path, env: %{}).config
 
-    assert {Ankusa.BlobStore.S3, s3} = config.storage.blob_store
+    assert {Ankusa.Gateway.BlobStore.S3, s3} = config.storage.blob_store
     assert s3[:sse] == %{type: :kms, key_id: "arn:aws:kms:us-east-1:1:key/a"}
 
-    assert {Ankusa.BlobStore.GCS, gcs} = config.backup.blob_store
+    assert {Ankusa.Gateway.BlobStore.GCS, gcs} = config.backup.blob_store
     assert gcs[:sse] == %{type: :kms, key_id: "projects/p/k"}
 
-    assert [{Ankusa.BlobStore.S3, claims}, {Ankusa.BlobStore.LocalFS, []}] =
+    assert [{Ankusa.Gateway.BlobStore.S3, claims}, {Ankusa.BlobStore.LocalFS, []}] =
              config.claim_check.blob_stores
 
     assert claims[:sse] == %{type: :aes256}
@@ -1424,10 +1426,12 @@ defmodule AnkusaServer.ConfigTest do
         assert %Ankusa.Gateway.Config{port: 4001, instance: :default} = loaded.gateway
         assert loaded.config.metrics.extra == [Ankusa.Gateway.Metrics]
 
-        # The gateway reads claims with its own engine, over the node's store,
-        # and its series join the node's scrape rather than a listener of its own.
-        assert [{Ankusa.Gateway.BlobStore.LocalFS, [root: "./data/default/segments"]}] =
-                 loaded.gateway.claim_check.blob_stores
+        # The gateway reads claims through the instance's engine, over the
+        # node's store, and its series join the node's scrape rather than a
+        # listener of its own.
+        assert loaded.gateway.claim_check == :external
+        assert loaded.config.claim_check.blob_stores == nil
+        assert loaded.config.storage.blob_store == {Ankusa.BlobStore.LocalFS, []}
 
         refute loaded.gateway.metrics.enabled
       end
@@ -3466,13 +3470,15 @@ defmodule AnkusaServer.ConfigTest do
   # ── translation: storage ────────────────────────────────────────────────────
 
   test "storage.gcs.auth selects the token provider" do
-    assert {Ankusa.BlobStore.GCS, opts} = gcs_opts(%{auth: "metadata"})
+    assert {Ankusa.Gateway.BlobStore.GCS, opts} = gcs_opts(%{auth: "metadata"})
     assert opts[:token_provider] == {AnkusaGatewayServer.GcpToken, :metadata, []}
 
-    assert {Ankusa.BlobStore.GCS, opts} = gcs_opts(%{auth: "token", token: "ya29.static"})
+    assert {Ankusa.Gateway.BlobStore.GCS, opts} =
+             gcs_opts(%{auth: "token", token: "ya29.static"})
+
     assert opts[:token_provider] == {AnkusaGatewayServer.GcpToken, :static, ["ya29.static"]}
 
-    assert {Ankusa.BlobStore.GCS, opts} = gcs_opts(%{auth: "none"})
+    assert {Ankusa.Gateway.BlobStore.GCS, opts} = gcs_opts(%{auth: "none"})
     refute Keyword.has_key?(opts, :token_provider)
   end
 
