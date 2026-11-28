@@ -152,9 +152,12 @@ apk add --no-cache bash curl build-base cmake git linux-headers openssl-dev zstd
 if [ "$fault" = eio ]; then dm_setup; fi
 
 log "compiling ankusa (MIX_ENV=test) into /cache"
-# A copy, not the read-only mount: the build writes next to the sources.
+# A copy, not the read-only mount: the build writes next to the sources. Core's
+# path dependencies come along (`ankusa_gateway`, its optional dependency in
+# test, ADR 0006).
 mkdir -p "$work"
-tar -C /repo --exclude=_build --exclude=deps -cf - packages/ankusa packages/async_api_spex |
+tar -C /repo --exclude=_build --exclude=deps -cf - \
+  packages/ankusa packages/async_api_spex packages/ankusa_gateway |
   tar -C "$work" -xf -
 mix local.hex --force >/dev/null
 mix local.rebar --force >/dev/null
