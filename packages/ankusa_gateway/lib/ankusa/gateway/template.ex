@@ -3,7 +3,7 @@ defmodule Ankusa.Gateway.Template do
   `{{ var }}` templates for the strings the gateway derives from a request: a
   `rules` authorizer's `when` values, a PDP's subject and resource, a table
   authorizer's identities, an enricher's user id. Same surface syntax as
-  `Ankusa.Sink.Template`, which is bound to an envelope and cannot be reused.
+  the templates of Ankusa's sinks, which are bound to an envelope and cannot be reused.
 
       "team-{{ vars.team }}"
       "tenant/{{ claims.tid ?? default }}"

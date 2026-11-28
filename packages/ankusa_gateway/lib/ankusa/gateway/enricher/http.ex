@@ -23,7 +23,7 @@ defmodule Ankusa.Gateway.Enricher.Http do
   @behaviour Ankusa.Gateway.Enricher
 
   alias Ankusa.Gateway.{Enricher, Options, Principal, Template, Url}
-  alias Ankusa.HttpClient
+  alias Ankusa.Gateway.HttpClient
 
   @own_keys [:url, :headers, :groups_path, :claims_path, :req_options]
   @max_headers 16

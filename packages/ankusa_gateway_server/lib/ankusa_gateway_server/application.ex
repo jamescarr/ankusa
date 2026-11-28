@@ -1,11 +1,11 @@
 defmodule AnkusaGatewayServer.Application do
   @moduledoc """
   The gateway image's boot: read the config file (`AnkusaGatewayServer.Config`),
-  set the log level and format, start tracing when asked, then start a core
-  instance with no role and the gateway beside it.
+  set the log level and format, start tracing when asked, then start the
+  gateway (`Ankusa.Gateway`) alone.
 
   A bad config exits 78 after printing the message. On SIGTERM it drains the
-  instance first (`prep_stop/1`, `Ankusa.Instance.Drain`): `/ready` flips to
+  gateway first (`prep_stop/1`, `Ankusa.Gateway.drain/1`): `/ready` flips to
   `503` before the tree stops.
 
   Nothing starts unless `config :ankusa_gateway_server, autostart: true` (the
@@ -37,37 +37,33 @@ defmodule AnkusaGatewayServer.Application do
   def prep_stop(nil), do: nil
 
   def prep_stop(instance) do
-    Ankusa.Instance.Drain.run(instance)
+    Ankusa.Gateway.drain(instance)
     instance
   end
 
   defp start_gateway do
-    %{config: config, gateway: gateway, log: log, tracing: tracing} = Config.load_or_halt!()
-    start_logging(log, config.instance)
+    %{gateway: gateway, log: log, tracing: tracing} = Config.load_or_halt!()
+    start_logging(log, gateway.instance)
     start_tracing(tracing)
 
     Logger.info(
       "[ankusa] ankusa_gateway_server #{version()} port=#{gateway.port} " <>
         "claims=#{if gateway.claims.enabled, do: "on", else: "off"} " <>
-        "authenticators=#{authenticators(gateway)} metrics=#{metrics(config)}"
+        "authenticators=#{authenticators(gateway)} metrics=#{metrics(gateway)}"
     )
 
     # The GCP token cache first: the blob stores ask it for tokens.
     with {:ok, pid} <-
            Supervisor.start_link(
-             [
-               AnkusaGatewayServer.GcpToken,
-               {Ankusa.Instance, config},
-               {Ankusa.Gateway, gateway}
-             ],
+             [AnkusaGatewayServer.GcpToken, {Ankusa.Gateway, gateway}],
              strategy: :one_for_one,
              name: AnkusaGatewayServer.Supervisor
            ),
-         do: {:ok, pid, config.instance}
+         do: {:ok, pid, gateway.instance}
   end
 
   defp start_logging(%{level: level, format: format}, instance) do
-    {:ok, _previous} = Ankusa.LogLevel.set(level)
+    :ok = Logger.configure(level: level)
 
     with {:error, reason} <- LogFormatter.install(format, instance) do
       Logger.error(

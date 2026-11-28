@@ -6,6 +6,19 @@ All notable changes to the Ankusa gateway image are documented here. It is the
 
 ## [Unreleased]
 
+### Changed
+
+- **The image runs the gateway alone (ADR 0006).** No core instance starts
+  and core is not in the image (no RocksDB build): `Ankusa.Gateway` owns its
+  claim engine (`claim_check`, its stores defaulting to `storage`'s), its
+  listener limits (`listener`), its metrics listener (`metrics`) and its
+  connection pools (`egress.pools`). The YAML is unchanged: the keys only a
+  node reads are still type-checked, then not used. `GET /ready` reports the
+  gateway (`"gateway":"ok"`); SIGTERM drains it first (`Ankusa.Gateway.drain/1`).
+  `print-config` prints `{"gateway": …}` alone, and `version` prints the
+  image's and the gateway library's versions. Secret providers implement
+  `AnkusaGatewayServer.SecretProvider`.
+
 ### Added
 
 - **`type: table` authorizers in `gateway.authz.authorizers`**, with a

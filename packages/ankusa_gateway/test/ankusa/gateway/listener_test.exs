@@ -8,7 +8,7 @@ defmodule Ankusa.Gateway.ListenerTest do
 
   alias Ankusa.Gateway.Listener
 
-  @tls_dir Path.expand("../../../../ankusa/test/fixtures/tls", __DIR__)
+  @tls_dir Path.expand("../../fixtures/tls", __DIR__)
 
   # The listener defaults the gateway's config gives every listener.
   @listener %{

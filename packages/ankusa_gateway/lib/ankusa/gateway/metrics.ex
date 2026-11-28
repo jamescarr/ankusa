@@ -1,8 +1,13 @@
 defmodule Ankusa.Gateway.Metrics do
   @moduledoc """
-  The gateway's Prometheus series, for core's `metrics.extra`:
+  The gateway's Prometheus series.
 
-      Ankusa.Config.new(metrics: %{enabled: true, extra: [Ankusa.Gateway.Metrics]})
+  A standalone gateway serves them itself: with `metrics.enabled` its tree
+  runs a reporter over `standalone/1` (this module's series, the claim
+  engine's, and `ankusa_instance_subtree_down_total`) and a listener on
+  `metrics.port` (`Ankusa.Gateway.Metrics.Router`). Embedded in a host that
+  has its own Prometheus reporter, add `metrics/1`'s definitions to that
+  reporter instead (an Ankusa node takes this module in `metrics.extra`).
 
     * `ankusa_gateway_requests_total{instance,api,status}` — authorized
       requests answered, by API and status.
@@ -33,6 +38,8 @@ defmodule Ankusa.Gateway.Metrics do
   (a tenant, a claim id, a method) is a label.
   """
 
+  alias Ankusa.Gateway.ClaimCheck
+
   import Telemetry.Metrics
 
   # The claims API answers at up to `claim_check.read_deadline_ms` (5 s by
@@ -57,6 +64,52 @@ defmodule Ankusa.Gateway.Metrics do
     1
   ]
 
+  @doc """
+  The definitions of a standalone gateway's `/metrics`: the claim engine's
+  (`Ankusa.Gateway.ClaimCheck.Metrics.metrics/1`), the gateway's own
+  (`metrics/1`), and `ankusa_instance_subtree_down_total{instance,domain}`,
+  the outages of its failure domains (`Ankusa.Gateway.Isolated`).
+  """
+  @spec standalone(atom()) :: [Telemetry.Metrics.t()]
+  def standalone(instance) do
+    ClaimCheck.Metrics.metrics(instance) ++
+      metrics(instance) ++
+      [
+        counter(
+          "ankusa.instance.subtree_down.total",
+          scope(instance,
+            event_name: [:ankusa, :instance, :subtree_down],
+            tags: [:instance, :domain]
+          )
+        )
+      ]
+  end
+
+  @doc "The registered name of `instance`'s standalone reporter."
+  @spec reporter_name(atom()) :: atom()
+  # The instance name is operator config: one atom per gateway, never request input.
+  # sobelow_skip ["DOS.BinToAtom"]
+  def reporter_name(instance), do: :"ankusa_gateway_metrics_#{instance}"
+
+  @doc """
+  The child spec of `instance`'s standalone reporter: a
+  `TelemetryMetricsPrometheus.Core` over `standalone/1`, named
+  `reporter_name/1`.
+  """
+  @spec reporter_child_spec(atom()) :: {module(), keyword()}
+  def reporter_child_spec(instance) do
+    {TelemetryMetricsPrometheus.Core,
+     name: reporter_name(instance), metrics: standalone(instance), start_async: false}
+  end
+
+  @doc "The Prometheus text exposition of `instance`'s standalone reporter."
+  @spec scrape(atom()) :: String.t()
+  def scrape(instance), do: TelemetryMetricsPrometheus.Core.scrape(reporter_name(instance))
+
+  @doc """
+  The gateway's own definitions, scoped to `instance`: what a host's reporter
+  takes (an Ankusa node's `metrics.extra`).
+  """
   @spec metrics(atom()) :: [Telemetry.Metrics.t()]
   def metrics(instance) do
     [
@@ -196,9 +249,9 @@ defmodule Ankusa.Gateway.Metrics do
   end
 
   @doc """
-  The options every definition of `instance` shares, for a `metrics.extra`
-  module: only events whose `:instance` metadata is `instance` (ANDed with
-  `opts[:keep]`), and label values normalized to bounded strings.
+  The options every definition of `instance` shares: only events whose
+  `:instance` metadata is `instance` (ANDed with `opts[:keep]`), and label
+  values normalized to bounded strings.
   """
   @spec scope(atom(), keyword()) :: keyword()
   def scope(instance, opts), do: scoped(&(&1[:instance] == instance), opts)

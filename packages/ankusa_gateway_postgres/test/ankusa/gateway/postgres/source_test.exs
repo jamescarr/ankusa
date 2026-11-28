@@ -11,7 +11,7 @@ defmodule Ankusa.Gateway.Postgres.SourceTest do
 
   @moduletag :capture_log
 
-  import Ankusa.TestHelpers
+  import Ankusa.Gateway.TestHelpers
 
   alias Ankusa.Gateway.Authz.{Request, Table}
   alias Ankusa.Gateway.Authz.Table.Snapshot
@@ -381,11 +381,11 @@ defmodule Ankusa.Gateway.Postgres.SourceTest do
       unreachable =
         Keyword.put(source_opts([]), :url, "postgres://postgres:ankusa@127.0.0.1:1/postgres")
 
-      config = test_config(roles: [])
+      instance = unique_instance()
 
       gateway =
-        Ankusa.Gateway.Config.new(
-          instance: config.instance,
+        gateway_config(
+          instance: instance,
           port: 0,
           claims: %{policy: "p"},
           authz: %{
@@ -404,21 +404,19 @@ defmodule Ankusa.Gateway.Postgres.SourceTest do
           }
         )
 
-      start_supervised!({Ankusa.Instance, config})
       start_supervised!({Ankusa.Gateway, gateway})
 
-      assert {:error, body} = Ankusa.Gateway.Health.ready(config.instance)
+      assert {:error, body} = Ankusa.Gateway.Health.ready(instance)
       assert body.authorizers == %{"team" => "not_ready"}
 
       Process.sleep(350)
 
-      assert {:ok, %{authorizers: %{"team" => "ok"}}} =
-               Ankusa.Gateway.Health.ready(config.instance)
+      assert {:ok, %{authorizers: %{"team" => "ok"}}} = Ankusa.Gateway.Health.ready(instance)
 
       conn =
         Ankusa.Gateway.Router.call(
           Plug.Test.conn(:get, "/v1/claims/acme/01M39VMD8RA3C5HR4RBV67Y002"),
-          Ankusa.Gateway.Router.init(instance: config.instance)
+          Ankusa.Gateway.Router.init(instance: instance)
         )
 
       assert conn.status == 503

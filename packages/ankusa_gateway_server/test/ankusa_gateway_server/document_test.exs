@@ -47,6 +47,6 @@ defmodule AnkusaGatewayServer.DocumentTest do
 
     loaded = Config.load!(path: path, env: %{})
     assert loaded.gateway.port == 4001
-    assert loaded.config.claim_check.read_cache_bytes > 0
+    assert loaded.gateway.claim_check.read_cache_bytes > 0
   end
 end

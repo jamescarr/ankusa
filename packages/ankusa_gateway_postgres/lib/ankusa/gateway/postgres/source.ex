@@ -37,7 +37,7 @@ defmodule Ankusa.Gateway.Postgres.Source do
   result page.
 
   The pool is one `Postgrex` connection pool per authorizer, started as its
-  child and named `Ankusa.via(instance, {:gateway_postgres, name})`.
+  child and named `Ankusa.Gateway.via(instance, {:gateway_postgres, name})`.
   """
 
   @behaviour Ankusa.Gateway.Authz.Table.Source
@@ -181,7 +181,7 @@ defmodule Ankusa.Gateway.Postgres.Source do
     opts =
       state.conn ++
         [
-          name: Ankusa.via(instance, {:gateway_postgres, name}),
+          name: Ankusa.Gateway.via(instance, {:gateway_postgres, name}),
           pool_size: state.pool_size,
           timeout: state.timeout_ms
         ]
@@ -281,7 +281,7 @@ defmodule Ankusa.Gateway.Postgres.Source do
   # Every statement is read-only: the query is the operator's, and the gateway
   # has no business writing to the customer's database.
   defp transaction(state, ctx, fun) do
-    case Ankusa.whereis(ctx.instance, {:gateway_postgres, ctx.name}) do
+    case Ankusa.Gateway.whereis(ctx.instance, {:gateway_postgres, ctx.name}) do
       nil ->
         {:error, :not_running}
 

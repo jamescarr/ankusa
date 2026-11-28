@@ -1,7 +1,7 @@
 defmodule AnkusaGatewayServer.Config do
   @moduledoc """
-  The gateway image's config file (`jamescarr/ankusa-gateway`), turned into a
-  core `%Ankusa.Config{}` with no role and an `%Ankusa.Gateway.Config{}`.
+  The gateway image's config file (`jamescarr/ankusa-gateway`), turned into an
+  `%Ankusa.Gateway.Config{}`.
 
   The format is `jamescarr/ankusa`'s (`config_version: 2`), restricted to the
   sections a gateway reads: `config_version node log listener metrics tracing
@@ -16,6 +16,17 @@ defmodule AnkusaGatewayServer.Config do
 
   `node.roles`, when present, must be `[claim_check]`: this image runs only the
   gateway.
+
+  One file serves the image and a node of the full image alike, so the keys
+  only a node reads (`node.region`, `listener.tls`, `listener.drain_timeout_ms`,
+  `metrics.detail`, `metrics.max_series_per_metric`, `secrets.*`, the
+  `storage` keys beside its store, `claim_check.redeem_grace_ms`,
+  `sweep_max_objects` and `bucket_expiry_days`, the `egress` policy keys) are
+  accepted and type-checked, then not used. The gateway takes its claim
+  engine from `claim_check` (its stores defaulting to `storage`'s), its
+  listener limits from `listener`, its metrics listener from `metrics` and its
+  connection pools from `egress.pools`. A `type: local` store with no `root`
+  lives under `node.data_dir` (default `./data`), at `default/segments`.
 
   ## Env overrides
 
@@ -72,12 +83,11 @@ defmodule AnkusaGatewayServer.Config do
   ]
 
   @typedoc """
-  The core config (no role), the gateway's, the document they were built from
-  with every substitution made, the log and tracing settings, and what the
-  `${file:}` / `${sm:}` references resolved to.
+  The gateway's config, the document it was built from with every substitution
+  made, the log and tracing settings, and what the `${file:}` / `${sm:}`
+  references resolved to.
   """
   @type loaded :: %{
-          config: Ankusa.Config.t(),
           gateway: Ankusa.Gateway.Config.t(),
           doc: map(),
           log: %{format: :text | :json, level: Logger.level()},
@@ -121,9 +131,22 @@ defmodule AnkusaGatewayServer.Config do
       |> Document.claim_check_token(env)
       |> Secrets.resolve(Keyword.get(opts, :secrets), Keyword.take(opts, [:refresh]))
 
+    # The sections whose keys a node reads and the gateway does not: checked
+    # for type all the same, so one file fails `check-config` here as it would
+    # on a node.
+    data_dir = node_section(doc)
+    _ = secrets_section(doc)
+    _ = egress_section(doc)
+
+    adapters = gateway_adapters(default_root(data_dir || "./data"))
+
     %{
-      config: config!(doc),
-      gateway: GatewaySection.parse!(doc, check_exposure: true),
+      gateway:
+        GatewaySection.parse!(doc,
+          check_exposure: true,
+          adapters: adapters,
+          runtime: gateway_runtime(doc, adapters)
+        ),
       doc: doc,
       log: log!(doc),
       tracing: tracing!(doc),
@@ -145,29 +168,6 @@ defmodule AnkusaGatewayServer.Config do
       System.halt(78)
   end
 
-  defp config!(doc) do
-    opts =
-      [instance: :default, roles: [], source_store: {Ankusa.SourceStore.Static, sources: %{}}] ++
-        node_section(doc) ++
-        listener_section(doc) ++
-        metrics_extra(metrics_section(doc)) ++
-        storage_section(doc) ++
-        claim_check_section(doc) ++
-        egress_section(doc) ++
-        secrets_section(doc)
-
-    try do
-      config = Ankusa.Config.new(opts)
-      Ankusa.ClaimCheck.validate_config!(config)
-      Ankusa.BlobStore.validate_config!(config)
-      Ankusa.HttpClient.Egress.validate_config!(config)
-      config
-    rescue
-      error in ArgumentError ->
-        reraise ConfigError, [message: error.message], __STACKTRACE__
-    end
-  end
-
   defp root_keys!(doc) do
     case Enum.find(Map.keys(doc), &(&1 in @full_image_keys)) do
       nil ->
@@ -180,6 +180,8 @@ defmodule AnkusaGatewayServer.Config do
     end
   end
 
+  # The roles rule; `region` is a node's and only type-checked. Answers
+  # `data_dir`, or nil.
   defp node_section(doc) do
     node = section!(doc, "node", @node_keys, [])
 
@@ -195,16 +197,7 @@ defmodule AnkusaGatewayServer.Config do
         end
     end
 
-    []
-    |> put_opt(:data_dir, string_opt(node, "data_dir", ["node"]))
-    # Core keeps the region in its `dispatch` section (`dispatch.region`).
-    |> put_opt(
-      :dispatch,
-      node["region"] && [region: expect_string(node["region"], ["node", "region"])]
-    )
+    _ = node["region"] && expect_string(node["region"], ["node", "region"])
+    string_opt(node, "data_dir", ["node"])
   end
-
-  # The gateway's series join the node's scrape.
-  defp metrics_extra(metrics: metrics),
-    do: [metrics: metrics ++ [extra: [Ankusa.Gateway.Metrics]]]
 end

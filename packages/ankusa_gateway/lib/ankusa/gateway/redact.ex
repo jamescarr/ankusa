@@ -143,7 +143,7 @@ defmodule Ankusa.Gateway.Redact do
 
   defp redact_headers(_headers), do: @redacted
 
-  # A list of `{module, opts}` pairs — `sinks: [{Ankusa.Sink.Log, []}]` — is
+  # A list of `{module, opts}` pairs — `stores: [{Ankusa.Gateway.BlobStore.S3, []}]` — is
   # also a valid keyword list (a module *is* an atom), so it has to be
   # recognized before the keyword-list branch would fold it into a map.
   defp module_pairs?([{module, _opts} | _] = list) when is_atom(module) do

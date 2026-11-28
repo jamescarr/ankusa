@@ -7,10 +7,10 @@ defmodule AnkusaGatewayServer.TracingTest do
   @on %{enabled: true, otlp_endpoint: "http://127.0.0.1:1", sample_ratio: 0.5}
   @service %{name: "ankusa-gateway", version: "0.0.0"}
 
-  test "tracing off starts nothing: core keeps the no-op API" do
+  test "tracing off starts nothing: the API stays a no-op" do
     assert Tracing.start(%{@on | enabled: false}, @service) == :ok
 
-    refute Ankusa.Trace.active?()
+    assert {:otel_tracer_noop, _} = tracer()
     refute List.keymember?(Application.started_applications(), :opentelemetry, 0)
   end
 
@@ -46,10 +46,10 @@ defmodule AnkusaGatewayServer.TracingTest do
       end)
     end
 
-    test "starts the SDK and the exporter, and core's spans are recorded" do
+    test "starts the SDK and the exporter, and spans are recorded" do
       assert Tracing.start(@on, @service) == :ok
 
-      assert Ankusa.Trace.active?()
+      refute match?({:otel_tracer_noop, _}, tracer())
 
       assert Application.fetch_env!(:opentelemetry_exporter, :otlp_endpoint) ==
                "http://127.0.0.1:1"
@@ -58,8 +58,19 @@ defmodule AnkusaGatewayServer.TracingTest do
                Tracing.sdk_env(@on, @service)[:sampler]
 
       # A span is real: it has valid ids, and a context to store on a hook.
-      assert %{traceparent: "00-" <> _} =
-               Ankusa.Trace.span("ankusa.test", [], fn -> Ankusa.Trace.current(nil) end)
+      carrier =
+        :otel_tracer.with_span(tracer(), "ankusa.test", %{}, fn _span_ctx ->
+          :otel_propagator_text_map.inject_from(
+            :otel_ctx.get_current(),
+            :otel_propagator_trace_context,
+            []
+          )
+        end)
+
+      assert {"traceparent", "00-" <> _} = List.keyfind(carrier, "traceparent", 0)
     end
   end
+
+  # The tracer a library module gets: the no-op one until an SDK is started.
+  defp tracer, do: :opentelemetry.get_application_tracer(__MODULE__)
 end

@@ -254,7 +254,7 @@ defmodule Ankusa.Gateway.Sharing do
   # ── bodies ──────────────────────────────────────────────────────────────────
 
   defp body(conn) do
-    read_opts = Http.read_opts(Ankusa.config(instance(conn)).listener)
+    read_opts = Http.read_opts(Ankusa.Gateway.config(instance(conn)).listener)
 
     case Http.read_body_limited(conn, @max_body, read_opts) do
       {:ok, body, conn} ->

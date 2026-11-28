@@ -18,7 +18,7 @@ defmodule Ankusa.Gateway.Http do
 
   require Logger
 
-  alias Ankusa.ClaimCheck.Stores
+  alias Ankusa.Gateway.ClaimCheck.Stores
 
   # One socket read asks the transport for at most this many bytes. It is also
   # the stride of the deadline check, so a body that arrives slower than

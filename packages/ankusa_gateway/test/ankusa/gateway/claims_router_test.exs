@@ -3,42 +3,48 @@ defmodule Ankusa.Gateway.ClaimsRouterTest do
   The claims API's HTTP semantics, driven through `Ankusa.Gateway.Router`
   directly via `Plug.Test` — no real socket needed to prove request handling
   and status-code mapping. Every case of the router this API had while it was
-  part of core (`Ankusa.ClaimCheck.Router`) keeps its assertion; the
-  `claim_check.authorize` hook's cases are a custom authorizer's now.
+  part of Ankusa's core keeps its assertion; the `claim_check.authorize`
+  hook's cases are a custom authorizer's now.
   """
 
   use ExUnit.Case, async: false
 
-  alias Ankusa.{ClaimCheck, Config, UUIDv7}
-  alias Ankusa.ClaimCheck.{Cache, Reader, Ref, Stores}
-  alias Ankusa.Gateway.Config, as: GatewayConfig
-  alias Ankusa.Gateway.Router
-  alias Ankusa.Test.CountingBlobStore
+  import Ankusa.Gateway.TestHelpers, only: [gateway_config: 1, unique_data_dir: 1]
+
+  alias Ankusa.Gateway.BlobStore.LocalFS
+  alias Ankusa.Gateway.{ClaimCheck, Router, UUIDv7}
+  alias Ankusa.Gateway.ClaimCheck.{Cache, Reader, Ref, Stores}
+  alias Ankusa.Gateway.Test.CountingBlobStore
 
   setup do
     inst = :"ccr#{System.unique_integer([:positive])}"
-    dir = Ankusa.TestHelpers.unique_data_dir(inst)
+    dir = unique_data_dir(inst)
     on_exit(fn -> File.rm_rf(dir) end)
 
-    config = Config.new(instance: inst, data_dir: dir, roles: [])
-    Ankusa.put_config(config)
-    Ankusa.Gateway.put_config(GatewayConfig.new(instance: inst))
-    %{inst: inst, config: config}
+    Ankusa.Gateway.put_config(gateway_config(instance: inst, data_dir: dir))
+    %{inst: inst, config: ClaimCheck.config(inst)}
   end
 
-  # Change the stored gateway config of `inst`.
-  defp put_gateway(inst, fun),
-    do: Ankusa.Gateway.put_config(fun.(Ankusa.Gateway.config(inst)))
+  # Change the stored gateway config of `inst`, over the claim engine stored
+  # now (storing a gateway config stores its engine's too).
+  defp put_gateway(inst, fun) do
+    gateway = fun.(Ankusa.Gateway.config(inst))
+    Ankusa.Gateway.put_config(%{gateway | claim_check: ClaimCheck.config(inst)})
+  end
 
   defp token(id, scopes),
     do: %{id: id, sha256: Ankusa.Gateway.Authn.Token.hash(id), scopes: scopes}
 
-  defp with_tokens(inst, tokens, opts \\ []) do
+  # A gateway config of `inst` over the claim engine already stored for it.
+  defp put_gateway_config(inst, opts) do
     Ankusa.Gateway.put_config(
-      GatewayConfig.new(
-        [instance: inst, auth: %{authenticators: [%{type: :token, tokens: tokens}]}] ++ opts
-      )
+      gateway_config([instance: inst, claim_check: ClaimCheck.config(inst)] ++ opts)
     )
+  end
+
+  defp with_tokens(inst, tokens, opts \\ []) do
+    auth = %{authenticators: [%{type: :token, tokens: tokens}]}
+    put_gateway_config(inst, [auth: auth] ++ opts)
   end
 
   defp call(inst, method, path, body \\ "") do
@@ -56,14 +62,13 @@ defmodule Ankusa.Gateway.ClaimsRouterTest do
 
   defp error(conn), do: JSON.decode!(conn.resp_body)["error"]
 
-  # What a gateway runs beside the listener, under the test's config with
-  # `claim_check` merged in.
+  # What a gateway runs beside the listener, under the test's engine config
+  # with `claim_check` merged in.
   defp start_reader(inst, claim_check) do
-    config = Ankusa.config(inst)
-    Ankusa.put_config(%{config | claim_check: Map.merge(config.claim_check, claim_check)})
+    ClaimCheck.put_config(struct!(ClaimCheck.config(inst), claim_check))
     start_supervised!({Stores, instance: inst})
 
-    if Ankusa.config(inst).claim_check.read_cache_bytes > 0,
+    if ClaimCheck.config(inst).read_cache_bytes > 0,
       do: start_supervised!({Cache, instance: inst})
 
     start_supervised!({Reader, instance: inst})
@@ -225,10 +230,7 @@ defmodule Ankusa.Gateway.ClaimsRouterTest do
     inst: inst,
     config: config
   } do
-    Ankusa.put_config(%{
-      config
-      | storage: %{config.storage | blob_store: {__MODULE__.ForbiddenStore, []}}
-    })
+    ClaimCheck.put_config(%{config | blob_stores: [{__MODULE__.ForbiddenStore, []}]})
 
     conn = call(inst, :get, "/v1/claims/acme/#{Ref.claim_id(Ref.new_pack_id(), 0)}")
 
@@ -281,10 +283,7 @@ defmodule Ankusa.Gateway.ClaimsRouterTest do
     inst: inst,
     config: config
   } do
-    Ankusa.put_config(%{
-      config
-      | storage: %{config.storage | blob_store: {__MODULE__.DownStore, []}}
-    })
+    ClaimCheck.put_config(%{config | blob_stores: [{__MODULE__.DownStore, []}]})
 
     conn = call(inst, :get, "/v1/claims/acme/#{Ref.claim_id(Ref.new_pack_id(), 0)}")
 
@@ -324,10 +323,7 @@ defmodule Ankusa.Gateway.ClaimsRouterTest do
     call(inst, :get, "/v1/claims/acme/#{Ref.claim_id(Ref.new_pack_id(), 0)}")
     assert_received {:gateway, _measurements, %{method: "GET", status: 404}}
 
-    Ankusa.put_config(%{
-      config
-      | storage: %{config.storage | blob_store: {__MODULE__.DownStore, []}}
-    })
+    ClaimCheck.put_config(%{config | blob_stores: [{__MODULE__.DownStore, []}]})
 
     call(inst, :get, "/v1/claims/acme/#{Ref.claim_id(Ref.new_pack_id(), 0)}")
     assert_received {:gateway, _measurements, %{method: "GET", status: 503}}
@@ -354,7 +350,7 @@ defmodule Ankusa.Gateway.ClaimsRouterTest do
   end
 
   defmodule DownStore do
-    @behaviour Ankusa.BlobStore
+    @behaviour Ankusa.Gateway.BlobStore
     @impl true
     def put(_, _, _, _), do: {:error, :econnrefused}
     @impl true
@@ -370,7 +366,7 @@ defmodule Ankusa.Gateway.ClaimsRouterTest do
   end
 
   defmodule ForbiddenStore do
-    @behaviour Ankusa.BlobStore
+    @behaviour Ankusa.Gateway.BlobStore
     @impl true
     def put(_, _, _, _), do: {:error, {:status, 403, "<Error><Code>AccessDenied</Code></Error>"}}
     @impl true
@@ -403,7 +399,7 @@ defmodule Ankusa.Gateway.ClaimsRouterTest do
 
     setup do
       inst = :"ccra#{System.unique_integer([:positive])}"
-      dir = Ankusa.TestHelpers.unique_data_dir(inst)
+      dir = unique_data_dir(inst)
       on_exit(fn -> File.rm_rf(dir) end)
 
       tokens = [
@@ -412,8 +408,7 @@ defmodule Ankusa.Gateway.ClaimsRouterTest do
         token("acme-writer", ["sources:write", "tenant:acme"])
       ]
 
-      config = Config.new(instance: inst, data_dir: dir, roles: [])
-      Ankusa.put_config(config)
+      Ankusa.Gateway.put_config(gateway_config(instance: inst, data_dir: dir))
       with_tokens(inst, tokens)
 
       {:ok, acme} = ClaimCheck.check_in(inst, "acme", [%{id: "a", body: "acme bytes"}])
@@ -509,7 +504,7 @@ defmodule Ankusa.Gateway.ClaimsRouterTest do
 
     setup do
       inst = :"ccrs#{System.unique_integer([:positive])}"
-      dir = Ankusa.TestHelpers.unique_data_dir(inst)
+      dir = unique_data_dir(inst)
       on_exit(fn -> File.rm_rf(dir) end)
 
       tokens = [
@@ -517,20 +512,22 @@ defmodule Ankusa.Gateway.ClaimsRouterTest do
         token("any-reader", ["claims:read", "tenant:*"])
       ]
 
-      config =
-        Config.new(
+      Ankusa.Gateway.put_config(
+        gateway_config(
           instance: inst,
-          data_dir: dir,
-          roles: [],
-          claim_check: %{ref_signing_keys: [@key, @previous]}
+          claim_check: [
+            blob_stores: [{LocalFS, root: dir}],
+            ref_signing_keys: [@key, @previous]
+          ]
         )
+      )
 
-      Ankusa.put_config(config)
       with_tokens(inst, tokens)
 
       {:ok, acme} = ClaimCheck.check_in(inst, "acme", [%{id: "a", body: "acme bytes"}])
       {:ok, globex} = ClaimCheck.check_in(inst, "globex", [%{id: "g", body: "globex bytes"}])
 
+      config = ClaimCheck.config(inst)
       %{inst: inst, config: config, acme: acme["a"].ref, globex: globex["g"].ref}
     end
 
@@ -622,10 +619,7 @@ defmodule Ankusa.Gateway.ClaimsRouterTest do
       conn = signed_call(inst, :get, path)
       assert {conn.status, error(conn)} == {400, "unsigned_ref"}
 
-      Ankusa.put_config(%{
-        config
-        | claim_check: %{config.claim_check | accept_unsigned_refs: true}
-      })
+      ClaimCheck.put_config(%{config | accept_unsigned_refs: true})
 
       assert signed_call(inst, :get, path).status == 200
     end
@@ -685,16 +679,14 @@ defmodule Ankusa.Gateway.ClaimsRouterTest do
     end
 
     defp gated(inst, opts \\ []) do
-      Ankusa.Gateway.put_config(
-        GatewayConfig.new(
-          [
-            instance: inst,
-            authz: %{
-              authorizers: %{"gate" => {Gate, %{only: "acme"}}},
-              policies: %{"claims" => %{mode: :first, steps: ["gate"]}}
-            }
-          ] ++ opts
-        )
+      put_gateway_config(
+        inst,
+        [
+          authz: %{
+            authorizers: %{"gate" => {Gate, %{only: "acme"}}},
+            policies: %{"claims" => %{mode: :first, steps: ["gate"]}}
+          }
+        ] ++ opts
       )
     end
 
@@ -785,7 +777,7 @@ defmodule Ankusa.Gateway.ClaimsRouterTest do
 
     test "a finished request gives its slot back", %{inst: inst, path: path} do
       for _ <- 1..5, do: assert(call(inst, :get, path).status == 200)
-      assert :ets.info(:"ankusa_claim_gate_#{inst}", :size) == 0
+      assert :ets.info(:"ankusa_gateway_claim_gate_#{inst}", :size) == 0
     end
 
     test "a request process killed mid-request leaks no slot: the reader's tick drops it", %{
@@ -796,7 +788,7 @@ defmodule Ankusa.Gateway.ClaimsRouterTest do
       assert call(inst, :get, path).status == 503
 
       Process.exit(holder, :kill)
-      reader = Ankusa.whereis(inst, :claim_reader)
+      reader = Ankusa.Gateway.whereis(inst, :claim_reader)
       send(reader, :tick)
       :sys.get_state(reader)
 
@@ -806,7 +798,7 @@ defmodule Ankusa.Gateway.ClaimsRouterTest do
     test "the gate refuses a bad ref before it takes a slot", %{inst: inst, path: path} do
       conn = call(inst, :get, path <> "?exp=1")
       assert conn.status == 400
-      assert :ets.info(:"ankusa_claim_gate_#{inst}", :size) == 0
+      assert :ets.info(:"ankusa_gateway_claim_gate_#{inst}", :size) == 0
     end
 
     test "0 means no limit", %{inst: inst, path: path} do

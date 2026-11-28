@@ -134,30 +134,26 @@ defmodule Bench.Gateway do
       groups_claim: "groups"
     }
 
-  # A core instance with no role and a gateway over it, under one supervisor.
+  # A standalone gateway owning its claim engine over a LocalFS store.
   def start(name, gateway_opts) do
     inst = :"bench_#{name}_#{System.unique_integer([:positive])}"
     dir = Path.join(System.tmp_dir!(), Atom.to_string(inst))
     File.rm_rf!(dir)
 
-    config =
-      Ankusa.Config.new(
-        instance: inst,
-        data_dir: dir,
-        port: 0,
-        roles: [],
-        claim_check: %{read_cache_bytes: 64 * 1024 * 1024}
-      )
-
     gateway =
       Ankusa.Gateway.Config.new(
-        [instance: inst, port: 0, claims: %{integrity_check: :off}] ++ gateway_opts
+        [
+          instance: inst,
+          port: 0,
+          claims: %{integrity_check: :off},
+          claim_check: [
+            blob_stores: [{Ankusa.Gateway.BlobStore.LocalFS, root: dir}],
+            read_cache_bytes: 64 * 1024 * 1024
+          ]
+        ] ++ gateway_opts
       )
 
-    {:ok, _} =
-      Supervisor.start_link([{Ankusa.Instance, config}, {Ankusa.Gateway, gateway}],
-        strategy: :one_for_one
-      )
+    {:ok, _} = Supervisor.start_link([{Ankusa.Gateway, gateway}], strategy: :one_for_one)
 
     inst
   end
@@ -277,9 +273,9 @@ body = :crypto.strong_rand_bytes(1024)
 paths =
   for gw <- [inst, bare], into: %{} do
     {:ok, %{"a" => %{ref: ref}}} =
-      Ankusa.ClaimCheck.check_in(gw, "acme", [%{id: "a", body: body}])
+      Ankusa.Gateway.ClaimCheck.check_in(gw, "acme", [%{id: "a", body: body}])
 
-    {gw, Ankusa.ClaimCheck.Ref.path(ref)}
+    {gw, Ankusa.Gateway.ClaimCheck.Ref.path(ref)}
   end
 
 router = fn gw, headers ->

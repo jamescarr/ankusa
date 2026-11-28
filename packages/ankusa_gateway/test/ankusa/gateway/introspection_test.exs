@@ -8,6 +8,8 @@ defmodule Ankusa.Gateway.IntrospectionTest do
 
   use ExUnit.Case, async: false
 
+  import Ankusa.Gateway.TestHelpers, only: [gateway_config: 1]
+
   alias Ankusa.Gateway.Authn
   alias Ankusa.Gateway.Cache
   alias Ankusa.Gateway.Config, as: GatewayConfig
@@ -18,7 +20,6 @@ defmodule Ankusa.Gateway.IntrospectionTest do
 
   setup do
     inst = :"intro#{System.unique_integer([:positive])}"
-    Ankusa.put_config(Ankusa.Config.new(instance: inst, roles: []))
     %{inst: inst}
   end
 
@@ -36,8 +37,7 @@ defmodule Ankusa.Gateway.IntrospectionTest do
   end
 
   defp chain(inst, entry) do
-    config =
-      GatewayConfig.new(instance: inst, auth: %{authenticators: [entry]})
+    config = gateway_config(instance: inst, auth: %{authenticators: [entry]})
 
     Ankusa.Gateway.put_config(config)
 
@@ -248,7 +248,7 @@ defmodule Ankusa.Gateway.IntrospectionTest do
   end
 
   defp config(authenticators) do
-    GatewayConfig.new(auth: %{authenticators: authenticators})
+    gateway_config(auth: %{authenticators: authenticators})
   end
 
   test "the url must be https, or http to loopback" do
@@ -257,7 +257,7 @@ defmodule Ankusa.Gateway.IntrospectionTest do
     end
 
     assert %GatewayConfig{} =
-             GatewayConfig.new(
+             gateway_config(
                auth: %{authenticators: [entry(%{url: "http://127.0.0.1:9000/introspect"})]}
              )
   end

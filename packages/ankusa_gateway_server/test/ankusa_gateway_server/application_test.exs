@@ -1,8 +1,8 @@
 defmodule AnkusaGatewayServer.ApplicationTest do
   @moduledoc """
   The image's boot, in the test VM: a config file, `autostart: true`, the
-  application started; the gateway answers on its port, and `prep_stop/1`
-  (SIGTERM) flips its `/ready` to `503` before the tree stops.
+  application started; the gateway answers on its port and its metrics port,
+  and `prep_stop/1` (SIGTERM) flips its `/ready` to `503` before the tree stops.
   """
 
   use ExUnit.Case, async: false
@@ -15,8 +15,8 @@ defmodule AnkusaGatewayServer.ApplicationTest do
   @moduletag :capture_log
 
   setup do
-    port = Ankusa.TestHelpers.free_port()
-    metrics_port = Ankusa.TestHelpers.free_port()
+    port = Ankusa.Gateway.TestHelpers.free_port()
+    metrics_port = Ankusa.Gateway.TestHelpers.free_port()
     dir = Path.join(System.tmp_dir!(), "gateway_app_#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
     path = Path.join(dir, "gateway.yml")
@@ -61,7 +61,7 @@ defmodule AnkusaGatewayServer.ApplicationTest do
         do: System.put_env("ANKUSA_CONFIG", previous),
         else: System.delete_env("ANKUSA_CONFIG")
 
-      Ankusa.Health.undrain(:default)
+      Ankusa.Gateway.Health.undrain(:default)
       File.rm_rf(dir)
     end)
 
@@ -75,6 +75,7 @@ defmodule AnkusaGatewayServer.ApplicationTest do
 
     %{
       url: "http://127.0.0.1:#{port}",
+      metrics_url: "http://127.0.0.1:#{metrics_port}",
       log: log,
       gateway_port: port
     }
@@ -99,6 +100,11 @@ defmodule AnkusaGatewayServer.ApplicationTest do
 
     assert %{status: 503, body: %{"status" => "draining"}} =
              Req.get!(url <> "/ready", retry: false)
+  end
+
+  test "the gateway's own metrics listener serves /metrics and /ready", %{metrics_url: url} do
+    assert %{status: 200} = Req.get!(url <> "/metrics", retry: false)
+    assert %{status: 200, body: %{"gateway" => "ok"}} = Req.get!(url <> "/ready", retry: false)
   end
 
   test "without autostart the application starts nothing" do

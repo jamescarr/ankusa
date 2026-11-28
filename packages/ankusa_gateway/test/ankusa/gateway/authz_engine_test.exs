@@ -9,7 +9,7 @@ defmodule Ankusa.Gateway.AuthzEngineTest do
 
   @moduletag :capture_log
 
-  import Ankusa.TestHelpers
+  import Ankusa.Gateway.TestHelpers
 
   alias Ankusa.Gateway.{Authn, Authz, Cache}
   alias Ankusa.Gateway.Authz.Request
@@ -58,8 +58,7 @@ defmodule Ankusa.Gateway.AuthzEngineTest do
   end
 
   defp boot(%{answer: answer}, authorizers, steps, authz \\ %{}, sharing \\ %{}) do
-    config = test_config(roles: [])
-    start_supervised!({Ankusa.Instance, config})
+    inst = unique_instance()
 
     authorizers =
       Map.new(authorizers, fn {name, {module, kind, extra}} ->
@@ -67,8 +66,8 @@ defmodule Ankusa.Gateway.AuthzEngineTest do
       end)
 
     gateway =
-      Ankusa.Gateway.Config.new(
-        instance: config.instance,
+      gateway_config(
+        instance: inst,
         port: 0,
         authz:
           Map.merge(
@@ -79,7 +78,7 @@ defmodule Ankusa.Gateway.AuthzEngineTest do
       )
 
     start_supervised!({Ankusa.Gateway, gateway})
-    config.instance
+    inst
   end
 
   defp request(opts \\ []) do
@@ -292,18 +291,15 @@ defmodule Ankusa.Gateway.AuthzEngineTest do
   end
 
   test "the caches are bounded and report their size" do
-    config = test_config(roles: [])
-    start_supervised!({Ankusa.Instance, config})
+    gateway = gateway_config(port: 0)
+    inst = gateway.instance
+    start_supervised!({Ankusa.Gateway, gateway})
 
-    start_supervised!(
-      {Ankusa.Gateway, Ankusa.Gateway.Config.new(instance: config.instance, port: 0)}
-    )
-
-    Cache.put(config.instance, :authz, :k, :v, 10_000)
-    assert {:ok, :v} = Cache.fetch(config.instance, :authz, :k)
-    assert %{entries: 1, bytes: bytes} = Cache.stats(config.instance, :authz)
+    Cache.put(inst, :authz, :k, :v, 10_000)
+    assert {:ok, :v} = Cache.fetch(inst, :authz, :k)
+    assert %{entries: 1, bytes: bytes} = Cache.stats(inst, :authz)
     assert bytes > 0
-    Cache.delete(config.instance, :authz, :k)
-    assert :error = Cache.fetch(config.instance, :authz, :k)
+    Cache.delete(inst, :authz, :k)
+    assert :error = Cache.fetch(inst, :authz, :k)
   end
 end

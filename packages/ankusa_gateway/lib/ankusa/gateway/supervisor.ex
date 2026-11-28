@@ -1,59 +1,102 @@
 defmodule Ankusa.Gateway.Supervisor do
   @moduledoc """
   The gateway's tree, started by `Ankusa.Gateway.child_spec/1` and registered
-  as `Ankusa.via(instance, :gateway)`. `:rest_for_one`:
+  as `Ankusa.Gateway.via(instance, :gateway)`. `:rest_for_one`:
 
-    1. `Ankusa.Instance.RegistryWatch` (significant: a restart of the
+    1. `Ankusa.Gateway.RegistryWatch` (significant: a restart of the
        registry stops the gateway, so its parent starts it again registered
        in the new one);
-    2. the `:gateway` failure domain (`Ankusa.Instance.Isolated`), in order:
+    2. with `metrics.enabled`, the `:metrics` failure domain: the Prometheus
+       reporter (`Ankusa.Gateway.Metrics.reporter_child_spec/1`);
+    3. the `:gateway` failure domain (`Ankusa.Gateway.Isolated`), in order:
        the keys server of the chain's `jwt` authenticators, the three caches
        (`Ankusa.Gateway.Cache`: `:authn`, `:authz`, `:acl`), every
        authenticator's own children then every enricher's, one
-       `Ankusa.Gateway.Caller` per
-       `:remote` authorizer and every authorizer's own children, the
-       connection pools of the spaces' stores, the claim
-       read cache (`Ankusa.ClaimCheck.Cache`, when the claims API is on and
-       `claim_check.read_cache_bytes > 0`), the reader
-       (`Ankusa.ClaimCheck.Reader`, always: it owns the request gate),
-       `Ankusa.Gateway.Gauges`, and the listener, last.
+       `Ankusa.Gateway.Caller` per `:remote` authorizer and every
+       authorizer's own children, the connection pools of the claim and
+       space stores (one call, so an endpoint both use gets one pool), the
+       claim stores (`Ankusa.Gateway.ClaimCheck.Stores`, unless `claim_check`
+       is `:external`), the claim read cache (`Ankusa.Gateway.ClaimCheck.Cache`,
+       when the claims API is on and the engine's `read_cache_bytes > 0`), the
+       reader (`Ankusa.Gateway.ClaimCheck.Reader`, always: it owns the request
+       gate), `Ankusa.Gateway.Gauges`, and the listener, last;
+    4. with `metrics.enabled`, the `:metrics_listener` failure domain: the
+       metrics listener (`Ankusa.Gateway.Metrics.Router`) on `metrics.ip`,
+       `metrics.port` and `metrics.tls`.
 
-  The listener takes the gateway `listener.*` limits
-  (`Ankusa.Gateway.Listener.bandit_options/3`) with `gateway.tls`, `gateway.ip`
-  and `gateway.port`.
+  The listeners take the gateway's `listener.*` limits
+  (`Ankusa.Gateway.Listener.bandit_options/3`); the gateway's own takes
+  `gateway.tls`, `gateway.ip` and `gateway.port`.
 
-  The instance must be running: `init/1` raises otherwise.
+  With `claim_check: :external` the engine's config must already be stored
+  (an Ankusa instance of the same name runs): `init/1` raises otherwise.
   """
 
   use Supervisor
 
   require Logger
 
-  alias Ankusa.Gateway.{Authn, Authz, Cache, Config}
+  alias Ankusa.Gateway.{Authn, Authz, Cache, ClaimCheck, Config, Health, Isolated, Listener}
 
   @spec start_link(atom()) :: Supervisor.on_start()
   def start_link(instance) when is_atom(instance),
-    do: Supervisor.start_link(__MODULE__, instance, name: Ankusa.via(instance, :gateway))
+    do: Supervisor.start_link(__MODULE__, instance, name: Ankusa.Gateway.via(instance, :gateway))
 
   @impl true
   def init(instance) do
-    with {:ok, config} <- Ankusa.fetch_config(instance),
-         pid when is_pid(pid) <- Ankusa.whereis(instance, :instance) do
-      gateway = Ankusa.Gateway.config(instance)
-      tables!(instance)
-      warn(config, gateway)
+    gateway = Ankusa.Gateway.config(instance)
+    Health.undrain(instance)
 
-      children = [
-        {Ankusa.Instance.RegistryWatch, instance},
-        {Ankusa.Instance.Isolated,
-         instance: instance, domain: :gateway, children: domain_children(config, gateway)}
-      ]
-
-      Supervisor.init(children, strategy: :rest_for_one, auto_shutdown: :any_significant)
-    else
-      _ -> raise ArgumentError, "Ankusa.Gateway: start Ankusa.Instance #{instance} first"
+    if gateway.claim_check == :external and ClaimCheck.fetch_config(instance) == :error do
+      raise ArgumentError,
+            "Ankusa.Gateway: claim_check: :external needs the claim engine of #{instance}: " <>
+              "start the Ankusa instance of that name first, or give the gateway its own " <>
+              "claim_check"
     end
+
+    tables!(instance)
+    warn(gateway)
+
+    children =
+      [{Ankusa.Gateway.RegistryWatch, instance}] ++
+        metrics_children(gateway) ++
+        [
+          {Isolated, instance: instance, domain: :gateway, children: domain_children(gateway)}
+        ] ++ metrics_listener_children(gateway)
+
+    Supervisor.init(children, strategy: :rest_for_one, auto_shutdown: :any_significant)
   end
+
+  defp metrics_children(%Config{metrics: %{enabled: true}, instance: instance}) do
+    [
+      {Isolated,
+       instance: instance,
+       domain: :metrics,
+       children: [Ankusa.Gateway.Metrics.reporter_child_spec(instance)]}
+    ]
+  end
+
+  defp metrics_children(_gateway), do: []
+
+  defp metrics_listener_children(%Config{metrics: %{enabled: true} = metrics} = gateway) do
+    listener =
+      Supervisor.child_spec(
+        {Bandit,
+         Listener.bandit_options(gateway.listener, metrics.tls) ++
+           [
+             plug: {Ankusa.Gateway.Metrics.Router, [instance: gateway.instance]},
+             ip: Listener.listen_ip!(metrics.ip, "metrics.ip"),
+             port: metrics.port
+           ]},
+        id: Ankusa.Gateway.Metrics.Router
+      )
+
+    [
+      {Isolated, instance: gateway.instance, domain: :metrics_listener, children: [listener]}
+    ]
+  end
+
+  defp metrics_listener_children(_gateway), do: []
 
   # Tables that live as long as this supervisor: it owns them.
   defp tables!(instance) do
@@ -69,19 +112,19 @@ defmodule Ankusa.Gateway.Supervisor do
     Ankusa.Gateway.Objects.Budget.setup(instance)
   end
 
-  defp domain_children(config, %Config{instance: instance} = gateway) do
+  defp domain_children(%Config{instance: instance} = gateway) do
     keys_children(gateway) ++
       cache_children(gateway) ++
       authn_children(gateway) ++
       Authz.caller_specs(gateway) ++
       sharing_children(gateway) ++
       authorizer_children(gateway) ++
-      space_pools(gateway) ++
-      claim_children(config, gateway) ++
+      store_pools(gateway) ++
+      engine_children(gateway) ++
       [
-        {Ankusa.ClaimCheck.Reader, instance: instance},
+        {ClaimCheck.Reader, instance: instance},
         {Ankusa.Gateway.Gauges, instance: instance},
-        listener(config, gateway)
+        listener(gateway)
       ]
   end
 
@@ -104,11 +147,15 @@ defmodule Ankusa.Gateway.Supervisor do
       ]
   end
 
-  # The connection pools of the spaces' stores, those core has not started.
-  defp space_pools(%Config{instance: instance, spaces: spaces}) do
-    stores = for {_name, %{store: store}} <- Enum.sort(spaces), uniq: true, do: store
-    Ankusa.BlobStore.Pool.child_specs_for(instance, stores)
+  # The connection pools of the owned engine's claim stores and the spaces'
+  # stores, in one call: an endpoint both use gets one pool.
+  defp store_pools(%Config{instance: instance, spaces: spaces} = gateway) do
+    space_stores = for {_name, %{store: store}} <- Enum.sort(spaces), uniq: true, do: store
+    Ankusa.Gateway.BlobStore.Pool.child_specs_for(instance, claim_stores(gateway) ++ space_stores)
   end
+
+  defp claim_stores(%Config{claim_check: :external}), do: []
+  defp claim_stores(%Config{claim_check: engine}), do: engine.blob_stores
 
   # The `:acl` caller the `grants` authorizer and ownership read through.
   defp sharing_children(%Config{sharing: %{enabled: true}, instance: instance}),
@@ -172,28 +219,36 @@ defmodule Ankusa.Gateway.Supervisor do
         do: spec
   end
 
-  defp claim_children(config, %Config{instance: instance, claims: %{enabled: true}}) do
-    if config.claim_check.read_cache_bytes > 0,
-      do: [{Ankusa.ClaimCheck.Cache, instance: instance}],
-      else: []
+  # The claim stores of an owned engine, then the read cache when the claims
+  # API is on and the engine (owned or not) gives it bytes.
+  defp engine_children(%Config{instance: instance} = gateway) do
+    stores =
+      if gateway.claim_check == :external,
+        do: [],
+        else: [{ClaimCheck.Stores, instance: instance}]
+
+    cache =
+      if gateway.claims.enabled and ClaimCheck.config(instance).read_cache_bytes > 0,
+        do: [{ClaimCheck.Cache, instance: instance}],
+        else: []
+
+    stores ++ cache
   end
 
-  defp claim_children(_config, _gateway), do: []
-
-  defp listener(config, %Config{} = gateway) do
+  defp listener(%Config{} = gateway) do
     Supervisor.child_spec(
       {Bandit,
-       Ankusa.Gateway.Listener.bandit_options(config.listener, gateway.tls) ++
+       Listener.bandit_options(gateway.listener, gateway.tls) ++
          [
            plug: {Ankusa.Gateway.Router, [instance: gateway.instance]},
-           ip: Ankusa.Gateway.Listener.listen_ip!(gateway.ip, "gateway.ip"),
+           ip: Listener.listen_ip!(gateway.ip, "gateway.ip"),
            port: gateway.port
          ]},
       id: Ankusa.Gateway.Router
     )
   end
 
-  defp warn(config, gateway) do
+  defp warn(gateway) do
     # The share-link authenticator alone (sharing on) leaves every other
     # request anonymous, as an empty chain does.
     own = Enum.reject(gateway.auth.authenticators, &(&1.type == :link))
@@ -206,14 +261,8 @@ defmodule Ankusa.Gateway.Supervisor do
       )
     end
 
-    local? =
-      Enum.any?(
-        Ankusa.ClaimCheck.Stores.list(config),
-        &match?({_, Ankusa.BlobStore.LocalFS, _}, &1)
-      )
-
     if gateway.sharing.enabled do
-      for {name, %{store: {Ankusa.BlobStore.LocalFS, _}}} <- Enum.sort(gateway.spaces) do
+      for {name, %{store: {Ankusa.Gateway.BlobStore.LocalFS, _}}} <- Enum.sort(gateway.spaces) do
         Logger.warning(
           "[ankusa] gateway.sharing on a LocalFS space (#{name}): grant updates are only safe " <>
             "from one gateway node"
@@ -221,15 +270,17 @@ defmodule Ankusa.Gateway.Supervisor do
       end
     end
 
-    if gateway.claims.enabled and config.roles == [] and local? do
+    if gateway.claims.enabled and Enum.any?(claim_stores(gateway), &local_fs?/1) do
       Logger.warning(
         "[ankusa] the claim gateway reads claims from local disk (LocalFS); other nodes' " <>
           "claims are not here unless this directory is shared with them. Point " <>
-          "claim_check.blob_stores at the stores the dispatch nodes write to."
+          "claim_check.blob_stores at the stores the claims are written to."
       )
     end
   end
 
+  defp local_fs?({module, _opts}), do: module == Ankusa.Gateway.BlobStore.LocalFS
+
   defp address(%Config{ip: ip, port: port}),
-    do: "#{:inet.ntoa(Ankusa.Gateway.Listener.listen_ip!(ip, "gateway.ip"))}:#{port}"
+    do: "#{:inet.ntoa(Listener.listen_ip!(ip, "gateway.ip"))}:#{port}"
 end

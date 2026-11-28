@@ -15,7 +15,6 @@ defmodule Ankusa.Gateway.CallerTest do
 
   defp start(opts) do
     inst = :"caller#{System.unique_integer([:positive])}"
-    Ankusa.put_config(Ankusa.Config.new(instance: inst, roles: []))
 
     defaults = [
       instance: inst,
@@ -256,7 +255,7 @@ defmodule Ankusa.Gateway.CallerTest do
         end
       )
 
-    pid = Ankusa.whereis(inst, {:gateway_caller, :c})
+    pid = Ankusa.Gateway.whereis(inst, {:gateway_caller, :c})
     assert :sys.get_state(pid).limit == 8
     call(inst, :x)
     assert :sys.get_state(pid).limit == 4

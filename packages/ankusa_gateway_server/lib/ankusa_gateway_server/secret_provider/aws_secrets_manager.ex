@@ -9,7 +9,7 @@ defmodule AnkusaGatewayServer.SecretProvider.AwsSecretsManager do
 
   The request is `GetSecretValue`, signed with SigV4. Credentials are the
   provider's `access_key_id` / `secret_access_key` (/ `session_token`) when set,
-  else the chain `Ankusa.AWS.Credentials` walks (environment, web identity as
+  else the chain `Ankusa.Gateway.AWS.Credentials` walks (environment, web identity as
   EKS sets it, the EC2 instance profile). `endpoint` replaces
   `https://secretsmanager.<region>.amazonaws.com` for a VPC endpoint or a
   local emulator.
@@ -19,10 +19,10 @@ defmodule AnkusaGatewayServer.SecretProvider.AwsSecretsManager do
   connection, a malformed reply) is `:unavailable`.
   """
 
-  @behaviour Ankusa.SecretProvider
+  @behaviour AnkusaGatewayServer.SecretProvider
 
-  alias Ankusa.AWS.Credentials
-  alias Ankusa.HttpClient
+  alias Ankusa.Gateway.AWS.Credentials
+  alias Ankusa.Gateway.HttpClient
 
   @max_response_bytes 1_048_576
   @not_found ["ResourceNotFoundException", "AccessDeniedException"]

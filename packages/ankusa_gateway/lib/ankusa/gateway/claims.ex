@@ -29,7 +29,7 @@ defmodule Ankusa.Gateway.Claims do
   {"error":"forbidden"}`, with `scope` when the deciding step named one; `503
   authz_unavailable` when a step could not decide). Then the ref's proof: a
   v2 ref is redeemed at the same path with `?exp=<exp_unix>&sig=<signature>`
-  and held to `Ankusa.ClaimCheck.verify_ref/2` (`400 bad_signature`, `410
+  and held to `Ankusa.Gateway.ClaimCheck.verify_ref/2` (`400 bad_signature`, `410
   ref_expired`, `400 unsigned_ref`). Then a slot among
   `gateway.max_concurrent_requests` (`503 overloaded` + `Retry-After`). Then
   the read.
@@ -38,7 +38,7 @@ defmodule Ankusa.Gateway.Claims do
 
   With `gateway.claims.integrity_check: :manifest` (the default) a whole-claim
   `GET` is checked against the sha256 the pack's manifest records for that
-  claim (`Ankusa.ClaimCheck.digest/3`): bytes that don't match are `502
+  claim (`Ankusa.Gateway.ClaimCheck.digest/3`): bytes that don't match are `502
   integrity_mismatch`, never sent. A `200` or `206` carries the digest as
   `x-ankusa-sha256`; `HEAD` reads only the index, so it sends none. `:off`
   serves the store's bytes as they are, with no header.
@@ -46,7 +46,7 @@ defmodule Ankusa.Gateway.Claims do
   ## Under load
 
   Every claim request answers within `claim_check.read_deadline_ms`. Its reads
-  go through `Ankusa.ClaimCheck.Cache` and `Ankusa.ClaimCheck.Reader`. Every
+  go through `Ankusa.Gateway.ClaimCheck.Cache` and `Ankusa.Gateway.ClaimCheck.Reader`. Every
   answer past authentication emits `[:ankusa, :gateway, :request]` with `api:
   :claims`, its method, status and duration: a policy's `403` and a
   fail-closed `503 authz_unavailable` are counted beside the reads (a `401`
@@ -55,11 +55,9 @@ defmodule Ankusa.Gateway.Claims do
   With `gateway.claims.enabled: false` every claim route is `404`.
   """
 
-  alias Ankusa.ClaimCheck
-  alias Ankusa.ClaimCheck.{Reader, Ref}
-  alias Ankusa.Gateway.{Authz, Range}
+  alias Ankusa.Gateway.{Authz, ClaimCheck, Http, Range, Telemetry}
   alias Ankusa.Gateway.Authz.Request
-  alias Ankusa.Gateway.{Http, Telemetry}
+  alias Ankusa.Gateway.ClaimCheck.{Reader, Ref}
 
   @cache_control "private, max-age=31536000, immutable"
 
@@ -114,7 +112,7 @@ defmodule Ankusa.Gateway.Claims do
   defp forbidden(_meta), do: %{error: "forbidden"}
 
   defp serve_claim(conn, instance, gateway, tenant_id, claim_id) do
-    config = Ankusa.config(instance)
+    config = ClaimCheck.config(instance)
     proven_and_admitted(conn, config, gateway, instance, tenant_id, claim_id)
   end
 
@@ -142,7 +140,7 @@ defmodule Ankusa.Gateway.Claims do
   end
 
   # A v2 ref's `exp` and `sig` ride the query string, `?exp=<unix>&sig=<mac>`
-  # (`Ankusa.ClaimCheck.Ref.path/1`); with neither, the path is a v1 ref. Only
+  # (`Ankusa.Gateway.ClaimCheck.Ref.path/1`); with neither, the path is a v1 ref. Only
   # one of the two, or a value out of the grammar, is `:bad_signature`.
   defp check_ref(conn, config, tenant_id, claim_id) do
     %{query_params: params} = Plug.Conn.fetch_query_params(conn)

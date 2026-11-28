@@ -1423,6 +1423,13 @@ defmodule AnkusaServer.ConfigTest do
         assert loaded.config.roles == []
         assert %Ankusa.Gateway.Config{port: 4001, instance: :default} = loaded.gateway
         assert loaded.config.metrics.extra == [Ankusa.Gateway.Metrics]
+
+        # The gateway reads claims with its own engine, over the node's store,
+        # and its series join the node's scrape rather than a listener of its own.
+        assert [{Ankusa.Gateway.BlobStore.LocalFS, [root: "./data/default/segments"]}] =
+                 loaded.gateway.claim_check.blob_stores
+
+        refute loaded.gateway.metrics.enabled
       end
     end
 

@@ -10,12 +10,13 @@ defmodule Ankusa.Gateway.Authz.TableTest do
 
   @moduletag :capture_log
 
-  import Ankusa.TestHelpers, only: [unique_instance: 0, test_config: 1]
+  import Ankusa.Gateway.TestHelpers, only: [gateway_config: 1, unique_instance: 0]
 
   alias Ankusa.Gateway.Authz
   alias Ankusa.Gateway.Authz.Request
   alias Ankusa.Gateway.Authz.Table
   alias Ankusa.Gateway.Authz.Table.Snapshot
+  alias Ankusa.Gateway.BlobStore.LocalFS
   alias Ankusa.Gateway.Health
   alias Ankusa.Gateway.Principal
   alias Ankusa.Gateway.Router
@@ -412,11 +413,11 @@ defmodule Ankusa.Gateway.Authz.TableTest do
       agent = agent([row("user:alice", "read", "docs", "teams/")])
       attach([:ankusa, :gateway, :authz])
 
-      config = test_config(roles: [])
+      inst = unique_instance()
 
       gateway =
-        Ankusa.Gateway.Config.new(
-          instance: config.instance,
+        gateway_config(
+          instance: inst,
           port: 0,
           authz: %{
             authorizers: %{
@@ -434,10 +435,8 @@ defmodule Ankusa.Gateway.Authz.TableTest do
           }
         )
 
-      start_supervised!({Ankusa.Instance, config})
       start_supervised!({Ankusa.Gateway, gateway})
 
-      inst = config.instance
       assert :ok = Snapshot.await(inst, "team")
       assert {:allow, _} = Authz.decide(inst, "p", request(alice()))
       assert_receive {:telemetry, _measurements, %{decision: :allow, cached: false}}
@@ -463,11 +462,11 @@ defmodule Ankusa.Gateway.Authz.TableTest do
       attach([:ankusa, :gateway, :authz])
       attach([:ankusa, :gateway, :table_refresh])
 
-      config = test_config(roles: [])
+      inst = unique_instance()
 
       gateway =
-        Ankusa.Gateway.Config.new(
-          instance: config.instance,
+        gateway_config(
+          instance: inst,
           port: 0,
           authz: %{
             authorizers: %{
@@ -485,9 +484,7 @@ defmodule Ankusa.Gateway.Authz.TableTest do
           }
         )
 
-      start_supervised!({Ankusa.Instance, config})
       start_supervised!({Ankusa.Gateway, gateway})
-      inst = config.instance
       assert :ok = Snapshot.await(inst, "team")
 
       assert {:allow, _} = Authz.decide(inst, "p", request(alice()))
@@ -513,11 +510,11 @@ defmodule Ankusa.Gateway.Authz.TableTest do
     test "/ready holds at 503 until a load succeeds, then serves while the source is down" do
       agent = agent([], error: :down)
 
-      config = test_config(roles: [])
+      inst = unique_instance()
 
       gateway =
-        Ankusa.Gateway.Config.new(
-          instance: config.instance,
+        gateway_config(
+          instance: inst,
           port: 0,
           claims: %{policy: "p"},
           authz: %{
@@ -536,10 +533,7 @@ defmodule Ankusa.Gateway.Authz.TableTest do
           }
         )
 
-      start_supervised!({Ankusa.Instance, config})
       start_supervised!({Ankusa.Gateway, gateway})
-
-      inst = config.instance
 
       assert {:error, body} = Health.ready(inst)
       assert body.authorizers == %{"team" => "not_ready"}
@@ -574,10 +568,10 @@ defmodule Ankusa.Gateway.Authz.TableTest do
         Path.join(System.tmp_dir!(), "ankusa-table-overlap-#{System.unique_integer([:positive])}")
 
       on_exit(fn -> File.rm_rf(dir) end)
-      store = {Ankusa.BlobStore.LocalFS, [root: dir]}
+      store = {LocalFS, [root: dir]}
 
       assert_raise ArgumentError, ~r/its store and prefix overlap gateway\.spaces\.docs/, fn ->
-        Ankusa.Gateway.Config.new(
+        gateway_config(
           authz: %{
             authorizers: %{
               "team" =>
@@ -593,14 +587,14 @@ defmodule Ankusa.Gateway.Authz.TableTest do
           },
           spaces: %{
             "docs" => %{store: store, policy: "p"},
-            "other" => %{store: {Ankusa.BlobStore.LocalFS, [root: dir <> "-other"]}, policy: "p"}
+            "other" => %{store: {LocalFS, [root: dir <> "-other"]}, policy: "p"}
           }
         )
       end
 
       # The same store with a disjoint space prefix is accepted.
       config =
-        Ankusa.Gateway.Config.new(
+        gateway_config(
           authz: %{
             authorizers: %{
               "team" =>

@@ -62,7 +62,7 @@ defmodule AnkusaGatewayServer.LogFormatterTest do
         hook_id: "h",
         tenant_id: "acme",
         source_id: "s",
-        sink: Ankusa.Sink.Http,
+        sink: Ankusa.Gateway.Objects,
         trace_id: "0af7651916cd43dd8448eb211c80319c",
         attempt: 2,
         alpha: true,
@@ -79,7 +79,8 @@ defmodule AnkusaGatewayServer.LogFormatterTest do
     assert raw ==
              ~s({"time":"2025-10-24T10:00:00.123456Z","level":"error","msg":"hello",) <>
                ~s("instance":"edge_1","hook_id":"h","tenant_id":"acme","source_id":"s",) <>
-               ~s("sink":"Ankusa.Sink.Http","trace_id":"0af7651916cd43dd8448eb211c80319c",) <>
+               ~s("sink":"Ankusa.Gateway.Objects",) <>
+               ~s("trace_id":"0af7651916cd43dd8448eb211c80319c",) <>
                ~s("alpha":true,"attempt":2}\n)
   end
 
@@ -176,7 +177,7 @@ defmodule AnkusaGatewayServer.LogFormatterTest do
              "fun" => "&String.length/1",
              "ref" => ref_text,
              "bad" => "<<255, 254>>",
-             "module" => "Ankusa.Sink.Http",
+             "module" => "Ankusa.Gateway.Objects",
              "charlist" => "abc",
              "numbers" => [1, 2],
              "keyword" => %{"a" => 1},
@@ -189,7 +190,7 @@ defmodule AnkusaGatewayServer.LogFormatterTest do
                  fun: &String.length/1,
                  ref: ref,
                  bad: <<255, 254>>,
-                 module: Ankusa.Sink.Http,
+                 module: Ankusa.Gateway.Objects,
                  charlist: ~c"abc",
                  numbers: [1, 2],
                  keyword: [a: 1],

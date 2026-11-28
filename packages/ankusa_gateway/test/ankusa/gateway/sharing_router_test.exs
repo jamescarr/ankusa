@@ -7,11 +7,11 @@ defmodule Ankusa.Gateway.SharingRouterTest do
 
   use ExUnit.Case, async: false
 
-  import Ankusa.TestHelpers
+  import Ankusa.Gateway.TestHelpers
 
-  alias Ankusa.BlobStore.LocalFS
   alias Ankusa.Gateway.{ACL, Router}
   alias Ankusa.Gateway.Authn.Token
+  alias Ankusa.Gateway.BlobStore.LocalFS
 
   @moduletag :capture_log
   @moduletag :tmp_dir
@@ -35,9 +35,7 @@ defmodule Ankusa.Gateway.SharingRouterTest do
   end
 
   setup %{tmp_dir: dir} = context do
-    config = test_config(roles: [])
-    start_supervised!({Ankusa.Instance, config})
-    inst = config.instance
+    inst = unique_instance()
     root = Path.join(dir, "store")
 
     tokens =
@@ -69,7 +67,7 @@ defmodule Ankusa.Gateway.SharingRouterTest do
     chain = if Map.get(context, :anonymous), do: [], else: [%{type: :token, tokens: tokens}]
 
     gateway =
-      Ankusa.Gateway.Config.new(
+      gateway_config(
         instance: inst,
         port: 0,
         auth: %{authenticators: chain},

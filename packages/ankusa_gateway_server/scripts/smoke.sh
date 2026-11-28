@@ -121,10 +121,10 @@ code=$(http_code "$WORK/missing" -H "Authorization: Bearer $TOKEN" "$URL$missing
 [ "$code" = "404" ] || fail "a missing claim returned $code: $(cat "$WORK/missing")"
 grep -q '"error":"not_found"' "$WORK/missing" || fail "a missing claim's body: $(cat "$WORK/missing")"
 
-echo "==> a claim checked in on the node reads back"
+echo "==> a claim checked in through the gateway's engine reads back"
 # shellcheck disable=SC2016
 path=$(docker exec "$NAME" /usr/local/bin/docker-entrypoint rpc \
-  '{:ok, c} = Ankusa.ClaimCheck.check_in(:default, "acme", [%{id: "a", body: "hello"}]); IO.puts(Ankusa.ClaimCheck.Ref.path(c["a"].ref))' |
+  '{:ok, c} = Ankusa.Gateway.ClaimCheck.check_in(:default, "acme", [%{id: "a", body: "hello"}]); IO.puts(Ankusa.Gateway.ClaimCheck.Ref.path(c["a"].ref))' |
   tr -d '\r' | tail -n 1)
 case "$path" in
   /v1/claims/acme/*) ;;

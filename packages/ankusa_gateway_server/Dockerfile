@@ -1,11 +1,12 @@
 # syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
 #
-# The Ankusa gateway (jamescarr/ankusa-gateway): core and the gateway library,
-# a core instance with no role and `Ankusa.Gateway` beside it, configured by a
-# mounted YAML file (`/etc/ankusa/gateway.yml`).
+# The Ankusa gateway (jamescarr/ankusa-gateway): the gateway library alone,
+# `Ankusa.Gateway` with its own claim engine, configured by a mounted YAML file
+# (`/etc/ankusa/gateway.yml`). Ankusa core is not in the image (ADR 0006).
 #
 # The build context is the repo root, not packages/ankusa_gateway_server/, so
-# the path deps (`../ankusa`, `../ankusa_gateway`) resolve to this checkout.
+# the path deps (`../ankusa_gateway`, `../ankusa_gateway_postgres`) resolve to
+# this checkout. Only the three gateway packages are copied.
 #
 # Every image reference here is pinned by the digest of its multi-arch index
 # (`mise run lint:pins` fails a bare tag), the same pins as
@@ -14,25 +15,23 @@
 #   docker buildx imagetools inspect elixir:1.20.4-alpine --format '{{json .Manifest.Digest}}'
 FROM elixir:1.20.4-alpine@sha256:f95251968625b0b61716355b372b58b1916bb618b949de3d2e62fb803ad68784 AS build
 
-# rocksdb (core's local store NIF, compiled in and never opened by a node with
-# no role) needs build-base, cmake, linux-headers, openssl-dev and zstd-dev.
-RUN apk add --no-cache build-base cmake git linux-headers openssl-dev zstd-dev && mix local.hex --force && mix local.rebar --force
+RUN apk add --no-cache build-base git && mix local.hex --force && mix local.rebar --force
 ENV MIX_ENV=prod
 WORKDIR /repo
 
 # The deps layer: mix.exs and mix.lock alone let `deps.get` resolve, and the
-# RocksDB build is cached until one of these lockfiles changes.
-COPY packages/ankusa/mix.exs packages/ankusa/mix.lock ./packages/ankusa/
-COPY packages/async_api_spex/mix.exs ./packages/async_api_spex/
+# download is cached until one of these lockfiles changes.
 COPY packages/ankusa_gateway/mix.exs packages/ankusa_gateway/mix.lock ./packages/ankusa_gateway/
 COPY packages/ankusa_gateway_postgres/mix.exs packages/ankusa_gateway_postgres/mix.lock ./packages/ankusa_gateway_postgres/
 COPY packages/ankusa_gateway_server/mix.exs packages/ankusa_gateway_server/mix.lock ./packages/ankusa_gateway_server/
 
 WORKDIR /repo/packages/ankusa_gateway_server
-RUN mix deps.get --only prod && mix deps.compile rocksdb
+RUN mix deps.get --only prod
 
 WORKDIR /repo
-COPY packages ./packages
+COPY packages/ankusa_gateway ./packages/ankusa_gateway
+COPY packages/ankusa_gateway_postgres ./packages/ankusa_gateway_postgres
+COPY packages/ankusa_gateway_server ./packages/ankusa_gateway_server
 
 WORKDIR /repo/packages/ankusa_gateway_server
 RUN mix deps.get --only prod && mix release ankusa_gateway

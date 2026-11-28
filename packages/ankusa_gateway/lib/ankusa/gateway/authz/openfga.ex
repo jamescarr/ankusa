@@ -63,7 +63,7 @@ defmodule Ankusa.Gateway.Authz.OpenFGA do
   | `batch` | `true` | use `batch-check` |
   | `headers` | `%{}` | at most 16, sent with every request |
   | `allow_insecure_http` | `false` | accept an `http://` `url` anywhere |
-  | `req_options` | `[]` | transport options for `Ankusa.HttpClient` (Elixir config, tests) |
+  | `req_options` | `[]` | transport options for `Ankusa.Gateway.HttpClient` (Elixir config, tests) |
 
   plus the common `:remote` options (`Ankusa.Gateway.Authz.Remote`). A
   non-`200` status is `{:error, {:unavailable, {:status, code}}}`, a transport
@@ -74,8 +74,7 @@ defmodule Ankusa.Gateway.Authz.OpenFGA do
   @behaviour Ankusa.Gateway.Authorizer
 
   alias Ankusa.Gateway.Authz.{Remote, Request}
-  alias Ankusa.Gateway.{Options, Pattern, Template}
-  alias Ankusa.HttpClient
+  alias Ankusa.Gateway.{HttpClient, Options, Pattern, Template}
 
   require Logger
 

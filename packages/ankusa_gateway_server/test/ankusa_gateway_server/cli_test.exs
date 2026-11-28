@@ -2,8 +2,8 @@ defmodule AnkusaGatewayServer.CLITest do
   @moduledoc """
   The two lines the image's `check-config` and `print-config` commands print
   (`AnkusaGatewayServer.CLI`): the smoke test's one-line summary, and the
-  redacted effective config the operator reads — core's view with the gateway's
-  own under `"gateway"`, and no token in either.
+  redacted effective config the operator reads — the gateway's, under
+  `"gateway"`, and no token in it.
   """
 
   use ExUnit.Case, async: true
@@ -32,14 +32,14 @@ defmodule AnkusaGatewayServer.CLITest do
 
   test "check-config prints the gateway's port, whether claims are served and the store" do
     assert CLI.check_config_line(load!(@yaml)) ==
-             "config OK: gateway=4321 claims=off storage=Ankusa.BlobStore.LocalFS"
+             "config OK: gateway=4321 claims=off storage=Ankusa.Gateway.BlobStore.LocalFS"
   end
 
-  test "print-config prints core's redacted view with the gateway's under \"gateway\"" do
+  test "print-config prints the gateway's redacted view under \"gateway\", alone" do
     view = CLI.config_view(load!(@yaml))
 
+    assert Map.keys(view) == ["gateway"]
     assert %{"port" => 4321, "claims" => %{"enabled" => false}} = view["gateway"]
-    assert %{"blob_store" => %{"module" => "Ankusa.BlobStore.LocalFS"}} = view["storage"]
 
     printed = JSON.encode!(view)
     refute printed =~ "plaintext-canary"

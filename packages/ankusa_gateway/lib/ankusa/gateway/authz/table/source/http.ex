@@ -22,7 +22,7 @@ defmodule Ankusa.Gateway.Authz.Table.Source.Http do
   | `cursor_param` | `"cursor"` | the query parameter the cursor goes in |
   | `timeout_ms` | `15000` | per request |
   | `max_pages` | `10000` | a listing longer than this is an error |
-  | `req_options` | `[]` | Elixir config only: transport options passed to `Ankusa.HttpClient` (a test's `plug`), never a change to the request |
+  | `req_options` | `[]` | Elixir config only: transport options passed to `Ankusa.Gateway.HttpClient` (a test's `plug`), never a change to the request |
 
   Every page is read with a 16 MiB response cap. There is no `version/2`:
   the listing is the version, so every `refresh_ms` fetches it.
@@ -145,7 +145,7 @@ defmodule Ankusa.Gateway.Authz.Table.Source.Http do
   defp get(state, ctx, url) do
     headers = state.headers |> Map.to_list() |> Kernel.++([{"accept", "application/json"}])
 
-    case Ankusa.HttpClient.request(
+    case Ankusa.Gateway.HttpClient.request(
            :get,
            url,
            headers,

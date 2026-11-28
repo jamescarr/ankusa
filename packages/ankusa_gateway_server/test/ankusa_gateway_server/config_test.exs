@@ -10,7 +10,7 @@ defmodule AnkusaGatewayServer.ConfigTest do
   alias Ankusa.Gateway.Authn.Token
   alias AnkusaGatewayServer.{Config, ConfigError}
 
-  @tls_dir Path.expand("../../../ankusa/test/fixtures/tls", __DIR__)
+  @tls_dir Path.expand("../../../ankusa_gateway/test/fixtures/tls", __DIR__)
 
   defp tmp_config(yaml) do
     path = Path.join(System.tmp_dir!(), "gateway_#{System.unique_integer([:positive])}.yml")
@@ -44,9 +44,10 @@ defmodule AnkusaGatewayServer.ConfigTest do
         read_cache_bytes: 0
       """)
 
-    assert %Ankusa.Config{roles: [], data_dir: "/tmp/gw-data"} = loaded.config
-    assert loaded.config.claim_check.read_cache_bytes == 0
-    assert loaded.config.metrics.extra == [Ankusa.Gateway.Metrics]
+    assert [{Ankusa.Gateway.BlobStore.LocalFS, [root: "/tmp/gw-data/default/segments"]}] =
+             loaded.gateway.claim_check.blob_stores
+
+    assert loaded.gateway.claim_check.read_cache_bytes == 0
 
     assert %Ankusa.Gateway.Config{
              port: 4100,
@@ -60,8 +61,8 @@ defmodule AnkusaGatewayServer.ConfigTest do
   test "the image's own gateway.yml loads" do
     loaded = Config.load!(path: Path.expand("../../rel/gateway.yml", __DIR__), env: %{})
     assert loaded.gateway.port == 4001
-    assert loaded.config.metrics.enabled
-    assert loaded.config.roles == []
+    assert loaded.gateway.metrics.enabled
+    assert %Ankusa.Gateway.ClaimCheck.Config{} = loaded.gateway.claim_check
   end
 
   test "every section of the full image is refused by name; anything else is an unknown key" do
@@ -86,7 +87,7 @@ defmodule AnkusaGatewayServer.ConfigTest do
   end
 
   test "node.roles is [claim_check] or absent" do
-    assert load!("node: {roles: [claim_check]}\n").config.roles == []
+    assert %Ankusa.Gateway.Config{} = load!("node: {roles: [claim_check]}\n").gateway
 
     for roles <- ["[edge]", "[claim_check, dispatch]"] do
       assert error!("node: {roles: #{roles}}\n") ==
@@ -113,17 +114,20 @@ defmodule AnkusaGatewayServer.ConfigTest do
         "ANKUSA_METRICS_IP" => "0.0.0.0"
       })
 
-    assert loaded.config.data_dir == "/tmp/gw-env"
-    assert loaded.config.dispatch.region == "eu-west-1"
+    assert [{Ankusa.Gateway.BlobStore.LocalFS, [root: "/tmp/gw-env/default/segments"]}] =
+             loaded.gateway.claim_check.blob_stores
+
+    assert loaded.doc["node"]["region"] == "eu-west-1"
     assert loaded.log == %{level: :debug, format: :json}
-    assert %{enabled: true, port: 9400, ip: "0.0.0.0"} = loaded.config.metrics
+    assert %{enabled: true, port: 9400, ip: "0.0.0.0"} = loaded.gateway.metrics
     assert %{port: 4111, ip: "0.0.0.0"} = loaded.gateway
 
     assert [%{config: %{tokens: [%{id: "ANKUSA_CLAIM_CHECK_TOKEN", sha256: sha}]}}] =
              loaded.gateway.auth.authenticators
 
     assert sha == Token.hash("env-token")
-    refute inspect(loaded) =~ "env-token"
+    # The plaintext reaches no config: only the raw document holds it.
+    refute inspect(loaded.gateway, limit: :infinity) =~ "env-token"
 
     s3 =
       load!("config_version: 2\n", %{
@@ -132,7 +136,7 @@ defmodule AnkusaGatewayServer.ConfigTest do
         "ANKUSA_S3_REGION" => "us-west-2"
       })
 
-    assert {Ankusa.BlobStore.S3, opts} = s3.config.storage.blob_store
+    assert [{Ankusa.Gateway.BlobStore.S3, opts}] = s3.gateway.claim_check.blob_stores
     assert {opts[:bucket], opts[:region]} == {"claims", "us-west-2"}
 
     gcs =
@@ -140,7 +144,7 @@ defmodule AnkusaGatewayServer.ConfigTest do
         "ANKUSA_GCS_BUCKET" => "gb"
       })
 
-    assert {Ankusa.BlobStore.GCS, gcs_opts} = gcs.config.storage.blob_store
+    assert [{Ankusa.Gateway.BlobStore.GCS, gcs_opts}] = gcs.gateway.claim_check.blob_stores
     assert gcs_opts[:bucket] == "gb"
   end
 
@@ -248,7 +252,7 @@ defmodule AnkusaGatewayServer.ConfigTest do
 
   # ── listener, metrics, TLS ──────────────────────────────────────────────────
 
-  test "the listener's TLS block lands, with versions, ciphers and verify_peer" do
+  test "the listener's limits reach the gateway; its TLS block and drain timeout are a node's" do
     loaded =
       load!("""
       listener:
@@ -272,7 +276,7 @@ defmodule AnkusaGatewayServer.ConfigTest do
           ciphers: [TLS_AES_256_GCM_SHA384]
       """)
 
-    assert %{
+    assert loaded.gateway.listener == %{
              max_connections: 5000,
              num_acceptors: 16,
              read_timeout_ms: 5000,
@@ -282,17 +286,8 @@ defmodule AnkusaGatewayServer.ConfigTest do
              max_header_count: 32,
              max_header_length: 8192,
              http2: true,
-             drain_delay_ms: 1,
-             drain_timeout_ms: 2,
-             tls: %{
-               verify: :verify_peer,
-               versions: [:"tlsv1.3", :"tlsv1.2"],
-               ciphers: ["TLS_AES_256_GCM_SHA384"],
-               cacertfile: cacertfile
-             }
-           } = loaded.config.listener
-
-    assert cacertfile == Path.join(@tls_dir, "ca.pem")
+             drain_delay_ms: 1
+           }
   end
 
   test "a table authorizer: a snapshot over an object store and a lookup over Postgres" do
@@ -345,7 +340,7 @@ defmodule AnkusaGatewayServer.ConfigTest do
                source: %{
                  module: Ankusa.Gateway.Authz.Table.Source.Object,
                  state: %{
-                   store: {Ankusa.BlobStore.LocalFS, [root: "/tmp/perms"]},
+                   store: {Ankusa.Gateway.BlobStore.LocalFS, [root: "/tmp/perms"]},
                    key: "gateway/permissions.ndjson"
                  }
                }
@@ -381,7 +376,7 @@ defmodule AnkusaGatewayServer.ConfigTest do
                "(known: http, object, postgres)"
   end
 
-  test "metrics land, with a TLS block of their own and the gateway's series in the scrape" do
+  test "metrics reach the gateway, TLS included; detail and the series cap are a node's" do
     loaded =
       load!("""
       metrics:
@@ -397,11 +392,10 @@ defmodule AnkusaGatewayServer.ConfigTest do
              enabled: true,
              port: 9100,
              ip: "0.0.0.0",
-             detail: :source,
-             max_series_per_metric: 100,
-             tls: %{verify: :verify_none, versions: [:"tlsv1.2", :"tlsv1.3"]},
-             extra: [Ankusa.Gateway.Metrics]
-           } = loaded.config.metrics
+             tls: %{verify: :verify_none, versions: [:"tlsv1.2", :"tlsv1.3"]}
+           } = loaded.gateway.metrics
+
+    refute Map.has_key?(loaded.gateway.metrics, :detail)
   end
 
   test "a bad listener, metrics or TLS key fails the load naming it" do
@@ -431,13 +425,14 @@ defmodule AnkusaGatewayServer.ConfigTest do
 
   # ── node ────────────────────────────────────────────────────────────────────
 
-  test "node carries the data dir and the region, and nothing else" do
+  test "node carries the data dir local stores live under; the region is a node's, type-checked" do
     loaded = load!("node: {data_dir: /tmp/gw-node, region: eu-west-1}\n")
 
-    assert loaded.config.data_dir == "/tmp/gw-node"
-    assert loaded.config.dispatch.region == "eu-west-1"
+    assert [{Ankusa.Gateway.BlobStore.LocalFS, [root: "/tmp/gw-node/default/segments"]}] =
+             loaded.gateway.claim_check.blob_stores
 
     assert error!("node: {data_dir: 1}\n") == "node.data_dir: expected a string, got 1"
+    assert error!("node: {region: 1}\n") =~ "node.region: expected a string"
     assert error!("node: {roles: []}\n") =~ "node.roles: must not be empty"
     assert error!("node: {zone: a}\n") == ~s(node: unknown key "zone")
   end
@@ -464,7 +459,7 @@ defmodule AnkusaGatewayServer.ConfigTest do
           breaker_failures: 3
       """)
 
-    assert {Ankusa.BlobStore.S3, s3} = loaded.config.storage.blob_store
+    assert [{Ankusa.Gateway.BlobStore.S3, s3}] = loaded.gateway.claim_check.blob_stores
 
     assert %{
              bucket: "segs",
@@ -495,13 +490,13 @@ defmodule AnkusaGatewayServer.ConfigTest do
         ] do
       loaded = load!("storage: {type: gcs, #{yaml}}\n")
 
-      assert {Ankusa.BlobStore.GCS, gcs} = loaded.config.storage.blob_store
+      assert [{Ankusa.Gateway.BlobStore.GCS, gcs}] = loaded.gateway.claim_check.blob_stores
       assert gcs[:bucket] == "g"
       assert expectation.(gcs[:token_provider])
     end
 
     loaded = load!("storage: {type: gcs, gcs: {bucket: g, auth: none, sse: {type: aes256}}}\n")
-    assert {Ankusa.BlobStore.GCS, gcs} = loaded.config.storage.blob_store
+    assert [{Ankusa.Gateway.BlobStore.GCS, gcs}] = loaded.gateway.claim_check.blob_stores
     assert gcs[:sse] == %{type: :aes256}
 
     assert error!("storage: {type: gcs, gcs: {bucket: g, auth: oauth}}\n") ==
@@ -514,8 +509,8 @@ defmodule AnkusaGatewayServer.ConfigTest do
   test "a claim store may carry a local root; stores is a failover list; store and stores are exclusive" do
     loaded = load!("claim_check: {store: {type: local, root: /var/lib/ankusa/claims}}\n")
 
-    assert [{Ankusa.BlobStore.LocalFS, [root: "/var/lib/ankusa/claims"]}] =
-             loaded.config.claim_check.blob_stores
+    assert [{Ankusa.Gateway.BlobStore.LocalFS, [root: "/var/lib/ankusa/claims"]}] =
+             loaded.gateway.claim_check.blob_stores
 
     loaded =
       load!("""
@@ -525,8 +520,11 @@ defmodule AnkusaGatewayServer.ConfigTest do
           - {type: local}
       """)
 
-    assert [{Ankusa.BlobStore.S3, s3}, {Ankusa.BlobStore.LocalFS, []}] =
-             loaded.config.claim_check.blob_stores
+    # A local store with no root of its own lives under `node.data_dir`.
+    assert [
+             {Ankusa.Gateway.BlobStore.S3, s3},
+             {Ankusa.Gateway.BlobStore.LocalFS, [root: "./data/default/segments"]}
+           ] = loaded.gateway.claim_check.blob_stores
 
     assert s3[:sse] == %{type: :aes256}
 
@@ -563,7 +561,7 @@ defmodule AnkusaGatewayServer.ConfigTest do
 
   # ── claim_check ─────────────────────────────────────────────────────────────
 
-  test "claim_check's keys land in core's config" do
+  test "claim_check's engine keys reach the gateway; the lease and sweep keys are a node's" do
     loaded =
       load!("""
       claim_check:
@@ -587,12 +585,8 @@ defmodule AnkusaGatewayServer.ConfigTest do
         accept_unsigned_refs: true
       """)
 
-    assert %{
-             retention_days: 3,
+    assert %Ankusa.Gateway.ClaimCheck.Config{
              pack_max_bytes: 1024,
-             redeem_grace_ms: 1000,
-             sweep_max_objects: 10,
-             bucket_expiry_days: 5,
              placement: :hash,
              key_layout: :sharded,
              store_cooldown_ms: 250,
@@ -605,17 +599,21 @@ defmodule AnkusaGatewayServer.ConfigTest do
              read_cache_max_entry_bytes: 4096,
              ref_ttl_ms: 3_600_000,
              accept_unsigned_refs: true
-           } = loaded.config.claim_check
+           } = loaded.gateway.claim_check
 
-    assert loaded.config.claim_check.ref_signing_keys == [
+    assert loaded.gateway.claim_check.ref_signing_keys == [
              String.duplicate("a", 16),
              String.duplicate("b", 16)
            ]
+
+    # Without its own ref_ttl_ms, a ref lives as long as its claim is kept.
+    assert load!("claim_check: {retention_days: 3}\n").gateway.claim_check.ref_ttl_ms ==
+             259_200_000
   end
 
   test "an empty signing key list means no signing; claim_check names a bad key" do
-    assert load!("claim_check: {ref_signing_keys: \"\"}\n").config.claim_check.ref_signing_keys ==
-             []
+    loaded = load!("claim_check: {ref_signing_keys: \"\"}\n")
+    assert loaded.gateway.claim_check.ref_signing_keys == []
 
     for {yaml, message} <- [
           {"claim_check: {placement: random}", ~s(claim_check.placement: unknown value "random")},
@@ -631,7 +629,7 @@ defmodule AnkusaGatewayServer.ConfigTest do
 
   # ── egress ──────────────────────────────────────────────────────────────────
 
-  test "the egress policy and its pools land in core's config" do
+  test "egress.pools reach the gateway; the policy keys are a node's, type-checked" do
     loaded =
       load!("""
       egress:
@@ -652,14 +650,6 @@ defmodule AnkusaGatewayServer.ConfigTest do
       """)
 
     assert %{
-             allow_insecure_http: true,
-             allow_cidrs: ["10.20.0.0/16", "fd00:1::/32"],
-             allow_hosts: ["worker", "jobs.internal"],
-             deny_hosts: [],
-             deny_cidrs: ["169.254.0.0/16"]
-           } = loaded.config.egress
-
-    assert %{
              pool_size: 8,
              pool_count: 2,
              pool_timeout: 1000,
@@ -668,11 +658,11 @@ defmodule AnkusaGatewayServer.ConfigTest do
              max_pools: 16,
              max_pools_per_tenant: 4,
              protocols: [:http1, :http2]
-           } = loaded.config.egress.pools
+           } = loaded.gateway.egress.pools
   end
 
   test "an egress list may be emptied; a bad key, pool or protocol is named" do
-    assert load!("egress: {allow_hosts: []}\n").config.egress.allow_hosts == []
+    assert %Ankusa.Gateway.Config{} = load!("egress: {allow_hosts: []}\n").gateway
 
     for {yaml, message} <- [
           {"egress: {nope: 1}", ~s(egress: unknown key "nope")},
@@ -682,7 +672,8 @@ defmodule AnkusaGatewayServer.ConfigTest do
            "egress.pools.pool_size must be an integer from 1 to 1024, got 0"},
           {"egress: {pools: {protocols: [http3]}}",
            ~s(egress.pools.protocols: unknown value "http3"; expected one of http1, http2)},
-          {"egress: {allow_cidrs: [\"10.0.0.0/99\"]}", "egress.allow_cidrs: invalid CIDR"}
+          {"egress: {allow_cidrs: 5}",
+           "egress.allow_cidrs: expected a list or a comma-separated string"}
         ] do
       assert error!(yaml <> "\n") =~ message, yaml
     end
@@ -780,15 +771,15 @@ defmodule AnkusaGatewayServer.ConfigTest do
     loaded = load!("claim_check: {read_cache_bytes: 0}\n")
 
     assert loaded.doc["claim_check"] == %{"read_cache_bytes" => 0}
-    assert loaded.config.claim_check.read_cache_bytes == 0
+    assert loaded.gateway.claim_check.read_cache_bytes == 0
   end
 
   test "an unset variable may take the file's default; a substituted value may hold ${" do
-    assert load!("node: {region: \"${REGION:-eu-west-1}\"}\n").config.dispatch.region ==
+    assert load!("node: {region: \"${REGION:-eu-west-1}\"}\n").doc["node"]["region"] ==
              "eu-west-1"
 
     loaded = load!("node: {region: \"${REGION}\"}\n", %{"REGION" => "${kept}"})
-    assert loaded.config.dispatch.region == "${kept}"
+    assert loaded.doc["node"]["region"] == "${kept}"
   end
 
   test "an unresolved ${…} names the dotted key and the forms that are allowed" do
@@ -965,7 +956,7 @@ defmodule AnkusaGatewayServer.ConfigTest do
     assert subject_map["cn:b"] == %{scopes: ["claims:read"], groups: ["ops"]}
   end
 
-  test "a core validation that raises ArgumentError becomes a ConfigError naming the key" do
+  test "a validation that raises ArgumentError becomes a ConfigError naming the key" do
     assert error!("claim_check: {read_timeout_ms: 0}\n") ==
              "claim_check.read_timeout_ms must be a positive integer, got 0"
   end
@@ -1173,7 +1164,7 @@ defmodule AnkusaGatewayServer.ConfigTest do
 
       assert %{
                name: "docs",
-               store: {Ankusa.BlobStore.LocalFS, [root: ^root]},
+               store: {Ankusa.Gateway.BlobStore.LocalFS, [root: ^root]},
                prefix: "docs/",
                policy: "docs",
                max_object_bytes: 1024,

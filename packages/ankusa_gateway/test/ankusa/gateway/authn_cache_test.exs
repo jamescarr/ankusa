@@ -9,9 +9,10 @@ defmodule Ankusa.Gateway.AuthnCacheTest do
 
   @moduletag :capture_log
 
+  import Ankusa.Gateway.TestHelpers, only: [gateway_config: 1]
+
   alias Ankusa.Gateway.{Authn, Cache}
   alias Ankusa.Gateway.Authn.Token
-  alias Ankusa.Gateway.Config, as: GatewayConfig
   alias Ankusa.Gateway.Principal
 
   # A bearer authenticator that counts its calls and refuses "bad", and asks
@@ -47,7 +48,6 @@ defmodule Ankusa.Gateway.AuthnCacheTest do
 
   setup do
     inst = :"authncache#{System.unique_integer([:positive])}"
-    Ankusa.put_config(Ankusa.Config.new(instance: inst, roles: []))
     test = self()
     handler = "authn-cache-#{inst}"
 
@@ -67,7 +67,7 @@ defmodule Ankusa.Gateway.AuthnCacheTest do
 
   defp chain(inst, authenticators, cache \\ %{}) do
     config =
-      GatewayConfig.new(instance: inst, auth: %{authenticators: authenticators, cache: cache})
+      gateway_config(instance: inst, auth: %{authenticators: authenticators, cache: cache})
 
     Ankusa.Gateway.put_config(config)
 

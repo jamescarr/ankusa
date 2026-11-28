@@ -38,7 +38,9 @@ defmodule Ankusa.Gateway.Authz.Table.Snapshot do
     name = Keyword.fetch!(opts, :name)
     state = Keyword.fetch!(opts, :state)
 
-    GenServer.start_link(__MODULE__, state, name: Ankusa.via(instance, {:gateway_table, name}))
+    GenServer.start_link(__MODULE__, state,
+      name: Ankusa.Gateway.via(instance, {:gateway_table, name})
+    )
   end
 
   def child_spec(opts) do
@@ -54,7 +56,7 @@ defmodule Ankusa.Gateway.Authz.Table.Snapshot do
   """
   @spec refresh(atom(), String.t()) :: :ok
   def refresh(instance, name) do
-    case Ankusa.whereis(instance, {:gateway_table, name}) do
+    case Ankusa.Gateway.whereis(instance, {:gateway_table, name}) do
       nil -> :ok
       pid -> send(pid, :load)
     end

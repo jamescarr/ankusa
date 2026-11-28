@@ -28,7 +28,7 @@ defmodule Ankusa.Gateway.Authz.Remote do
       loopback host, or `http://` anywhere with `allow_insecure_http: true`.
     * `headers!/2` — a string map of at most 16 header names to values, sent
       with every request (redacted in `print-config` like every header value).
-    * `req_options!/2` — the transport options `Ankusa.HttpClient` accepts
+    * `req_options!/2` — the transport options `Ankusa.Gateway.HttpClient` accepts
       (`:finch`, `:connect_options`, `:pool_timeout`, `:plug`), for Elixir
       config and tests; it can never change the request itself.
     * `batch_unavailable?/2` and `mark_batch_unavailable/2` — the five-minute
@@ -133,7 +133,7 @@ defmodule Ankusa.Gateway.Authz.Remote do
 
   @doc """
   The `req_options` of a backend: the transport options
-  `Ankusa.HttpClient.request_with_headers/6` accepts, in Elixir config (or a
+  `Ankusa.Gateway.HttpClient.request_with_headers/6` accepts, in Elixir config (or a
   test's `plug:` stub). Raises `ArgumentError` naming `key.req_options`.
   """
   @spec req_options!(term(), String.t()) :: keyword()

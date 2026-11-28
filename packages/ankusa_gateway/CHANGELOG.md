@@ -8,6 +8,33 @@ follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **The gateway stands alone (ADR 0006).** `ankusa_gateway` depends on no
+  part of Ankusa: it owns the claim engine (`Ankusa.Gateway.ClaimCheck`: packs,
+  multi-store placement and failover, the read cache, per-key coalescing and
+  adaptive per-store limits), the S3, GCS, Azure Blob, OCI and LocalFS stores
+  (`Ankusa.Gateway.BlobStore.*`), its HTTP client and pools, its listener, its
+  authentication and its metrics. `{Ankusa.Gateway, config}` starts alone;
+  Ankusa takes the package as an optional dependency for claim checks.
+- `Ankusa.Gateway.Config` gains `listener` (connection limits and timeouts,
+  `drain_delay_ms`), `metrics` (the gateway's own reporter and a
+  `/metrics`, `/health`, `/ready` listener, `Ankusa.Gateway.Metrics.Router`),
+  `egress.pools` (outbound pool bounds) and `claim_check` (the engine's
+  config, `Ankusa.Gateway.ClaimCheck.Config`, or `:external` to read through
+  the engine of an Ankusa instance of the same name), and `put_instance/2`.
+- `Ankusa.Gateway.drain/1` (call it from `prep_stop/1`: `/ready` answers
+  `503 draining` for `listener.drain_delay_ms`), `Ankusa.Gateway.via/2` and
+  `whereis/2` over `Ankusa.Gateway.Registry`, and an OTP application that owns
+  the registry, the outbound pools and the credential caches.
+
+### Changed
+
+- `GET /ready` reports the gateway alone (`status`, `instance`, `gateway`,
+  `authorizers`), no longer the checks of a node it runs beside.
+- Audit records and the request context take `remote_ip` from the peer
+  address (`Ankusa.Gateway.RequestContext`).
+
+### Added (before ADR 0006)
+
 - **The `table` authorizer: permissions from the customer's own tables.**
   `Ankusa.Gateway.Authz.Table` decides from rows of `principal`, `action`,
   `space`, `prefix` and `effect`, matched against the caller's identities
@@ -27,24 +54,23 @@ follows [Semantic Versioning](https://semver.org/).
 - `ankusa_gateway_table_refreshes_total`, `ankusa_gateway_table_rows` and
   `ankusa_gateway_table_bytes`, from `[:ankusa, :gateway, :table_refresh]`.
 
-- **The gateway, carved out of core (ADR 0005).** `Ankusa.Gateway` serves the
-  claims API that was `Ankusa.ClaimCheck.Router` (`GET|HEAD
+- **The gateway, carved out of Ankusa's core (ADR 0005).** `Ankusa.Gateway`
+  serves the claims API that was Ankusa's claim-check router (`GET|HEAD
   /v1/claims/:tenant_id/:claim_id`, signed refs, ranges, the manifest check),
-  plus `GET /ready`. Start it after `{Ankusa.Instance, config}` with
-  `{Ankusa.Gateway, Ankusa.Gateway.Config.new(...)}`; a gateway-only node is a
-  core instance with `roles: []`. Its own failure domain, `:gateway`.
+  plus `GET /ready`, under `{Ankusa.Gateway, Ankusa.Gateway.Config.new(...)}`.
+  Its own failure domain, `:gateway`.
 - **An authentication chain** (`gateway.auth.authenticators`, at most 8):
   `token` (static tokens with scopes, groups and claims), `jwt` (one per
   issuer, `groups_claim`, `header`, `subject_prefix`; every one's keys on one
-  `Ankusa.Admin.Auth.JWT.Keys` server) and `mtls` (identities mapped to scopes
+  `Ankusa.Gateway.Authn.JWT.Keys` server) and `mtls` (identities mapped to scopes
   and groups), or a custom `Ankusa.Gateway.Authenticator`. The plug assigns
   `principal`, `principal_via` and `subject_key`.
 - **A policy engine** (`gateway.authz`): `Ankusa.Gateway.Authorizer` steps in
   `:first`, `:all` or `:any` mode, `on_unavailable: :fail | :abstain | :deny`
   per step; the built-in `scopes` authorizer is the claims API's rule, and the
-  default `claims` policy. A custom authorizer replaces core's
+  default `claims` policy. A custom authorizer replaces Ankusa's
   `claim_check.authorize` hook.
-- `Ankusa.Gateway.Metrics` for core's `metrics.extra`:
+- `Ankusa.Gateway.Metrics` for an Ankusa node's `metrics.extra`:
   `ankusa_gateway_requests_total{api,status}` and
   `ankusa_gateway_request_duration_seconds{api}` (were
   `ankusa_claim_gateway_requests_total` and

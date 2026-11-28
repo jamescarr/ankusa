@@ -8,9 +8,11 @@ defmodule Ankusa.Gateway.EnricherTest do
 
   use ExUnit.Case, async: false
 
-  alias Ankusa.ClaimCheck.{Reader, Stores}
+  import Ankusa.Gateway.TestHelpers, only: [gateway_config: 1]
+
   alias Ankusa.Gateway.{Authn, Cache}
   alias Ankusa.Gateway.Authn.Token
+  alias Ankusa.Gateway.ClaimCheck.{Reader, Stores}
   alias Ankusa.Gateway.Config, as: GatewayConfig
   alias Ankusa.Gateway.Principal
   alias Ankusa.Gateway.Router
@@ -18,11 +20,7 @@ defmodule Ankusa.Gateway.EnricherTest do
   @claim_path "/v1/claims/acme/01M39VMD8RA3C5HR4RBV67Y002"
 
   setup do
-    inst = :"enr#{System.unique_integer([:positive])}"
-    dir = Ankusa.TestHelpers.unique_data_dir(inst)
-    on_exit(fn -> File.rm_rf(dir) end)
-    Ankusa.put_config(Ankusa.Config.new(instance: inst, roles: [], data_dir: dir))
-    %{inst: inst}
+    %{inst: :"enr#{System.unique_integer([:positive])}"}
   end
 
   # A bearer authenticator that counts and answers `Principal.new("alice")` for
@@ -93,7 +91,7 @@ defmodule Ankusa.Gateway.EnricherTest do
       [authenticators: authenticators, enrichers: Keyword.get(opts, :enrichers, [])]
       |> put_opt(:cache, Keyword.get(opts, :cache))
 
-    GatewayConfig.new([instance: inst, auth: auth] ++ Keyword.take(opts, [:authz]))
+    gateway_config([instance: inst, auth: auth] ++ Keyword.take(opts, [:authz]))
   end
 
   defp put_opt(list, _key, nil), do: list

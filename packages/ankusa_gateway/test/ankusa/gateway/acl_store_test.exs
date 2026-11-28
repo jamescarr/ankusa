@@ -7,11 +7,11 @@ defmodule Ankusa.Gateway.ACLStoreTest do
 
   use ExUnit.Case, async: false
 
-  import Ankusa.TestHelpers
+  import Ankusa.Gateway.TestHelpers
 
-  alias Ankusa.BlobStore.LocalFS
   alias Ankusa.Gateway.ACL
   alias Ankusa.Gateway.ACL.Store
+  alias Ankusa.Gateway.BlobStore.LocalFS
 
   @moduletag :capture_log
   @moduletag :tmp_dir
@@ -20,12 +20,10 @@ defmodule Ankusa.Gateway.ACLStoreTest do
   @now 1_790_000_000
 
   defp boot(dir, sharing_opts \\ []) do
-    config = test_config(roles: [])
-    start_supervised!({Ankusa.Instance, config})
-    inst = config.instance
+    inst = unique_instance()
 
     gateway =
-      Ankusa.Gateway.Config.new(
+      gateway_config(
         instance: inst,
         port: 0,
         authz: %{policies: %{"sharing" => %{mode: :first, steps: ["grants"]}}},

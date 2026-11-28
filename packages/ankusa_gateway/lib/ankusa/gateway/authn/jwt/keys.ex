@@ -25,7 +25,7 @@ defmodule Ankusa.Gateway.Authn.JWT.Keys do
   Options of `start_link/1`:
 
     * `:instance` (required).
-    * `:server` — the name it registers under (`Ankusa.via(instance, server)`)
+    * `:server` — the name it registers under (`Ankusa.Gateway.via(instance, server)`)
       and the name of its table; default `:auth_keys`.
     * `:realms` (required) — `%{realm => jwt}`. A static key of a realm is
       labelled `"<jwt.label>.keys[<i>]"` in errors (`jwt.label` defaults to
@@ -51,7 +51,7 @@ defmodule Ankusa.Gateway.Authn.JWT.Keys do
     instance = Keyword.fetch!(opts, :instance)
     server = Keyword.get(opts, :server, :auth_keys)
     args = {instance, server, Keyword.fetch!(opts, :realms)}
-    GenServer.start_link(__MODULE__, args, name: Ankusa.via(instance, server))
+    GenServer.start_link(__MODULE__, args, name: Ankusa.Gateway.via(instance, server))
   end
 
   def child_spec(opts) do
@@ -101,12 +101,12 @@ defmodule Ankusa.Gateway.Authn.JWT.Keys do
   """
   @spec refresh(atom(), term(), atom()) :: :ok
   def refresh(instance, realm, server \\ :auth_keys),
-    do: GenServer.cast(Ankusa.via(instance, server), {:refresh, realm})
+    do: GenServer.cast(Ankusa.Gateway.via(instance, server), {:refresh, realm})
 
   @doc "Fetch the JWKS of `realm` now, whatever `min_refresh_ms` says."
   @spec reload(atom(), term(), atom()) :: :ok | {:error, term()}
   def reload(instance, realm, server \\ :auth_keys),
-    do: GenServer.call(Ankusa.via(instance, server), {:reload, realm}, 15_000)
+    do: GenServer.call(Ankusa.Gateway.via(instance, server), {:reload, realm}, 15_000)
 
   # ── server ────────────────────────────────────────────────────────────────
 
@@ -210,7 +210,7 @@ defmodule Ankusa.Gateway.Authn.JWT.Keys do
   defp log_label(realm, jwt), do: Map.get_lazy(jwt, :log_label, fn -> label(realm, jwt) end)
 
   defp fetch_jwks(url) do
-    case Ankusa.HttpClient.request(
+    case Ankusa.Gateway.HttpClient.request(
            :get,
            url,
            [{"accept", "application/json"}],

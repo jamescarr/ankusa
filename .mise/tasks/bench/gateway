@@ -4,7 +4,7 @@ set -euo pipefail
 source "$MISE_PROJECT_ROOT/.mise/lib/pkg.sh"
 cd "$ROOT/packages/ankusa_gateway"
 
-# The bench runs under MIX_ENV=test (its stubs and the core test helpers are
+# The bench runs under MIX_ENV=test (its stubs and the gateway's test helpers are
 # test code), so fetch and compile that environment first: compile time must
 # not land in the measured runs. No baseline: `bench/authz_bench.exs` asserts
 # every case's budget itself and exits 1 naming the case that missed.

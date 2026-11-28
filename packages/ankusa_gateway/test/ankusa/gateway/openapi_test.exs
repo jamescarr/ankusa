@@ -9,9 +9,10 @@ defmodule Ankusa.Gateway.OpenApiTest do
 
   use ExUnit.Case, async: false
 
-  alias Ankusa.BlobStore.LocalFS
+  import Ankusa.Gateway.TestHelpers, only: [gateway_config: 1, unique_instance: 0]
+
+  alias Ankusa.Gateway.BlobStore.LocalFS
   alias Ankusa.Gateway.Router
-  alias Ankusa.TestHelpers
 
   @claims Path.expand("../../../priv/openapi/claim_check.v1.yaml", __DIR__)
   @gateway Path.expand("../../../priv/openapi/gateway.v1.yaml", __DIR__)
@@ -24,8 +25,7 @@ defmodule Ankusa.Gateway.OpenApiTest do
   test "every documented claims path and method is routed" do
     {:ok, document} = YamlElixir.read_from_file(@claims)
     inst = :"openapi#{System.unique_integer([:positive])}"
-    Ankusa.put_config(Ankusa.Config.new(instance: inst, roles: []))
-    Ankusa.Gateway.put_config(Ankusa.Gateway.Config.new(instance: inst))
+    Ankusa.Gateway.put_config(gateway_config(instance: inst))
 
     for {path, item} <- document["paths"], {method, %{}} <- item, method in http_methods() do
       concrete = String.replace(path, ~r/\{[^}]+\}/, "x")
@@ -50,13 +50,11 @@ defmodule Ankusa.Gateway.OpenApiTest do
   test "every documented gateway path and method is routed", %{tmp_dir: dir} do
     {:ok, document} = YamlElixir.read_from_file(@gateway)
 
-    config = TestHelpers.test_config(roles: [])
-    start_supervised!({Ankusa.Instance, config})
-    inst = config.instance
+    inst = unique_instance()
     root = Path.join(dir, "objects")
 
     gateway =
-      Ankusa.Gateway.Config.new(
+      gateway_config(
         instance: inst,
         port: 0,
         authz: %{

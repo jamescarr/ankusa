@@ -20,7 +20,10 @@ defmodule Ankusa.Gateway.Gauges do
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) do
     instance = Keyword.fetch!(opts, :instance)
-    GenServer.start_link(__MODULE__, instance, name: Ankusa.via(instance, :gateway_gauges))
+
+    GenServer.start_link(__MODULE__, instance,
+      name: Ankusa.Gateway.via(instance, :gateway_gauges)
+    )
   end
 
   def child_spec(opts),

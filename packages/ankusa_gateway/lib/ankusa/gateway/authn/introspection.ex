@@ -44,7 +44,7 @@ defmodule Ankusa.Gateway.Authn.Introspection do
   alias Ankusa.Gateway.Authn
   alias Ankusa.Gateway.Authn.JWT
   alias Ankusa.Gateway.{Caller, Options, Principal, Url}
-  alias Ankusa.HttpClient
+  alias Ankusa.Gateway.HttpClient
 
   @own_keys [
     :url,

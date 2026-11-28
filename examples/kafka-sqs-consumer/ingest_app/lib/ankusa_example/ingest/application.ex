@@ -55,7 +55,10 @@ defmodule AnkusaExample.Ingest.Application do
       ip: "0.0.0.0",
       # Demo: the compose network is the boundary. Real deployments list
       # authenticators (token, jwt, mtls) under auth.authenticators.
-      auth: %{allow_insecure: true}
+      auth: %{allow_insecure: true},
+      # The gateway reads claims with its own engine, from the bucket the
+      # dispatch nodes write them to.
+      claim_check: [blob_stores: [{Ankusa.Gateway.BlobStore.S3, s3_opts()}]]
     )
   end
 

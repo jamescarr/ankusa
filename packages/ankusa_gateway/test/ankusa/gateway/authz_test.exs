@@ -6,11 +6,11 @@ defmodule Ankusa.Gateway.AuthzTest do
 
   use ExUnit.Case, async: false
 
+  import Ankusa.Gateway.TestHelpers, only: [gateway_config: 1]
   import ExUnit.CaptureLog
 
   alias Ankusa.Gateway.Authz
   alias Ankusa.Gateway.Authz.Request
-  alias Ankusa.Gateway.Config, as: GatewayConfig
 
   defmodule Stub do
     @behaviour Ankusa.Gateway.Authorizer
@@ -45,7 +45,7 @@ defmodule Ankusa.Gateway.AuthzTest do
 
   defp decide(inst, mode, steps) do
     Ankusa.Gateway.put_config(
-      GatewayConfig.new(
+      gateway_config(
         instance: inst,
         authz: %{authorizers: @stubs, policies: %{"p" => %{mode: mode, steps: steps}}}
       )

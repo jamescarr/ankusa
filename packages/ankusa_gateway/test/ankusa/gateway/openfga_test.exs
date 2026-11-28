@@ -10,7 +10,7 @@ defmodule Ankusa.Gateway.Authz.OpenFGATest do
 
   use ExUnit.Case, async: false
 
-  import Ankusa.TestHelpers
+  import Ankusa.Gateway.TestHelpers
 
   alias Ankusa.Gateway.Authz
   alias Ankusa.Gateway.Authz.{OpenFGA, Request}
@@ -440,14 +440,12 @@ defmodule Ankusa.Gateway.Authz.OpenFGATest do
 
   defp hash(value), do: :crypto.hash(:sha256, value)
 
-  # Core instance, the gateway's caches, and an `openfga` authorizer whose
+  # A gateway with its caches, and an `openfga` authorizer whose
   # `docs` policy is decided by it; every key of `teams/eng/` maps to one
   # object.
   defp boot(opts \\ []) do
     opts = Map.new(opts)
-    config = test_config(roles: [])
-    start_supervised!({Ankusa.Instance, config})
-    inst = config.instance
+    inst = unique_instance()
     name = make_ref()
 
     authorizer =
@@ -466,7 +464,7 @@ defmodule Ankusa.Gateway.Authz.OpenFGATest do
       )
 
     gateway =
-      Ankusa.Gateway.Config.new(
+      gateway_config(
         instance: inst,
         port: 0,
         authz: %{
@@ -480,7 +478,7 @@ defmodule Ankusa.Gateway.Authz.OpenFGATest do
 
     start_supervised!({Ankusa.Gateway, gateway})
 
-    caller = Ankusa.whereis(inst, {:gateway_caller, {:authz, "fga"}})
+    caller = Ankusa.Gateway.whereis(inst, {:gateway_caller, {:authz, "fga"}})
     :ok = Req.Test.allow(name, self(), caller)
 
     %{inst: inst, name: name}

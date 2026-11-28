@@ -92,7 +92,7 @@ defmodule Ankusa.Gateway.Authz.Http do
   | `subject`, `resource`, `actions`, `context` | above | authzen |
   | `batch` | `true` | authzen: use the evaluations endpoint; template: a bulk endpoint block or `nil` |
   | `request`, `allow_path`, `ttl_path` | required, required, `nil` | template |
-  | `req_options` | `[]` | transport options for `Ankusa.HttpClient` (Elixir config, tests) |
+  | `req_options` | `[]` | transport options for `Ankusa.Gateway.HttpClient` (Elixir config, tests) |
 
   plus the common `:remote` options (`Ankusa.Gateway.Authz.Remote`). Every
   non-`200` status is `{:error, {:unavailable, {:status, code}}}`, a transport
@@ -103,8 +103,7 @@ defmodule Ankusa.Gateway.Authz.Http do
   @behaviour Ankusa.Gateway.Authorizer
 
   alias Ankusa.Gateway.Authz.{Remote, Request}
-  alias Ankusa.Gateway.{Options, Principal, Template}
-  alias Ankusa.HttpClient
+  alias Ankusa.Gateway.{HttpClient, Options, Principal, Template}
 
   @actions [:read, :write, :delete, :list, :share]
   @action_names Enum.map(@actions, &Atom.to_string/1)

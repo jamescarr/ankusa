@@ -7,7 +7,7 @@ defmodule Ankusa.Gateway.AuthTest do
 
   use ExUnit.Case, async: false
 
-  import Ankusa.TestHelpers
+  import Ankusa.Gateway.TestHelpers
 
   alias Ankusa.Gateway.Authn
   alias Ankusa.Gateway.Authn.JWT.Keys
@@ -18,7 +18,7 @@ defmodule Ankusa.Gateway.AuthTest do
   @issuer "https://idp.test/"
   @audience "ankusa-gateway"
   @key "gateway.auth.authenticators[0]"
-  @tls_dir Path.expand("../../../../ankusa/test/fixtures/tls", __DIR__)
+  @tls_dir Path.expand("../../fixtures/tls", __DIR__)
 
   defp bearer(token), do: [{"authorization", "Bearer " <> token}]
 
