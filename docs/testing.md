@@ -463,7 +463,12 @@ The always-on tests cover:
   (`docker stop`, `listener.drain_delay_ms: 2000`) and asserts `/ready` flips to
   `503 draining`, no upload is reset (curl exits 0 for every one, each answered
   `201` or `503`), the container exits `0`, and every `201`'s id is in the
-  store after `docker start`.
+  store after `docker start`. It also starts a node with `roles: [edge,
+  dispatch, claim_check]` and `ANKUSA_CLAIM_CHECK_TOKEN`, checks a claim in
+  through core's `Ankusa.ClaimCheck.check_in/4` over `rpc`, and reads it back
+  from the node's gateway on `:4001`: `401` without the token, `200` with it,
+  the same bytes and an `x-ankusa-sha256` header (ADR 0006: the role's
+  gateway reads the node's claim engine).
 - **Secret sources** (`source_store_static_test.exs` in core;
   `ankusa_server/test/ankusa_server/secrets_test.exs`): `SourceStore.Static.publish/2`
   swaps a running instance's sources, names the ids that changed, and applies
