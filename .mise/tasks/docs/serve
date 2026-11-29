@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+#MISE description="Serve the documentation site at http://localhost:3000/ankusa/ with live reload (search needs a build: docs:build, then npm run serve in website/)"
+set -euo pipefail
+source "$MISE_PROJECT_ROOT/.mise/lib/pkg.sh"
+cd "$ROOT/website"
+
+[ -d node_modules ] || npm ci --no-audit --no-fund
+exec npm start

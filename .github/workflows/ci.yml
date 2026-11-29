@@ -186,8 +186,9 @@ jobs:
           while IFS= read -r path; do
             case "$path" in
               # Prose, the site, the housekeeping files: `lint` (which also runs
-              # check:monitoring and check:links) is what guards them.
-              docs/* | *.md | marketing/* | static/* | LICENSE | .gitignore | .gitattributes | .editorconfig)
+              # check:monitoring and check:links) is what guards them, and
+              # docs.yml builds docs/ and website/.
+              docs/* | *.md | marketing/* | static/* | website/* | LICENSE | .gitignore | .gitattributes | .editorconfig)
                 ;;
               # The toolchain, the tasks, and CI itself: every job's outcome
               # can change without a package changing.

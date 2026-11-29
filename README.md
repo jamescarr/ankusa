@@ -237,6 +237,8 @@ How to pick one, and what each proves:
 
 ## Documentation
 
+Read them as a site: <https://jamescarr.github.io/ankusa/>.
+
 - [Quickstart](docs/quickstart.md)
 - [Architecture and guarantees](docs/architecture.md)
 - [Configuration](docs/configuration.md)

@@ -88,7 +88,7 @@ that serve HTTP: `ankusa`, `ankusa_gateway`, `ankusa_gateway_server`,
 
 | Gate | What fails it | Config |
 | --- | --- | --- |
-| `mix credo --strict` | any issue | [`.credo.exs`](../.credo.exs): the default checks, except `Design.AliasUsage` is off and the nesting and cyclomatic-complexity ceilings sit at the worst function that exists today (5 and 20) |
+| `mix credo --strict` | any issue | [`.credo.exs`](https://github.com/jamescarr/ankusa/blob/main/.credo.exs): the default checks, except `Design.AliasUsage` is off and the nesting and cyclomatic-complexity ceilings sit at the worst function that exists today (5 and 20) |
 | `mix dialyzer` | any warning (a wrong `@spec`, an unreachable clause, a call that can never succeed) | PLTs live in `_build/plts`; CI caches `_build` keyed on the toolchain pins and `mix.lock`, so a PLT rebuilds only when one changes |
 | `mix sobelow --exit --skip` | any finding in `ankusa` core, `ankusa_gateway`, `ankusa_gateway_server` or `ankusa_server` | a deliberate finding is marked in the code with `# sobelow_skip ["<Check>"]` and a line saying why it is safe; `--skip` is what makes sobelow read those marks |
 | `mix test --cover` | line coverage under the package's `test_coverage` threshold | `85` for `ankusa` core (shared test helpers excluded), `80` for every other package, in each `mix.exs`. Core's suite runs as four shards, each of which only exports its share, so the floor is enforced on the **merged** report in the `ankusa (coverage)` job (`mix test.coverage`, same threshold and `ignore_modules`); every other package runs one process in its own job |
@@ -1383,6 +1383,8 @@ The bench reports `ingest_per_s`, `p50_ms`, `p99_ms` (ingest latency),
 `end_to_end_per_s`, `drain_s` and `missing`, and exits non-zero if anything
 acked never arrived. The numbers are machine-dependent and move with the
 pipeline, so run it on your own hardware rather than reading a figure here.
+
+<a id="dual-commit-wal-type-dual"></a>
 
 ### Dual commit: `wal.type: dual`
 

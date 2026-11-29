@@ -20,6 +20,7 @@ If you want to run it first, start with [quickstart.md](quickstart.md).
 | [asyncapi.md](asyncapi.md) | What AsyncAPI document and lifecycle events does an instance serve? |
 | [elixir.md](elixir.md) | How do I embed Ankusa in an Elixir application? |
 | [runbooks/](runbooks/README.md) | What do I do when an alert fires: symptom, metric, action, verification? |
+| [sdks.md](sdks.md) | Where is the API reference for my language's SDK, for the Elixir packages, and where are the images? |
 
 ## Working on Ankusa
 
@@ -34,5 +35,6 @@ If you want to run it first, start with [quickstart.md](quickstart.md).
 | [AGENTS.md](https://github.com/jamescarr/ankusa/blob/main/AGENTS.md) | Repo map, commands, and the rules an agent or maintainer works under. |
 
 Module docs, callback signatures, and options are on
-[HexDocs](https://hexdocs.pm/ankusa). Package changelogs are beside the code:
+[HexDocs](https://hexdocs.pm/ankusa); every SDK's reference is listed in
+[sdks.md](sdks.md). Package changelogs are beside the code:
 `packages/*/CHANGELOG.md`.

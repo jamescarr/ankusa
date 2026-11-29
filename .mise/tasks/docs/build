@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+#MISE description="Build the documentation site (website/, Docusaurus) into website/build; a broken link, anchor or image fails it"
+set -euo pipefail
+source "$MISE_PROJECT_ROOT/.mise/lib/pkg.sh"
+cd "$ROOT/website"
+
+npm ci --no-audit --no-fund
+npm run build

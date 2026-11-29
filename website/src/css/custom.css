@@ -1,0 +1,26 @@
+:root {
+  --ifm-color-primary: #1a6fd8;
+  --ifm-color-primary-dark: #1764c2;
+  --ifm-color-primary-darker: #165eb8;
+  --ifm-color-primary-darkest: #124e97;
+  --ifm-color-primary-light: #257be5;
+  --ifm-color-primary-lighter: #3082e6;
+  --ifm-color-primary-lightest: #5195ea;
+}
+
+[data-theme='dark'] {
+  --ifm-color-primary: #62a6ff;
+  --ifm-color-primary-dark: #3f92ff;
+  --ifm-color-primary-darker: #2d88ff;
+  --ifm-color-primary-darkest: #006bf7;
+  --ifm-color-primary-light: #85baff;
+  --ifm-color-primary-lighter: #97c4ff;
+  --ifm-color-primary-lightest: #cce2ff;
+}
+
+/* The landing page is the only page of the pages plugin, and it loads its own
+   face (src/pages/index.js): the navbar and footer around it use that face too.
+   Where the face is not loaded (the 404 page) the stack falls back to system-ui. */
+html.plugin-pages {
+  --ifm-font-family-base: 'Bricolage Grotesque Variable', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+}
