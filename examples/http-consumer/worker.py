@@ -5,9 +5,10 @@ identity Ankusa attaches to every delivery.
 Ankusa POSTs each hook's raw body here, with its identity in headers:
 x-ankusa-id, x-ankusa-source, x-ankusa-tenant when the source has one, and
 x-ankusa-idempotency-key (dedupe on this: `idempotency_key(hook)` returns it).
-Answer 2xx once the hook is safely handled. 408, 409, 425, 429, 5xx, or no
-answer within 5s is retried, then dead-lettered for replay; 400, 401, 403, 404,
-410, 413, 422 and 451 dead-letter at once (docs/delivery.md, `Ankusa.Sink`).
+Answer 2xx once the hook is safely handled. 408, 409, 425, 429, 5xx, no answer
+within 5s, or any other status is retried, then dead-lettered for replay; 400,
+401, 403, 404, 410, 413, 422 and 451 dead-letter at once (docs/delivery.md,
+`Ankusa.Sink`).
 """
 
 import os

@@ -50,9 +50,10 @@ from this directory.
 - **`2xx` means delivered.** The status of anything else decides what happens
   next (the full table is under [`Ankusa.Sink`](../../docs/delivery.md#ankusasink)):
   - `408`, `409`, `425`, `429`, any `5xx`, a redirect (never followed), a
-    timeout (default 5s) or a connection failure is retried per
-    `dispatch.retry`, then dead-lettered. A `Retry-After` on `408`, `425`, `429`
-    or a `5xx` sets the wait.
+    timeout (default 5s), a connection failure, or any other status not listed
+    in the next bullet (`402`, `405`, `412`, `415`, ...) is retried per
+    `dispatch.retry`, then dead-lettered. A `Retry-After` on `408`, `425`,
+    `429` or a `5xx` sets the wait.
   - `400`, `401`, `403`, `404`, `410`, `413`, `422` and `451` dead-letter at
     once, with no retry. Answer one only for a hook that can never succeed;
     fix the cause, then replay it.
