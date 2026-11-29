@@ -9,6 +9,7 @@ defmodule Ankusa.Gateway.Authz.TableSourcesTest do
   @moduletag :capture_log
 
   alias Ankusa.Gateway.Authz.Table.Source.{Http, Object}
+  alias Ankusa.Gateway.BlobStore.LocalFS
 
   @key "gateway.authz.authorizers.team.source"
 
@@ -33,14 +34,9 @@ defmodule Ankusa.Gateway.Authz.TableSourcesTest do
       {"principal":"group:eng","action":"*","space":"*","prefix":"","effect":"deny"}
       """
 
-      {:ok, _version} =
-        Ankusa.BlobStore.LocalFS.put_object(:test, "perms/rows.ndjson", body, root: dir)
+      {:ok, _version} = LocalFS.put_object(:test, "perms/rows.ndjson", body, root: dir)
 
-      state =
-        Object.init!(
-          %{store: {Ankusa.BlobStore.LocalFS, [root: dir]}, key: "perms/rows.ndjson"},
-          @key
-        )
+      state = Object.init!(%{store: {LocalFS, [root: dir]}, key: "perms/rows.ndjson"}, @key)
 
       assert {:ok, [{"perms/rows.ndjson", version}]} = Object.version(state, ctx())
       assert is_binary(version)
@@ -54,10 +50,10 @@ defmodule Ankusa.Gateway.Authz.TableSourcesTest do
     test "a prefix reads every object under it, sorted, and a bad line is a bad row", %{
       dir: dir
     } do
-      store = {Ankusa.BlobStore.LocalFS, [root: dir]}
+      store = {LocalFS, [root: dir]}
 
       {:ok, _} =
-        Ankusa.BlobStore.LocalFS.put_object(
+        LocalFS.put_object(
           :test,
           "perms/b.ndjson",
           ~s({"principal":"user:bob","action":"read","space":"docs","prefix":"","effect":"allow"}),
@@ -65,7 +61,7 @@ defmodule Ankusa.Gateway.Authz.TableSourcesTest do
         )
 
       {:ok, _} =
-        Ankusa.BlobStore.LocalFS.put_object(
+        LocalFS.put_object(
           :test,
           "perms/a.ndjson",
           ~s({"principal":"user:alice","action":"read","space":"docs","prefix":"","effect":"allow"}) <>
@@ -90,11 +86,9 @@ defmodule Ankusa.Gateway.Authz.TableSourcesTest do
           "\n" <>
           ~s({"principal":"user:bob","action":"read","space":"docs","prefix":""})
 
-      {:ok, _} =
-        Ankusa.BlobStore.LocalFS.put_object(:test, "perms.ndjson", body, root: dir)
+      {:ok, _} = LocalFS.put_object(:test, "perms.ndjson", body, root: dir)
 
-      state =
-        Object.init!(%{store: {Ankusa.BlobStore.LocalFS, [root: dir]}, key: "perms.ndjson"}, @key)
+      state = Object.init!(%{store: {LocalFS, [root: dir]}, key: "perms.ndjson"}, @key)
 
       halt = fn row, acc ->
         if acc == [], do: {:cont, [row]}, else: {:halt, acc}
@@ -104,7 +98,7 @@ defmodule Ankusa.Gateway.Authz.TableSourcesTest do
     end
 
     test "exactly one of key and prefix is required" do
-      store = {Ankusa.BlobStore.LocalFS, [root: "/tmp/ankusa-table-source"]}
+      store = {LocalFS, [root: "/tmp/ankusa-table-source"]}
 
       assert_raise ArgumentError, ~r/one of key and prefix is required/, fn ->
         Object.init!(%{store: store}, @key)

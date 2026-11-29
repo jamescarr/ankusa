@@ -1,7 +1,8 @@
 defmodule Ankusa.Gateway.Config do
   @moduledoc """
   The gateway's configuration: the `gateway:` section of a `config_version: 2`
-  file, or the options an embedder passes to `new/2`.
+  file with the `listener:`, `metrics:`, `egress:` and `claim_check:` sections
+  it shares with a node, or the options an embedder passes to `new/2`.
 
       Ankusa.Gateway.Config.new(
         instance: :default,
@@ -12,15 +13,16 @@ defmodule Ankusa.Gateway.Config do
             %{type: :token, tokens: [%{id: "worker", sha256: "<64 hex>", scopes: ["claims:read", "tenant:*"]}]},
             %{type: :jwt, issuer: "https://idp.example/", audience: "ankusa", jwks_url: "https://idp.example/jwks"}
           ]
-        }
+        },
+        claim_check: [blob_stores: [{Ankusa.Gateway.BlobStore.S3, bucket: "claims"}]]
       )
 
   | Key | Default | |
   | --- | --- | --- |
-  | `instance` | `:default` | the core instance it runs beside |
+  | `instance` | `:default` | the gateway's name: its processes, its config and its metrics are scoped by it |
   | `port` | `4001` | 0..65535 |
-  | `ip` | `"127.0.0.1"` | the address it binds (`Ankusa.Config.listen_ip!/2`) |
-  | `tls` | `nil` | a TLS block shaped like `listener.tls` (`Ankusa.Listener.normalize_tls!/2`) |
+  | `ip` | `"127.0.0.1"` | the address it binds (`Ankusa.Gateway.Listener.listen_ip!/2`) |
+  | `tls` | `nil` | a TLS block shaped like `listener.tls` (`Ankusa.Gateway.Listener.normalize_tls!/2`) |
   | `max_concurrent_requests` | `1024` | requests served at once on this node; `0` = no cap |
   | `auth.allow_insecure` | `false` | allow an empty chain on a non-loopback `ip` |
   | `auth.authenticators` | `[]` | the chain, at most 8, at most one `mtls` |
@@ -49,6 +51,26 @@ defmodule Ankusa.Gateway.Config do
   | `sharing.acl_cache_ttl_ms` | `2000` | 0..60000: how long an ACL document or an object's owner is reused; the cross-node bound of a revocation |
   | `sharing.acl_cache_max_entries`, `sharing.acl_cache_max_bytes` | `100000`, `67108864` | the ACL cache's bounds |
   | `sharing.max_grants_per_resource` | `256` | 1..1024 |
+  | `listener.max_connections` | `20000` | open connections, spread over the acceptors; at least 1 |
+  | `listener.num_acceptors` | `nil` | `nil` (two per scheduler) or at least 1 |
+  | `listener.read_timeout_ms` | `10000` | a connection that sends nothing for this long is closed; at least 1 |
+  | `listener.body_read_timeout_ms` | `15000` | one read of a request body; at least 1 |
+  | `listener.request_deadline_ms` | `30000` | the whole body, however it is chunked; at least 1 |
+  | `listener.max_requests_per_connection` | `1000` | a keep-alive connection is closed after this many; at least 1 |
+  | `listener.max_header_count`, `listener.max_header_length` | `64`, `16384` | at least 1 |
+  | `listener.http2` | `false` | serve HTTP/2 |
+  | `listener.drain_delay_ms` | `5000` | how long `Ankusa.Gateway.drain/1` waits after `/ready` answers `503 draining`; at least 0 |
+  | `metrics.enabled` | `false` | run the gateway's own Prometheus reporter and its metrics listener (`Ankusa.Gateway.Metrics.Router`) |
+  | `metrics.port` | `4004` | 0..65535 |
+  | `metrics.ip` | `"127.0.0.1"` | the address the metrics listener binds |
+  | `metrics.tls` | `nil` | a TLS block for the metrics listener |
+  | `egress.pools.pool_size` | `32` | 1..1024: connections per outbound pool |
+  | `egress.pools.pool_count` | `1` | 1..64: pools per destination |
+  | `egress.pools.pool_timeout` | `5000` | 1..600000: the wait for a free connection |
+  | `egress.pools.pool_max_idle_ms`, `egress.pools.conn_max_idle_ms` | `60000`, `30000` | at least 1: an idle pool, an idle connection, is closed after this long |
+  | `egress.pools.max_pools`, `egress.pools.max_pools_per_tenant` | `1024`, `256` | 1..65536 |
+  | `egress.pools.protocols` | `[:http1, :http2]` | a non-empty list of `:http1` and `:http2` |
+  | `claim_check` | an engine with no store | the claim engine the claims API reads through: a keyword list or map for `Ankusa.Gateway.ClaimCheck.Config.new/2` (the gateway owns the engine; `blob_stores` must name a store while `claims.enabled`), or `:external` (the engine of an Ankusa instance of the same name, started first) |
 
   An authenticator is `%{type: :token | :jwt | :mtls | :introspection | :okta |
   MyModule, name: "..."}` plus its own keys (see `Ankusa.Gateway.Authn.Token`,
@@ -67,7 +89,7 @@ defmodule Ankusa.Gateway.Config do
   accepted (a loader that has not decided yet whether the gateway runs).
   """
 
-  alias Ankusa.Gateway.{Authn, Authz, Enricher, Options}
+  alias Ankusa.Gateway.{Authn, Authz, ClaimCheck, Enricher, Listener, Options}
 
   defstruct instance: :default,
             port: 4001,
@@ -114,7 +136,33 @@ defmodule Ankusa.Gateway.Config do
               acl_cache_max_entries: 100_000,
               acl_cache_max_bytes: 67_108_864,
               max_grants_per_resource: 256
-            }
+            },
+            listener: %{
+              max_connections: 20_000,
+              num_acceptors: nil,
+              read_timeout_ms: 10_000,
+              body_read_timeout_ms: 15_000,
+              request_deadline_ms: 30_000,
+              max_requests_per_connection: 1_000,
+              max_header_count: 64,
+              max_header_length: 16_384,
+              http2: false,
+              drain_delay_ms: 5_000
+            },
+            metrics: %{enabled: false, port: 4004, ip: "127.0.0.1", tls: nil},
+            egress: %{
+              pools: %{
+                pool_size: 32,
+                pool_count: 1,
+                pool_timeout: 5_000,
+                pool_max_idle_ms: 60_000,
+                conn_max_idle_ms: 30_000,
+                max_pools: 1_024,
+                max_pools_per_tenant: 256,
+                protocols: [:http1, :http2]
+              }
+            },
+            claim_check: %ClaimCheck.Config{}
 
   @type authenticator :: %{type: atom(), name: String.t(), module: module(), config: map()}
   @type enricher :: %{type: atom(), name: String.t(), module: module(), config: map()}
@@ -156,7 +204,38 @@ defmodule Ankusa.Gateway.Config do
             acl_cache_max_entries: pos_integer(),
             acl_cache_max_bytes: pos_integer(),
             max_grants_per_resource: pos_integer()
-          }
+          },
+          listener: %{
+            max_connections: pos_integer(),
+            num_acceptors: pos_integer() | nil,
+            read_timeout_ms: pos_integer(),
+            body_read_timeout_ms: pos_integer(),
+            request_deadline_ms: pos_integer(),
+            max_requests_per_connection: pos_integer(),
+            max_header_count: pos_integer(),
+            max_header_length: pos_integer(),
+            http2: boolean(),
+            drain_delay_ms: non_neg_integer()
+          },
+          metrics: %{
+            enabled: boolean(),
+            port: :inet.port_number(),
+            ip: String.t() | :inet.ip_address(),
+            tls: map() | nil
+          },
+          egress: %{
+            pools: %{
+              pool_size: pos_integer(),
+              pool_count: pos_integer(),
+              pool_timeout: pos_integer(),
+              pool_max_idle_ms: pos_integer(),
+              conn_max_idle_ms: pos_integer(),
+              max_pools: pos_integer(),
+              max_pools_per_tenant: pos_integer(),
+              protocols: [:http1 | :http2, ...]
+            }
+          },
+          claim_check: ClaimCheck.Config.t() | :external
         }
 
   @top_keys [
@@ -170,7 +249,11 @@ defmodule Ankusa.Gateway.Config do
     :claims,
     :spaces,
     :objects,
-    :sharing
+    :sharing,
+    :listener,
+    :metrics,
+    :egress,
+    :claim_check
   ]
   @sharing %{
     link_max_ttl_s: 1..31_536_000,
@@ -184,6 +267,13 @@ defmodule Ankusa.Gateway.Config do
     op_deadline_ms: 1_000..600_000,
     timeout_ms: 1..600_000,
     retries: 0..10
+  }
+  @egress_pools %{
+    pool_size: 1..1_024,
+    pool_count: 1..64,
+    pool_timeout: 1..600_000,
+    max_pools: 1..65_536,
+    max_pools_per_tenant: 1..65_536
   }
   @auth_keys [:allow_insecure, :authenticators, :cache, :enrichers]
   @authz_keys [:authorizers, :policies, :deadline_ms, :cache]
@@ -229,7 +319,7 @@ defmodule Ankusa.Gateway.Config do
             prefix protocol evaluation_path evaluations_path allow_path ttl_path actions relations
             consistency store_id authorization_model_id user object match space items_key
             results_path domain authorization_server subject_claim token_type_hint only
-            groups_path claims_path user_id)
+            groups_path claims_path user_id protocols claim_check)
 
   @doc "Validate `opts` into a config. Raises `ArgumentError` naming the key."
   @spec new(keyword() | map(), keyword()) :: t()
@@ -246,8 +336,8 @@ defmodule Ankusa.Gateway.Config do
     end
 
     ip = Map.get(given, :ip, base.ip)
-    address = Ankusa.Config.listen_ip!(ip, "gateway.ip")
-    tls = Ankusa.Listener.normalize_tls!(Map.get(given, :tls), "gateway.tls")
+    address = Listener.listen_ip!(ip, "gateway.ip")
+    tls = Listener.normalize_tls!(Map.get(given, :tls), "gateway.tls")
 
     authz = given |> Map.get(:authz, %{}) |> section!("gateway.authz", @authz_keys)
     sharing = sharing!(Map.get(given, :sharing, %{}))
@@ -257,6 +347,7 @@ defmodule Ankusa.Gateway.Config do
 
     if check_exposure?, do: exposure!(auth, address)
     auth = with_link(auth, sharing)
+    claims = claims!(Map.get(given, :claims, %{}), policies)
 
     %__MODULE__{
       instance: instance,
@@ -280,10 +371,39 @@ defmodule Ankusa.Gateway.Config do
           ),
         cache: authz_cache!(Map.get(authz, :cache, %{}))
       },
-      claims: claims!(Map.get(given, :claims, %{}), policies),
-      sharing: sharing
+      claims: claims,
+      sharing: sharing,
+      listener: listener!(Map.get(given, :listener, %{})),
+      metrics: metrics!(Map.get(given, :metrics, %{})),
+      egress: egress!(Map.get(given, :egress, %{})),
+      claim_check: claim_check!(Map.get(given, :claim_check), instance, claims)
     }
     |> objects!(Map.get(given, :spaces, %{}), Map.get(given, :objects, %{}))
+  end
+
+  @doc """
+  `config` serving as `instance`: the gateway, its authorizers and an owned
+  claim engine all named `instance`, so they never name different ones.
+  """
+  @spec put_instance(t(), atom()) :: t()
+  def put_instance(%__MODULE__{} = config, instance) when is_atom(instance) do
+    authorizers =
+      Map.new(config.authz.authorizers, fn {name, authorizer} ->
+        {name, stamp_instance(authorizer, instance)}
+      end)
+
+    claim_check =
+      case config.claim_check do
+        :external -> :external
+        engine -> %{engine | instance: instance}
+      end
+
+    %{
+      config
+      | instance: instance,
+        authz: %{config.authz | authorizers: authorizers},
+        claim_check: claim_check
+    }
   end
 
   defp objects!(config, spaces, objects) do
@@ -342,13 +462,23 @@ defmodule Ankusa.Gateway.Config do
 
   @doc """
   A JSON-encodable view of `config` safe to print: closed-mode redaction
-  (`Ankusa.Admin.Redact.closed_view/2`), so every string it is not told to
+  (`Ankusa.Gateway.Redact.closed_view/2`), so every string it is not told to
   show (a token's hash, a static key, a secret option of a custom
   authorizer) is `"[REDACTED]"`.
   """
   @spec redact(t()) :: map()
-  def redact(%__MODULE__{} = config),
-    do: Ankusa.Admin.Redact.closed_view(Map.from_struct(config), @shown)
+  def redact(%__MODULE__{} = config) do
+    claim_check =
+      case config.claim_check do
+        :external -> "external"
+        engine -> Map.from_struct(engine)
+      end
+
+    config
+    |> Map.from_struct()
+    |> Map.put(:claim_check, claim_check)
+    |> Ankusa.Gateway.Redact.closed_view(@shown)
+  end
 
   # ── auth ────────────────────────────────────────────────────────────────────
 
@@ -594,7 +724,7 @@ defmodule Ankusa.Gateway.Config do
       defined,
       Map.new(built_in, fn {name, module} ->
         {name,
-         put_instance(
+         stamp_instance(
            %{module: module, state: module.init!(%{}, "gateway.authz.authorizers.#{name}")},
            instance
          )}
@@ -659,7 +789,7 @@ defmodule Ankusa.Gateway.Config do
     end
 
     module.init!(Options.map!(opts, key), key)
-    |> put_instance(instance)
+    |> stamp_instance(instance)
     |> then(&%{module: module, state: &1})
   end
 
@@ -668,10 +798,10 @@ defmodule Ankusa.Gateway.Config do
 
   # The instance is part of every authorizer's state: `cache_scope/2` takes no
   # instance, and a `table` authorizer's scope names its snapshot generation.
-  defp put_instance(%{module: module, state: state}, instance),
+  defp stamp_instance(%{module: module, state: state}, instance),
     do: %{module: module, state: Map.put(state, :instance, instance)}
 
-  defp put_instance(state, instance), do: Map.put(state, :instance, instance)
+  defp stamp_instance(state, instance), do: Map.put(state, :instance, instance)
 
   defp policies!(authz, authorizers) do
     given =
@@ -772,6 +902,94 @@ defmodule Ankusa.Gateway.Config do
     }
   end
 
+  # ── listener, metrics, egress ───────────────────────────────────────────────
+
+  defp listener!(value) do
+    defaults = %__MODULE__{}.listener
+    given = section!(value, "listener", Map.keys(defaults))
+
+    Map.new(defaults, fn {k, default} ->
+      {k, listener_value!(k, Map.get(given, k, default), "listener.#{k}")}
+    end)
+  end
+
+  defp listener_value!(:num_acceptors, nil, _key), do: nil
+  defp listener_value!(:http2, value, key), do: Options.boolean!(value, key)
+  defp listener_value!(:drain_delay_ms, value, key), do: non_negative!(value, key)
+  defp listener_value!(_k, value, key), do: positive!(value, key)
+
+  defp metrics!(value) do
+    defaults = %__MODULE__{}.metrics
+    given = section!(value, "metrics", Map.keys(defaults))
+    ip = Map.get(given, :ip, defaults.ip)
+    Listener.listen_ip!(ip, "metrics.ip")
+
+    %{
+      enabled: Options.boolean!(Map.get(given, :enabled, defaults.enabled), "metrics.enabled"),
+      port: Options.int_in!(Map.get(given, :port, defaults.port), 0..65_535, "metrics.port"),
+      ip: ip,
+      tls: Listener.normalize_tls!(Map.get(given, :tls), "metrics.tls")
+    }
+  end
+
+  defp egress!(value) do
+    defaults = %__MODULE__{}.egress.pools
+    given = section!(value, "egress", [:pools])
+    pools = ranged!(Map.get(given, :pools, %{}), "egress.pools", @egress_pools, defaults)
+
+    %{
+      pools: %{
+        pools
+        | pool_max_idle_ms: positive!(pools.pool_max_idle_ms, "egress.pools.pool_max_idle_ms"),
+          conn_max_idle_ms: positive!(pools.conn_max_idle_ms, "egress.pools.conn_max_idle_ms"),
+          protocols: protocols!(pools.protocols)
+      }
+    }
+  end
+
+  defp protocols!([_ | _] = protocols) do
+    if Enum.all?(protocols, &(&1 in [:http1, :http2])),
+      do: protocols,
+      else: bad_protocols!(protocols)
+  end
+
+  defp protocols!(other), do: bad_protocols!(other)
+
+  defp bad_protocols!(other) do
+    raise ArgumentError,
+          "egress.pools.protocols must be a non-empty list of :http1 and :http2, got " <>
+            inspect(other)
+  end
+
+  # ── claim_check ─────────────────────────────────────────────────────────────
+
+  # `:external` reads through the engine of an Ankusa instance of the same
+  # name; anything else is the gateway's own engine, named after the gateway.
+  defp claim_check!(:external, _instance, _claims), do: :external
+
+  defp claim_check!(value, instance, claims) do
+    engine = ClaimCheck.Config.new(Map.put(engine_options!(value), :instance, instance))
+
+    if claims.enabled and engine.blob_stores == [] do
+      raise ArgumentError,
+            "claim_check.blob_stores must name at least one store while gateway.claims.enabled " <>
+              "is true"
+    end
+
+    engine
+  end
+
+  defp engine_options!(nil), do: %{}
+  defp engine_options!(%ClaimCheck.Config{} = engine), do: Map.from_struct(engine)
+
+  defp engine_options!(value) when is_map(value) or is_list(value),
+    do: Options.map!(value, "claim_check")
+
+  defp engine_options!(other) do
+    raise ArgumentError,
+          "claim_check must be :external, a keyword list or a map, got #{inspect(other)}"
+  end
+
   # ── helpers ─────────────────────────────────────────────────────────────────
 
   defp section!(value, key, known) do
@@ -784,4 +1002,9 @@ defmodule Ankusa.Gateway.Config do
 
   defp non_negative!(other, key),
     do: raise(ArgumentError, "#{key} must be a non-negative integer, got #{inspect(other)}")
+
+  defp positive!(value, _key) when is_integer(value) and value >= 1, do: value
+
+  defp positive!(other, key),
+    do: raise(ArgumentError, "#{key} must be a positive integer, got #{inspect(other)}")
 end

@@ -1,7 +1,7 @@
 defmodule Ankusa.Store.BackupS3IntegrationTest do
   @moduledoc """
   The host-loss drill through a real S3 API (the floci emulator). Requires
-  `docker compose -f docker-compose.integration.yml up -d floci s3-bootstrap`;
+  `docker compose -f ../ankusa_gateway/docker-compose.integration.yml up -d floci s3-bootstrap`;
   run with `mix test --include integration`.
   """
 
@@ -10,9 +10,9 @@ defmodule Ankusa.Store.BackupS3IntegrationTest do
 
   import Ankusa.TestHelpers
 
-  alias Ankusa.BlobStore.S3
   alias Ankusa.ClaimCheck
   alias Ankusa.Envelope
+  alias Ankusa.Gateway.BlobStore.S3
   alias Ankusa.Storage.Compactor
   alias Ankusa.Store.Backup
 
@@ -24,7 +24,8 @@ defmodule Ankusa.Store.BackupS3IntegrationTest do
     secret_access_key: "test"
   ]
 
-  # Stands in for another region's bucket (`docker-compose.integration.yml`).
+  # Stands in for another region's bucket
+  # (`../ankusa_gateway/docker-compose.integration.yml`).
   @secondary_opts Keyword.put(@opts, :bucket, "ankusa-backup-secondary-dev")
   @signing_key String.duplicate("s", 40)
 

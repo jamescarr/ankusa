@@ -1,10 +1,16 @@
 defmodule AnkusaGatewayServer.Sections do
   @moduledoc """
-  The sections of the config file both images read, each turned into the
-  options of `Ankusa.Config.new/1` (or, for `log` and `tracing`, the image's own
-  settings): `log`, `tracing`, `listener`, `metrics`, a listener's `tls` and
-  `auth`, `storage` and its blob stores, `secrets`, `claim_check` and `egress`.
-  Types only, mostly: core checks the ranges and what has to go together.
+  The sections of the config file both images read, each turned into keyword
+  options (or, for `log` and `tracing`, the image's own settings): `log`,
+  `tracing`, `listener`, `metrics`, a listener's `tls` and `auth`, `storage`
+  and its blob stores, `secrets`, `claim_check` and `egress`. The full image
+  hands them to its node's config; this image takes the part the gateway reads
+  (`gateway_runtime/2`) into `Ankusa.Gateway.Config`. Types only, mostly: the
+  config they land in checks the ranges and what has to go together.
+
+  The blob stores a section names depend on who reads it, so each store
+  parser takes the `t:adapters/0` to build them with: `gateway_adapters/1` for
+  the gateway.
   """
 
   import AnkusaGatewayServer.Schema
@@ -27,8 +33,8 @@ defmodule AnkusaGatewayServer.Sections do
   @tls_versions %{"tlsv1.2" => :"tlsv1.2", "tlsv1.3" => :"tlsv1.3"}
   @storage_keys ~w(type roll_bytes roll_ms max_segments_per_tick key_prefix s3 gcs catalogue_retention_days)
   @blob_store_keys ~w(type root s3 gcs)
-  # The transport options of `Ankusa.BlobStore.Options`, in milliseconds or bytes
-  # as named; the core range-checks them when the instance starts.
+  # The transport options of `Ankusa.Gateway.BlobStore.Options`, in milliseconds
+  # or bytes as named; the config that takes the store range-checks them.
   @blob_transport_keys ~w(timeout_ms upload_timeout_ms op_deadline_ms multipart_threshold_bytes
                           multipart_part_bytes retries breaker_failures breaker_open_ms
                           breaker_slow_ms pool_size pool_count pool_timeout)
@@ -52,8 +58,7 @@ defmodule AnkusaGatewayServer.Sections do
   @typedoc """
   The `tracing` section: whether the image runs an OpenTelemetry SDK
   (`AnkusaGatewayServer.Tracing`), where it exports to, and the share of root
-  traces it keeps. Not part of `Ankusa.Config`: it configures the image, not an
-  instance.
+  traces it keeps. It configures the image, not the gateway or a node.
   """
   @type tracing :: %{
           enabled: boolean(),
@@ -61,10 +66,68 @@ defmodule AnkusaGatewayServer.Sections do
           sample_ratio: float()
         }
 
+  @typedoc """
+  The modules a `type: local | s3 | gcs` store section becomes. `local` carries
+  the root a store with no `root` of its own gets (`nil`: the adapter has its
+  own default, so the options are left empty).
+  """
+  @type adapters :: %{local: {module(), String.t() | nil}, s3: module(), gcs: module()}
+
+  @doc """
+  The directory local segments live in under `data_dir`, for `instance`: the
+  default root of a `type: local` store with no `root`.
+  """
+  @spec default_root(String.t(), atom()) :: String.t()
+  def default_root(data_dir, instance \\ :default),
+    do: Path.join([data_dir, to_string(instance), "segments"])
+
+  @doc "The gateway's blob stores; a `type: local` one without a `root` is rooted at `default_root`."
+  @spec gateway_adapters(String.t()) :: adapters()
+  def gateway_adapters(default_root) do
+    %{
+      local: {Ankusa.Gateway.BlobStore.LocalFS, default_root},
+      s3: Ankusa.Gateway.BlobStore.S3,
+      gcs: Ankusa.Gateway.BlobStore.GCS
+    }
+  end
+
+  @doc """
+  The options the gateway takes from the sections it shares with a node:
+  `claim_check` (its engine: every key but the node's lease and sweep keys,
+  `blob_stores` defaulting to the storage store, `ref_ttl_ms` to
+  `retention_days`), `listener` (without `tls` and `drain_timeout_ms`, the
+  node's), `metrics` (`enabled`, `port`, `ip`, `tls`) and `egress.pools`.
+  """
+  @spec gateway_runtime(map(), adapters()) :: keyword()
+  def gateway_runtime(doc, adapters) do
+    [storage: storage] = storage_section(doc, adapters)
+    [claim_check: claim_check] = claim_check_section(doc, adapters)
+    {retention_days, claim_check} = Keyword.pop(claim_check, :retention_days)
+
+    engine =
+      claim_check
+      |> Keyword.drop([:redeem_grace_ms, :sweep_max_objects, :bucket_expiry_days])
+      |> Keyword.put_new(:blob_stores, [Keyword.fetch!(storage, :blob_store)])
+      |> put_new_opt(:ref_ttl_ms, retention_days && retention_days * 86_400_000)
+
+    [listener: listener] = listener_section(doc)
+    [metrics: metrics] = metrics_section(doc)
+
+    [
+      claim_check: engine,
+      listener: Keyword.drop(listener, [:tls, :drain_timeout_ms]),
+      metrics: Keyword.take(metrics, [:enabled, :port, :ip, :tls]),
+      egress: [pools: egress_pools(section!(doc, "egress", @egress_keys, []))]
+    ]
+  end
+
+  defp put_new_opt(opts, _key, nil), do: opts
+  defp put_new_opt(opts, key, value), do: Keyword.put_new(opts, key, value)
+
   # ── 4. validate + translate ─────────────────────────────────────────────────
 
-  # The log section: the level the node starts at (`Ankusa.LogLevel`, also
-  # changeable at runtime) and the format of every line (`AnkusaGatewayServer.LogFormatter`).
+  # The log section: the level the node starts at (also changeable at runtime)
+  # and the format of every line (`AnkusaGatewayServer.LogFormatter`).
   def log!(doc) do
     log = section!(doc, "log", @log_keys, [])
     level = enum!(log["level"] || "info", @log_levels, ["log", "level"])
@@ -76,8 +139,8 @@ defmodule AnkusaGatewayServer.Sections do
     }
   end
 
-  # `tracing:` configures the image's OpenTelemetry SDK, not an instance, so it
-  # is read beside `log:` rather than into `Ankusa.Config`.
+  # `tracing:` configures the image's OpenTelemetry SDK, not the gateway or a
+  # node, so it is read beside `log:` rather than into either config.
   def tracing!(doc) do
     path = ["tracing"]
     tracing = section!(doc, "tracing", @tracing_keys, [])
@@ -168,8 +231,8 @@ defmodule AnkusaGatewayServer.Sections do
     ]
   end
 
-  # A listener's `tls` block, or nil (plain HTTP). Core checks the files and
-  # the combination (`verify_peer` needs `cacertfile`).
+  # A listener's `tls` block, or nil (plain HTTP). The config it lands in checks
+  # the files and the combination (`verify_peer` needs `cacertfile`).
   def tls_opt(parent, path) do
     case parent["tls"] do
       nil ->
@@ -205,9 +268,9 @@ defmodule AnkusaGatewayServer.Sections do
 
   # ── control-plane auth ──────────────────────────────────────────────────────
 
-  # A control plane's `auth` block (`Ankusa.Admin.Auth`), or nil. Core checks
-  # what has to go together: a mode needs its own block, and `mode: none` is
-  # only accepted on loopback.
+  # A control plane's `auth` block, or nil. The node's config checks what has to
+  # go together: a mode needs its own block, and `mode: none` is only accepted
+  # on loopback.
   def auth_opt(parent, path) do
     case parent["auth"] do
       nil ->
@@ -243,7 +306,7 @@ defmodule AnkusaGatewayServer.Sections do
   end
 
   # A token is given as itself (`token: ${CI_TOKEN}`), hashed here, or as the
-  # hash of one (`sha256:`): the plaintext never reaches `Ankusa.Config`.
+  # hash of one (`sha256:`): the plaintext never reaches a config struct.
   def auth_token!(entry, path) do
     token = section!(entry, @auth_token_keys, path)
     sha256 = token_sha256!(token, path)
@@ -268,7 +331,7 @@ defmodule AnkusaGatewayServer.Sections do
         if plain == "",
           do: raise(ConfigError, message: "#{render_path(path ++ ["token"])}: must not be empty")
 
-        Ankusa.Admin.Auth.Token.hash(plain)
+        Ankusa.Gateway.Authn.Token.hash(plain)
 
       {nil, hex} ->
         expect_string(hex, path ++ ["sha256"])
@@ -290,8 +353,8 @@ defmodule AnkusaGatewayServer.Sections do
     end
   end
 
-  # The keys of a `jwt` block, typed; core checks the ranges and what has to
-  # go together.
+  # The keys of a `jwt` block, typed; the config it lands in checks the ranges
+  # and what has to go together.
   def jwt_opts(jwt, path) do
     []
     |> put_opt(:issuer, string_opt(jwt, "issuer", path))
@@ -322,7 +385,7 @@ defmodule AnkusaGatewayServer.Sections do
     end
   end
 
-  # Public keys: JWK mappings, or PEM strings. Core checks each one.
+  # Public keys: JWK mappings, or PEM strings. The config checks each one.
   def jwt_keys(jwt, path) do
     case jwt["keys"] do
       nil ->
@@ -377,12 +440,12 @@ defmodule AnkusaGatewayServer.Sections do
 
   # ── storage ─────────────────────────────────────────────────────────────────
 
-  def storage_section(doc) do
+  def storage_section(doc, adapters) do
     storage = section!(doc, "storage", @storage_keys, [])
 
     [
       storage:
-        [blob_store: blob_store!(storage, ["storage"], false)]
+        [blob_store: blob_store!(storage, ["storage"], false, adapters)]
         |> put_opt(:roll_bytes, int_opt(storage, "roll_bytes", ["storage"]))
         |> put_opt(:roll_ms, int_opt(storage, "roll_ms", ["storage"]))
         |> put_opt(
@@ -399,24 +462,27 @@ defmodule AnkusaGatewayServer.Sections do
 
   # `{module, opts}` from a `type: local|s3|gcs` section with its `s3:`/`gcs:`
   # children: `storage` itself, `claim_check.store` and each entry of
-  # `claim_check.stores`. `root?` allows a LocalFS `root` (only a dedicated
-  # claim store has one; segments live under `data_dir`).
-  def blob_store!(section, path, root?) do
+  # `claim_check.stores`, built with `adapters`. `root?` allows a LocalFS `root`
+  # (only a dedicated claim store has one; segments live under `data_dir`);
+  # without one the store gets the adapters' default root, if they have one.
+  def blob_store!(section, path, root?, adapters) do
     s3 = section!(section, "s3", @s3_keys, path)
     gcs = section!(section, "gcs", @gcs_keys, path)
 
     case enum!(section["type"] || "local", ~w(local s3 gcs), path ++ ["type"]) do
       "local" ->
-        case root? && string_opt(section, "root", path) do
-          root when is_binary(root) -> {Ankusa.BlobStore.LocalFS, [root: root]}
-          _ -> {Ankusa.BlobStore.LocalFS, []}
+        {module, default_root} = adapters.local
+
+        case (root? && string_opt(section, "root", path)) || default_root do
+          root when is_binary(root) -> {module, [root: root]}
+          _ -> {module, []}
         end
 
       "s3" ->
-        {Ankusa.BlobStore.S3, s3_opts!(s3, path ++ ["s3"])}
+        {adapters.s3, s3_opts!(s3, path ++ ["s3"])}
 
       "gcs" ->
-        {Ankusa.BlobStore.GCS, gcs_opts!(gcs, path ++ ["gcs"])}
+        {adapters.gcs, gcs_opts!(gcs, path ++ ["gcs"])}
     end
   end
 
@@ -453,7 +519,7 @@ defmodule AnkusaGatewayServer.Sections do
 
   # `sse: {type: aes256 | kms, key_id: …}` on an `s3` or `gcs` section: the
   # object store encrypts every object this store writes
-  # (`Ankusa.BlobStore.SSE` says what each provider does with it).
+  # (`Ankusa.Gateway.BlobStore.SSE` says what each provider does with it).
   def sse_opt(section, path) do
     if section["sse"] == nil do
       nil
@@ -486,9 +552,9 @@ defmodule AnkusaGatewayServer.Sections do
     end
   end
 
-  # The key-encryption keys for secrets at rest (`Ankusa.Crypto.Envelope`).
-  # Both are operator-supplied through `${VAR}`: the file holds the reference,
-  # never the key. `kek_previous` is a list, or one comma-separated string, and
+  # The key-encryption keys for a node's secrets at rest. Both are
+  # operator-supplied through `${VAR}`: the file holds the reference, never the
+  # key. `kek_previous` is a list, or one comma-separated string, and
   # may be empty (`${PREVIOUS_KEKS:-}`).
   def secrets_section(doc) do
     path = ["secrets"]
@@ -510,7 +576,7 @@ defmodule AnkusaGatewayServer.Sections do
 
   # ── claim check ─────────────────────────────────────────────────────────────
 
-  def claim_check_section(doc) do
+  def claim_check_section(doc, adapters) do
     moved!(doc["claim_check"])
     claim_check = section!(doc, "claim_check", @claim_check_keys, [])
     path = ["claim_check"]
@@ -523,7 +589,7 @@ defmodule AnkusaGatewayServer.Sections do
         |> put_opt(:redeem_grace_ms, int_opt(claim_check, "redeem_grace_ms", path))
         |> put_opt(:sweep_max_objects, int_opt(claim_check, "sweep_max_objects", path))
         |> put_opt(:bucket_expiry_days, int_opt(claim_check, "bucket_expiry_days", path))
-        |> put_opt(:blob_stores, claim_stores!(claim_check))
+        |> put_opt(:blob_stores, claim_stores!(claim_check, adapters))
         |> put_opt(:placement, atom_enum_opt(claim_check, "placement", ~w(ordered hash), path))
         |> put_opt(:key_layout, atom_enum_opt(claim_check, "key_layout", ~w(flat sharded), path))
         |> put_opt(:store_cooldown_ms, int_opt(claim_check, "store_cooldown_ms", path))
@@ -577,20 +643,20 @@ defmodule AnkusaGatewayServer.Sections do
   # `store` (one mapping) and `stores` (a list of them, in failover order) both
   # become `claim_check.blob_stores`; neither (or null) = nil, the storage
   # bucket.
-  def claim_stores!(claim_check) do
+  def claim_stores!(claim_check, adapters) do
     case {claim_check["store"], claim_check["stores"]} do
       {nil, nil} ->
         nil
 
       {_store, nil} ->
         store = section!(claim_check, "store", @blob_store_keys, ["claim_check"])
-        [blob_store!(store, ["claim_check", "store"], true)]
+        [blob_store!(store, ["claim_check", "store"], true, adapters)]
 
       {nil, [_ | _] = stores} ->
         stores
         |> Enum.with_index()
         |> Enum.map(fn {entry, index} ->
-          claim_store!(entry, ["claim_check", "stores", index])
+          claim_store!(entry, ["claim_check", "stores", index], adapters)
         end)
 
       {nil, []} ->
@@ -606,15 +672,16 @@ defmodule AnkusaGatewayServer.Sections do
     end
   end
 
-  def claim_store!(entry, path) when is_map(entry) do
-    entry |> section!(@blob_store_keys, path) |> blob_store!(path, true)
+  def claim_store!(entry, path, adapters) when is_map(entry) do
+    entry |> section!(@blob_store_keys, path) |> blob_store!(path, true, adapters)
   end
 
-  def claim_store!(entry, path),
+  def claim_store!(entry, path, _adapters),
     do: raise(ConfigError, message: type_error(path, "a mapping", entry))
 
-  # `egress.pools` is core's, not part of the policy the sinks' URLs are judged
-  # by: it goes to `Ankusa.Config` only, which merges it over its defaults.
+  # `egress.pools` sizes the outbound connection pools; it is not part of the
+  # policy the sinks' URLs are judged by. A node's config merges it over its
+  # defaults.
   def egress_section(doc) do
     given = Map.new(egress_given(doc))
 
@@ -626,7 +693,7 @@ defmodule AnkusaGatewayServer.Sections do
 
   # ── egress ──────────────────────────────────────────────────────────────────
 
-  # The keys the file sets; `Ankusa.Config.new/1` merges them over the defaults.
+  # The keys the file sets; a node's config merges them over the defaults.
   def egress_given(doc) do
     egress = section!(doc, "egress", @egress_keys, [])
     path = ["egress"]
@@ -651,8 +718,8 @@ defmodule AnkusaGatewayServer.Sections do
 
   # ── egress.pools ────────────────────────────────────────────────────────────
 
-  # Types only; the ranges are core's (`Ankusa.Config`), so `check-config` and an
-  # embedded boot fail with the same message.
+  # Types only; the ranges are checked by the config that takes the pools, so
+  # `check-config` and an embedded boot fail with the same message.
   def egress_pools(egress) do
     path = ["egress", "pools"]
     pools = section!(egress, "pools", @egress_pools_keys, ["egress"])
@@ -680,9 +747,5 @@ defmodule AnkusaGatewayServer.Sections do
         |> string_list!(path ++ ["protocols"])
         |> Enum.map(&String.to_existing_atom(enum!(&1, ~w(http1 http2), path ++ ["protocols"])))
     end
-  end
-
-  def egress_policy!(doc) do
-    Map.merge(Ankusa.HttpClient.Egress.default_policy(), Map.new(egress_given(doc)))
   end
 end

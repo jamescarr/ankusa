@@ -10,7 +10,7 @@ defmodule AnkusaGatewayServer.GatewaySection do
   import AnkusaGatewayServer.Schema
 
   import AnkusaGatewayServer.Sections,
-    only: [claim_store!: 2, jwt_opts: 2, jwt_audience: 2, tls_opt: 2, token_sha256!: 2]
+    only: [claim_store!: 3, jwt_opts: 2, jwt_audience: 2, tls_opt: 2, token_sha256!: 2]
 
   alias AnkusaGatewayServer.ConfigError
 
@@ -128,12 +128,27 @@ defmodule AnkusaGatewayServer.GatewaySection do
   @gateway_objects_keys ~w(max_inflight_bytes op_deadline_ms timeout_ms retries)
 
   @doc """
-  The gateway's config from `doc`. `check_exposure: false` accepts an empty
-  authenticator chain on a non-loopback address (a node that does not run the
-  gateway still has its section checked). Raises `AnkusaGatewayServer.ConfigError`.
+  The gateway's config from `doc`. Options, all required:
+
+    * `:check_exposure`: `false` accepts an empty authenticator chain on a
+      non-loopback address (a node that does not run the gateway still has its
+      section checked).
+    * `:adapters`: the blob store modules a space's or a table source's
+      `store` becomes (`AnkusaGatewayServer.Sections.gateway_adapters/1`).
+    * `:runtime`: options laid beside the section's own, the ones the gateway
+      takes from the shared sections (`AnkusaGatewayServer.Sections.gateway_runtime/2`).
+
+  Raises `AnkusaGatewayServer.ConfigError`.
   """
   @spec parse!(map(), keyword()) :: Ankusa.Gateway.Config.t()
-  def parse!(doc, opts), do: gateway_section(doc, Keyword.fetch!(opts, :check_exposure))
+  def parse!(doc, opts) do
+    gateway_section(
+      doc,
+      Keyword.fetch!(opts, :check_exposure),
+      Keyword.fetch!(opts, :adapters),
+      Keyword.fetch!(opts, :runtime)
+    )
+  end
 
   # ── gateway ─────────────────────────────────────────────────────────────────
 
@@ -141,7 +156,7 @@ defmodule AnkusaGatewayServer.GatewaySection do
   # range and cross-key rule; its messages name the dotted key). Validated
   # whether or not this node runs the gateway, so `check-config` catches a bad
   # one; an empty chain off loopback is only refused when it does (`gateway?`).
-  defp gateway_section(doc, gateway?) do
+  defp gateway_section(doc, gateway?, adapters, runtime) do
     gateway = section!(doc, "gateway", @gateway_keys, [])
     path = ["gateway"]
 
@@ -152,14 +167,14 @@ defmodule AnkusaGatewayServer.GatewaySection do
       |> put_opt(:tls, tls_opt(gateway, path))
       |> put_opt(:max_concurrent_requests, int_opt(gateway, "max_concurrent_requests", path))
       |> put_opt(:auth, gateway_auth(gateway, path))
-      |> put_opt(:authz, gateway_authz(gateway, path))
+      |> put_opt(:authz, gateway_authz(gateway, path, adapters))
       |> put_opt(:claims, gateway_claims(gateway, path))
-      |> put_opt(:spaces, gateway_spaces(gateway, path))
+      |> put_opt(:spaces, gateway_spaces(gateway, path, adapters))
       |> put_opt(:objects, gateway_objects(gateway, path))
       |> put_opt(:sharing, gateway_sharing(gateway, path))
 
     try do
-      Ankusa.Gateway.Config.new(opts, check_exposure: gateway?)
+      Ankusa.Gateway.Config.new(Keyword.merge(opts, runtime), check_exposure: gateway?)
     rescue
       error in ArgumentError ->
         reraise ConfigError, [message: error.message], __STACKTRACE__
@@ -198,7 +213,7 @@ defmodule AnkusaGatewayServer.GatewaySection do
 
   # ── authz ───────────────────────────────────────────────────────────────────
 
-  defp gateway_authz(gateway, path) do
+  defp gateway_authz(gateway, path, adapters) do
     case gateway["authz"] do
       nil ->
         nil
@@ -210,7 +225,7 @@ defmodule AnkusaGatewayServer.GatewaySection do
         []
         |> put_opt(:deadline_ms, int_opt(authz, "deadline_ms", path))
         |> put_opt(:cache, authz_cache(authz, path))
-        |> put_opt(:authorizers, authorizers(authz, path))
+        |> put_opt(:authorizers, authorizers(authz, path, adapters))
         |> put_opt(:policies, policies(authz, path))
     end
   end
@@ -235,7 +250,7 @@ defmodule AnkusaGatewayServer.GatewaySection do
     end
   end
 
-  defp authorizers(authz, path) do
+  defp authorizers(authz, path, adapters) do
     case authz["authorizers"] do
       nil ->
         nil
@@ -243,7 +258,7 @@ defmodule AnkusaGatewayServer.GatewaySection do
       %{} = map ->
         Map.new(map, fn {name, entry} ->
           name = to_string(name)
-          {name, authorizer_entry!(entry, path ++ ["authorizers", name])}
+          {name, authorizer_entry!(entry, path ++ ["authorizers", name], adapters)}
         end)
 
       other ->
@@ -254,12 +269,12 @@ defmodule AnkusaGatewayServer.GatewaySection do
 
   # `{type: <t>, ...}`: the type picks the module; the rest are its options,
   # which the module validates (its messages name the dotted key).
-  defp authorizer_entry!(entry, path) do
+  defp authorizer_entry!(entry, path, adapters) do
     map = expect_map(entry, path)
 
     case Map.fetch(@authorizer_types, map["type"]) do
       {:ok, module} ->
-        {module, authorizer_opts(module, Map.delete(map, "type"), path)}
+        {module, authorizer_opts(module, Map.delete(map, "type"), path, adapters)}
 
       :error ->
         known = @authorizer_types |> Map.keys() |> Enum.sort() |> Enum.join(", ")
@@ -270,7 +285,7 @@ defmodule AnkusaGatewayServer.GatewaySection do
     end
   end
 
-  defp authorizer_opts(Ankusa.Gateway.Authz.Rules, map, path) do
+  defp authorizer_opts(Ankusa.Gateway.Authz.Rules, map, path, _adapters) do
     section!(map, ~w(rules), path)
 
     case map["rules"] do
@@ -290,7 +305,7 @@ defmodule AnkusaGatewayServer.GatewaySection do
   # `type: http`: the protocol picks its keys; action names and a bulk
   # endpoint block are converted here, everything else is the module's to
   # check (its messages name the same dotted key).
-  defp authorizer_opts(Ankusa.Gateway.Authz.Http, map, path) do
+  defp authorizer_opts(Ankusa.Gateway.Authz.Http, map, path, _adapters) do
     given = section!(map, @http_authorizer_keys, path)
 
     %{}
@@ -315,7 +330,7 @@ defmodule AnkusaGatewayServer.GatewaySection do
   # `type: openfga`: the relation map and the consistency mode are closed
   # sets; resources and contextual tuples keep their string leaves for the
   # module.
-  defp authorizer_opts(Ankusa.Gateway.Authz.OpenFGA, map, path) do
+  defp authorizer_opts(Ankusa.Gateway.Authz.OpenFGA, map, path, _adapters) do
     given = section!(map, @openfga_authorizer_keys, path)
 
     %{}
@@ -338,12 +353,12 @@ defmodule AnkusaGatewayServer.GatewaySection do
     |> remote_authorizer_opts(given, path)
   end
 
-  defp authorizer_opts(Ankusa.Gateway.Authz.Table, map, path) do
+  defp authorizer_opts(Ankusa.Gateway.Authz.Table, map, path, adapters) do
     section!(map, @table_keys, path)
 
     %{}
     |> put_map(:mode, atom_enum_opt(map, "mode", ~w(snapshot lookup), path))
-    |> put_map(:source, table_source(map["source"], path ++ ["source"]))
+    |> put_map(:source, table_source(map["source"], path ++ ["source"], adapters))
     |> put_map(:columns, table_columns(map["columns"], path ++ ["columns"]))
     |> put_map(
       :identities,
@@ -377,10 +392,10 @@ defmodule AnkusaGatewayServer.GatewaySection do
   defp table_columns(other, path),
     do: raise(ConfigError, message: type_error(path, "a mapping of column names", other))
 
-  defp table_source(nil, path),
+  defp table_source(nil, path, _adapters),
     do: raise(ConfigError, message: "#{render_path(path)} is required")
 
-  defp table_source(%{} = source, path) do
+  defp table_source(%{} = source, path, adapters) do
     case Map.fetch(@table_source_types, source["type"]) do
       {:ok, module} ->
         keys =
@@ -391,7 +406,7 @@ defmodule AnkusaGatewayServer.GatewaySection do
           end
 
         entry = section!(source, keys, path)
-        {module, table_source_opts(module, entry, path)}
+        {module, table_source_opts(module, entry, path, adapters)}
 
       :error ->
         known = @table_source_types |> Map.keys() |> Enum.sort() |> Enum.join(", ")
@@ -402,18 +417,21 @@ defmodule AnkusaGatewayServer.GatewaySection do
     end
   end
 
-  defp table_source(other, path),
+  defp table_source(other, path, _adapters),
     do: raise(ConfigError, message: type_error(path, "a mapping", other))
 
-  defp table_source_opts(Ankusa.Gateway.Authz.Table.Source.Object, entry, path) do
+  defp table_source_opts(Ankusa.Gateway.Authz.Table.Source.Object, entry, path, adapters) do
     %{}
-    |> put_map(:store, entry["store"] && claim_store!(entry["store"], path ++ ["store"]))
+    |> put_map(
+      :store,
+      entry["store"] && claim_store!(entry["store"], path ++ ["store"], adapters)
+    )
     |> put_map(:key, string_opt(entry, "key", path))
     |> put_map(:prefix, string_opt(entry, "prefix", path))
     |> put_map(:max_object_bytes, int_opt(entry, "max_object_bytes", path))
   end
 
-  defp table_source_opts(Ankusa.Gateway.Authz.Table.Source.Http, entry, path) do
+  defp table_source_opts(Ankusa.Gateway.Authz.Table.Source.Http, entry, path, _adapters) do
     %{}
     |> put_map(:url, string_opt(entry, "url", path))
     |> put_map(:headers, table_headers(entry["headers"], path ++ ["headers"]))
@@ -424,7 +442,7 @@ defmodule AnkusaGatewayServer.GatewaySection do
     |> put_map(:max_pages, int_opt(entry, "max_pages", path))
   end
 
-  defp table_source_opts(Ankusa.Gateway.Postgres.Source, entry, path) do
+  defp table_source_opts(Ankusa.Gateway.Postgres.Source, entry, path, _adapters) do
     %{}
     |> put_map(:url, string_opt(entry, "url", path))
     |> put_map(:hostname, string_opt(entry, "hostname", path))
@@ -866,7 +884,7 @@ defmodule AnkusaGatewayServer.GatewaySection do
   # stores that parser knows (`local` with a `root`, `s3`, `gcs`). Every range
   # and cross-space rule is `Ankusa.Gateway.Spaces`'s, which names the same
   # dotted key; a missing `store` is left to it, so the message names it too.
-  defp gateway_spaces(gateway, path) do
+  defp gateway_spaces(gateway, path, adapters) do
     case gateway["spaces"] do
       nil ->
         nil
@@ -876,7 +894,7 @@ defmodule AnkusaGatewayServer.GatewaySection do
 
         Map.new(spaces, fn {name, space} ->
           name = to_string(name)
-          {name, gateway_space!(space, path ++ [name])}
+          {name, gateway_space!(space, path ++ [name], adapters)}
         end)
 
       other ->
@@ -885,11 +903,14 @@ defmodule AnkusaGatewayServer.GatewaySection do
     end
   end
 
-  defp gateway_space!(entry, path) do
+  defp gateway_space!(entry, path, adapters) do
     space = section!(entry, @gateway_space_keys, path)
 
     %{}
-    |> put_map(:store, space["store"] && claim_store!(space["store"], path ++ ["store"]))
+    |> put_map(
+      :store,
+      space["store"] && claim_store!(space["store"], path ++ ["store"], adapters)
+    )
     |> put_map(:prefix, string_opt(space, "prefix", path))
     |> put_map(:policy, string_opt(space, "policy", path))
     |> put_map(:max_object_bytes, int_opt(space, "max_object_bytes", path))

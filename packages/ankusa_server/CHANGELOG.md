@@ -9,6 +9,15 @@ own ([`docs/releasing.md`](../../docs/releasing.md)).
 
 ### Changed
 
+- **The gateway moved below core (ADR 0006).** The S3 and GCS adapters and the
+  claim engine are `ankusa_gateway`'s, which core takes as an optional
+  dependency and this image always bundles. No YAML key, env var or default
+  changes. `check-config` names a cloud store as
+  `storage=Ankusa.Gateway.BlobStore.S3` or `.GCS`. With the `claim_check` role the
+  gateway reads through the instance's claim engine, and `GET /ready` on the
+  gateway's port reports the gateway alone (the node's store and disk checks
+  stay on the ingress and metrics listeners).
+
 - The image also bundles `ankusa_gateway_postgres`, the `table` authorizer's
   Postgres source, so a `gateway.authz.authorizers.<name>` of `type: table`
   with `source: {type: postgres}` loads here as it does in the gateway image.

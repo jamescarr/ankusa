@@ -12,6 +12,7 @@ defmodule Ankusa.Gateway.OktaTest do
   defp okta(given) do
     config =
       Config.new(
+        claims: %{enabled: false},
         auth: %{authenticators: [Map.merge(%{type: :okta, domain: "acme.okta.com"}, given)]}
       )
 

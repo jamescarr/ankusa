@@ -866,7 +866,7 @@ defmodule Ankusa.Admin.RouterTest do
         admin: %{enabled: true},
         storage: %{
           blob_store:
-            {Ankusa.BlobStore.GCS,
+            {Ankusa.Gateway.BlobStore.GCS,
              bucket: "hooks", token_provider: {Function, :identity, [{:ok, "ya29.leakhunter"}]}}
         }
       )
@@ -945,7 +945,7 @@ defmodule Ankusa.Admin.RouterTest do
         admin: %{enabled: true},
         storage: %{
           blob_store:
-            {Ankusa.BlobStore.Azure,
+            {Ankusa.Gateway.BlobStore.Azure,
              account_name: "acct", container: "c", sas_token: "sv=1&sig=LEAK"}
         },
         source_store:
@@ -1069,7 +1069,9 @@ defmodule Ankusa.Admin.RouterTest do
         test_config(
           roles: [:dispatch],
           admin: %{enabled: true},
-          storage: %{blob_store: {Ankusa.BlobStore.S3, bucket: "b", region: "us-east-1"}},
+          storage: %{
+            blob_store: {Ankusa.Gateway.BlobStore.S3, bucket: "b", region: "us-east-1"}
+          },
           claim_check: %{bucket_expiry_days: 40},
           source_store: {Ankusa.SourceStore.Persistent, decoder: &decoder/2}
         )

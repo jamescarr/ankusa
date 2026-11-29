@@ -727,7 +727,7 @@ once, when the compactor names a new segment
 key, which every later read uses verbatim: changing the prefix moves new
 segments only and never strands archived ones. `list/3` lists this node's
 segments under its prefix and returns full keys. Claim packs bypass the
-facade: `Ankusa.ClaimCheck.Stores` writes and reads them across
+facade: the claim engine (`Ankusa.Gateway.ClaimCheck.Stores`) writes and reads them across
 `claim_check.blob_stores` (`claim_check.stores` in YAML; failing over between stores), never prefixed.
 Adapters see full keys and stay prefix-unaware.
 
@@ -757,19 +757,28 @@ many claims under `claims/tenant=<t>/dt=<day>/<pack_id>`, or
 `claim_check.blob_stores`). Retention differs per namespace too. See
 [`claim-check.md#retention`](claim-check.md#retention).
 
+`BlobStore.LocalFS` is core's. The four object-store adapters are modules of
+the `ankusa_gateway` package, `Ankusa.Gateway.BlobStore.{S3,GCS,Azure,OCI}`,
+an optional dependency of `ankusa`: an Elixir embedder adds
+`{:ankusa_gateway, "~> 0.1"}` to name one (boot refuses a config that names
+one without it), and both container images bundle it. The same dependency is
+the claim engine behind `Ankusa.ClaimCheck`.
+
 | Adapter | Deps | Notes |
 | --- | --- | --- |
 | `BlobStore.LocalFS` | none | Default. Durable writes: temp file fsync, rename, directory fsync; `put` returns `{:error, reason}` instead of raising. `get_range` uses `:file.pread/3`, never slurps the whole segment. |
 | `BlobStore.S3` | `aws_signature` + `req` | SigV4 signing via [`aws_signature`](https://hex.pm/packages/aws_signature), the implementation behind the official aws-elixir SDK, with HTTP through `Req`. Path-style addressing works unmodified against AWS, MinIO, Cloudflare R2, and the [floci](https://floci.io) emulator. `list/3` parses `ListObjectsV2` XML via stdlib `:xmerl`. Credentials: `:access_key_id`/`:secret_access_key` (+ `:session_token`), else `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`/`AWS_SESSION_TOKEN`, else web identity (IRSA: `AWS_WEB_IDENTITY_TOKEN_FILE` + `AWS_ROLE_ARN`, through STS `AssumeRoleWithWebIdentity`), else the EC2 instance profile (IMDSv2); temporary credentials are cached until shortly before they expire. |
-| `BlobStore.GCS` | `req` | GCS JSON API. `:token_provider` opt (an MFA returning `{:ok, bearer_token}`) is required against real GCS: `{Ankusa.BlobStore.GCS.MetadataServer, :token, []}` on GCE/GKE (the metadata server's token, cached until a minute before it expires), or whatever your deployment already uses (Goth, ADC). The adapter carries no OAuth2 dependency of its own. Unauthenticated against the `floci-gcp` emulator. |
-| `BlobStore.Azure` | `req` | Azure Blob REST. Carries **no credential dependency**, the same stance as GCS: a pre-generated `:sas_token` (Shared Access Signature), or a `:token_provider` MFA, including the built-in `Ankusa.BlobStore.Azure.ManagedIdentity`, the best credential for a service running on Azure (no secret, short-lived Entra ID tokens from IMDS). No Shared-Key signing of its own. Unauthenticated against the `floci-az` emulator. |
-| `BlobStore.OCI` | none | OCI Object Storage. The one adapter that signs its own requests, OCI has no bearer/SAS shortcut covering arbitrary `put`/`get`/`list`, using OTP's `:public_key` (RSA-SHA256 *Signature version 1*), no dependency. Two credential shapes: a static API key (`:tenancy_ocid`/`:user_ocid`/`:key_fingerprint`/`:private_key`), or an instance principal: `key_provider: {Ankusa.BlobStore.OCI.InstancePrincipal, :credentials, [[region: "us-ashburn-1"]]}` runs the certificate federation (IMDS leaf cert, `auth.<region>.oraclecloud.com/v1/x509`, a short-lived `ST$` session token and key), caches it and refreshes it before it expires. A session token from the OCI SDK still works as `:key_id: "ST$<token>"` + `:private_key`, renewed by the caller. Signing is pinned against OCI's reference vectors in `test/ankusa/blob_store_oci_signing_test.exs`; `floci-oci` parses but never verifies the signature, so any locally generated key works there. |
+| `BlobStore.GCS` | `req` | GCS JSON API. `:token_provider` opt (an MFA returning `{:ok, bearer_token}`) is required against real GCS: `{Ankusa.Gateway.BlobStore.GCS.MetadataServer, :token, []}` on GCE/GKE (the metadata server's token, cached until a minute before it expires), or whatever your deployment already uses (Goth, ADC). The adapter carries no OAuth2 dependency of its own. Unauthenticated against the `floci-gcp` emulator. |
+| `BlobStore.Azure` | `req` | Azure Blob REST. Carries **no credential dependency**, the same stance as GCS: a pre-generated `:sas_token` (Shared Access Signature), or a `:token_provider` MFA, including the built-in `Ankusa.Gateway.BlobStore.Azure.ManagedIdentity`, the best credential for a service running on Azure (no secret, short-lived Entra ID tokens from IMDS). No Shared-Key signing of its own. Unauthenticated against the `floci-az` emulator. |
+| `BlobStore.OCI` | none | OCI Object Storage. The one adapter that signs its own requests, OCI has no bearer/SAS shortcut covering arbitrary `put`/`get`/`list`, using OTP's `:public_key` (RSA-SHA256 *Signature version 1*), no dependency. Two credential shapes: a static API key (`:tenancy_ocid`/`:user_ocid`/`:key_fingerprint`/`:private_key`), or an instance principal: `key_provider: {Ankusa.Gateway.BlobStore.OCI.InstancePrincipal, :credentials, [[region: "us-ashburn-1"]]}` runs the certificate federation (IMDS leaf cert, `auth.<region>.oraclecloud.com/v1/x509`, a short-lived `ST$` session token and key), caches it and refreshes it before it expires. A session token from the OCI SDK still works as `:key_id: "ST$<token>"` + `:private_key`, renewed by the caller. Signing is pinned against OCI's reference vectors in `packages/ankusa_gateway/test/ankusa/gateway/blob_store_oci_signing_test.exs`; `floci-oci` parses but never verifies the signature, so any locally generated key works there. |
 
 ### Object operations
 
-Five optional callbacks serve the gateway's objects API
+Five more callbacks, optional ones of the gateway package's behaviour
+(`Ankusa.Gateway.BlobStore`, not of core's `Ankusa.BlobStore`), serve the gateway's objects API
 ([ADR 0005](https://github.com/jamescarr/ankusa/blob/main/docs/adr/0005-standalone-gateway.md)): a store that implements them can
-back a space. Existing callers never use them.
+back a space. Core never calls them, and core's `BlobStore.LocalFS` does not
+implement them (`Ankusa.Gateway.BlobStore.LocalFS` does).
 
 ```elixir
 @callback head_object(instance, key, opts) :: {:ok, object_meta()} | {:error, :not_found | term()}
@@ -821,7 +830,7 @@ overwrite claims that are already referenced
 ([`claim-check.md`](claim-check.md#write-cost)). Segments and backups keep plain
 `put/4`: their keys are unique per node and rewritten on purpose.
 
-**The HTTP adapters retry a transient failure** (`Ankusa.BlobStore.Retry`): a
+**The HTTP adapters retry a transient failure** (`Ankusa.Gateway.BlobStore.Retry`): a
 transport error (refused, reset, timed out) or a `408`, `429`, `500`, `502`,
 `503` or `504` is sent again after a **full-jitter** wait (a random time from none
 to 200 ms, then to 1 s, then to 5 s), three attempts in all by default, and S3
@@ -846,7 +855,7 @@ dispatch task at most the deadline, never the product of the timeout, the retrie
 the pack-id retries and an uncapped `Retry-After`. A claim read stops at
 `claim_check.read_deadline_ms` instead.
 
-**A breaker per `{endpoint, bucket}`** (`Ankusa.BlobStore.Breaker`, shared by every
+**A breaker per `{endpoint, bucket}`** (`Ankusa.Gateway.BlobStore.Breaker`, shared by every
 store of the node that talks to that bucket) opens after `breaker_failures`
 (5) consecutive failures **or** when the p99 of the last 100 metadata-sized
 requests passes `breaker_slow_ms` (5 s), answers `{:error, :breaker_open}` without
@@ -860,7 +869,7 @@ off. Each transition emits `[:ankusa, :blob_store, :breaker]`.
 `x-ms-blob-content-md5`, OCI `Content-MD5`), and a whole-object `GET` compares the
 digest the store sends back with the bytes received: a mismatch is `{:error,
 :integrity}`. A response with no digest (or an S3 composite one) is not checked; a
-range read is not (`Ankusa.BlobStore.Checksum`). The GCS header is the
+range read is not (`Ankusa.Gateway.BlobStore.Checksum`). The GCS header is the
 documented way to have GCS validate an upload; only the floci emulator has
 exercised it here.
 
@@ -871,10 +880,10 @@ complete or commit, abort on failure), Azure Put Block per piece and one Put
 Block List, a GCS resumable upload in chunks. Each part has its own
 `upload_timeout_ms` inside the operation's one deadline, so a 16 MiB pack on a
 1 MiB/s link is two 8 MiB requests, not one that outlives a 10 s timeout
-(`test/ankusa/blob_store_multipart_test.exs`). A conditional upload that loses
+(`packages/ankusa_gateway/test/ankusa/gateway/blob_store_multipart_test.exs`). A conditional upload that loses
 the race is aborted.
 
-**A connection pool per endpoint** (`Ankusa.BlobStore.Pool`): the instance
+**A connection pool per endpoint** (`Ankusa.Gateway.BlobStore.Pool`): the instance
 starts one Finch pool for each distinct endpoint of `storage.blob_store`,
 `backup.blob_store`, `backup.secondary` and `claim_check.blob_stores`, sized by
 `pool_size` (32 connections), `pool_count` (1) and `pool_timeout` (5 s to check
@@ -886,7 +895,7 @@ with its own transport (`req_options: [finch: [name: MyFinch]]`) gets none.
 **Refreshing credentials.** On a `401` the adapter asks the `:token_provider` /
 `:key_provider` module to drop its cached token (`invalidate/n`, when it exports
 one) and sends the request once more with a fresh one. The built-in providers
-are `Ankusa.BlobStore.GCS.MetadataServer`, `Azure.ManagedIdentity` and
+are `Ankusa.Gateway.BlobStore.GCS.MetadataServer`, `Azure.ManagedIdentity` and
 `OCI.InstancePrincipal`; each also refreshes before the token expires.
 
 The transport options are Elixir config on the store (see the table in
@@ -903,7 +912,7 @@ and `gcs`, YAML keys of the same names under `storage.s3`, `storage.gcs` and the
 config :ankusa,
   storage: %{
     blob_store:
-      {Ankusa.BlobStore.S3,
+      {Ankusa.Gateway.BlobStore.S3,
        bucket: "ankusa-segments", region: "us-east-1",
        access_key_id: System.get_env("AWS_ACCESS_KEY_ID"),
        secret_access_key: System.get_env("AWS_SECRET_ACCESS_KEY")}
@@ -913,14 +922,14 @@ config :ankusa,
 # GCS
 config :ankusa,
   storage: %{
-    blob_store: {Ankusa.BlobStore.GCS, bucket: "ankusa-segments", token_provider: {MyApp.Auth, :gcs_token, []}}
+    blob_store: {Ankusa.Gateway.BlobStore.GCS, bucket: "ankusa-segments", token_provider: {MyApp.Auth, :gcs_token, []}}
   }
 
 # Azure Blob Storage: a pre-generated SAS ...
 config :ankusa,
   storage: %{
     blob_store:
-      {Ankusa.BlobStore.Azure,
+      {Ankusa.Gateway.BlobStore.Azure,
        account_name: "myaccount",
        container: "ankusa-segments",
        sas_token: System.get_env("AZURE_BLOB_SAS")}
@@ -931,18 +940,18 @@ config :ankusa,
 config :ankusa,
   storage: %{
     blob_store:
-      {Ankusa.BlobStore.Azure,
+      {Ankusa.Gateway.BlobStore.Azure,
        account_name: "myaccount",
        container: "ankusa-segments",
        # user-assigned? add: client_id: System.get_env("AZURE_CLIENT_ID")
-       token_provider: {Ankusa.BlobStore.Azure.ManagedIdentity, :token, []}}
+       token_provider: {Ankusa.Gateway.BlobStore.Azure.ManagedIdentity, :token, []}}
   }
 
 # OCI Object Storage: signs its own requests with an API signing key
 config :ankusa,
   storage: %{
     blob_store:
-      {Ankusa.BlobStore.OCI,
+      {Ankusa.Gateway.BlobStore.OCI,
        region: "us-ashburn-1",
        namespace: System.get_env("OCI_NAMESPACE"),
        bucket: "ankusa-segments",
@@ -957,7 +966,7 @@ config :ankusa,
 config :ankusa,
   storage: %{
     blob_store:
-      {Ankusa.BlobStore.OCI,
+      {Ankusa.Gateway.BlobStore.OCI,
        region: "us-ashburn-1",
        namespace: System.get_env("OCI_NAMESPACE"),
        bucket: "ankusa-segments",
@@ -971,9 +980,10 @@ Local dev/test emulators via [floci](https://floci.io) (no cloud account):
 ```sh
 # floci (S3, :4566) + floci-gcp (GCS, :4588) + floci-az (Azure, :4577) + floci-oci (OCI, :4599),
 # buckets/containers auto-created
-docker compose -f packages/ankusa/docker-compose.integration.yml up -d
+docker compose -f packages/ankusa_gateway/docker-compose.integration.yml up -d
+(cd packages/ankusa_gateway && mix test --only integration)
 (cd packages/ankusa && mix test --only integration)
-docker compose -f packages/ankusa/docker-compose.integration.yml down -v
+docker compose -f packages/ankusa_gateway/docker-compose.integration.yml down -v
 ```
 
 Or `mise run test:integration`, which does all three.

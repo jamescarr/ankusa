@@ -79,7 +79,11 @@ defmodule AnkusaRabbitmq.MixProject do
         # Core's own requirement on this is the Hex release, which Mix resolves
         # when it loads `../ankusa` as a dependency (deps load under :prod), so
         # the checkout is pinned here the same way `:ankusa` is.
-        {:async_api_spex, path: "../async_api_spex", override: true}
+        {:async_api_spex, path: "../async_api_spex", override: true},
+        # Core's optional dependency (ADR 0006), for the claim round trip in
+        # this package's tests. `override: true` for the same reason as above:
+        # core, loaded under :prod, asks for the Hex release.
+        {:ankusa_gateway, path: "../ankusa_gateway", override: true}
       ]
     else
       # `~> 0.7`, not older: the sink is built on `Ankusa.Sink.Messaging` and

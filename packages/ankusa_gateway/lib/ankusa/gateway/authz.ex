@@ -64,7 +64,7 @@ defmodule Ankusa.Gateway.Authz do
 
   alias Ankusa.Gateway.Authz.Request
   alias Ankusa.Gateway.{Cache, Caller}
-  alias Ankusa.Telemetry
+  alias Ankusa.Gateway.Telemetry
 
   @type decision :: {:allow, map()} | {:deny, map()} | {:error, {:unavailable, term()}}
 

@@ -1,8 +1,13 @@
 defmodule Ankusa.Gateway.Metrics do
   @moduledoc """
-  The gateway's Prometheus series, for core's `metrics.extra`:
+  The gateway's Prometheus series.
 
-      Ankusa.Config.new(metrics: %{enabled: true, extra: [Ankusa.Gateway.Metrics]})
+  A standalone gateway serves them itself: with `metrics.enabled` its tree
+  runs a reporter over `standalone/1` (this module's series, the claim
+  engine's, and `ankusa_instance_subtree_down_total`) and a listener on
+  `metrics.port` (`Ankusa.Gateway.Metrics.Router`). Embedded in a host that
+  has its own Prometheus reporter, add `metrics/1`'s definitions to that
+  reporter instead (an Ankusa node takes this module in `metrics.extra`).
 
     * `ankusa_gateway_requests_total{instance,api,status}` — authorized
       requests answered, by API and status.
@@ -33,6 +38,8 @@ defmodule Ankusa.Gateway.Metrics do
   (a tenant, a claim id, a method) is a label.
   """
 
+  alias Ankusa.Gateway.ClaimCheck
+
   import Telemetry.Metrics
 
   # The claims API answers at up to `claim_check.read_deadline_ms` (5 s by
@@ -57,21 +64,67 @@ defmodule Ankusa.Gateway.Metrics do
     1
   ]
 
+  @doc """
+  The definitions of a standalone gateway's `/metrics`: the claim engine's
+  (`Ankusa.Gateway.ClaimCheck.Metrics.metrics/1`), the gateway's own
+  (`metrics/1`), and `ankusa_instance_subtree_down_total{instance,domain}`,
+  the outages of its failure domains (`Ankusa.Gateway.Isolated`).
+  """
+  @spec standalone(atom()) :: [Telemetry.Metrics.t()]
+  def standalone(instance) do
+    ClaimCheck.Metrics.metrics(instance) ++
+      metrics(instance) ++
+      [
+        counter(
+          "ankusa.instance.subtree_down.total",
+          scope(instance,
+            event_name: [:ankusa, :instance, :subtree_down],
+            tags: [:instance, :domain]
+          )
+        )
+      ]
+  end
+
+  @doc "The registered name of `instance`'s standalone reporter."
+  @spec reporter_name(atom()) :: atom()
+  # The instance name is operator config: one atom per gateway, never request input.
+  # sobelow_skip ["DOS.BinToAtom"]
+  def reporter_name(instance), do: :"ankusa_gateway_metrics_#{instance}"
+
+  @doc """
+  The child spec of `instance`'s standalone reporter: a
+  `TelemetryMetricsPrometheus.Core` over `standalone/1`, named
+  `reporter_name/1`.
+  """
+  @spec reporter_child_spec(atom()) :: {module(), keyword()}
+  def reporter_child_spec(instance) do
+    {TelemetryMetricsPrometheus.Core,
+     name: reporter_name(instance), metrics: standalone(instance), start_async: false}
+  end
+
+  @doc "The Prometheus text exposition of `instance`'s standalone reporter."
+  @spec scrape(atom()) :: String.t()
+  def scrape(instance), do: TelemetryMetricsPrometheus.Core.scrape(reporter_name(instance))
+
+  @doc """
+  The gateway's own definitions, scoped to `instance`: what a host's reporter
+  takes (an Ankusa node's `metrics.extra`).
+  """
   @spec metrics(atom()) :: [Telemetry.Metrics.t()]
   def metrics(instance) do
     [
       counter(
         "ankusa.gateway.requests.total",
-        Ankusa.Metrics.scope(instance,
+        scope(instance,
           event_name: [:ankusa, :gateway, :request],
           tags: [:instance, :api, :status]
         )
       ),
       distribution(
         "ankusa.gateway.request.duration.seconds",
-        Ankusa.Metrics.scope(instance,
+        scope(instance,
           event_name: [:ankusa, :gateway, :request],
-          measurement: &Ankusa.Metrics.duration_seconds/1,
+          measurement: &duration_seconds/1,
           unit: :second,
           tags: [:instance, :api],
           reporter_options: [buckets: @seconds_buckets]
@@ -79,23 +132,23 @@ defmodule Ankusa.Gateway.Metrics do
       ),
       counter(
         "ankusa.gateway.authn.total",
-        Ankusa.Metrics.scope(instance,
+        scope(instance,
           event_name: [:ankusa, :gateway, :authn],
           tags: [:instance, :authenticator, :result, :cached]
         )
       ),
       counter(
         "ankusa.gateway.authz.decisions.total",
-        Ankusa.Metrics.scope(instance,
+        scope(instance,
           event_name: [:ankusa, :gateway, :authz],
           tags: [:instance, :policy, :action, :decision, :cached]
         )
       ),
       distribution(
         "ankusa.gateway.authz.duration.seconds",
-        Ankusa.Metrics.scope(instance,
+        scope(instance,
           event_name: [:ankusa, :gateway, :authz],
-          measurement: &Ankusa.Metrics.duration_seconds/1,
+          measurement: &duration_seconds/1,
           unit: :second,
           tags: [:instance, :policy],
           reporter_options: [buckets: @authz_buckets]
@@ -103,16 +156,16 @@ defmodule Ankusa.Gateway.Metrics do
       ),
       counter(
         "ankusa.gateway.calls.total",
-        Ankusa.Metrics.scope(instance,
+        scope(instance,
           event_name: [:ankusa, :gateway, :call],
           tags: [:instance, :caller, :result]
         )
       ),
       distribution(
         "ankusa.gateway.call.duration.seconds",
-        Ankusa.Metrics.scope(instance,
+        scope(instance,
           event_name: [:ankusa, :gateway, :call],
-          measurement: &Ankusa.Metrics.duration_seconds/1,
+          measurement: &duration_seconds/1,
           unit: :second,
           tags: [:instance, :caller],
           reporter_options: [buckets: @seconds_buckets]
@@ -120,14 +173,14 @@ defmodule Ankusa.Gateway.Metrics do
       ),
       counter(
         "ankusa.gateway.shares.total",
-        Ankusa.Metrics.scope(instance,
+        scope(instance,
           event_name: [:ankusa, :gateway, :share],
           tags: [:instance, :action, :result]
         )
       ),
       counter(
         "ankusa.gateway.caller.breaker.transitions.total",
-        Ankusa.Metrics.scope(instance,
+        scope(instance,
           event_name: [:ankusa, :gateway, :caller_breaker],
           tags: [:instance, :caller, :state]
         )
@@ -138,7 +191,7 @@ defmodule Ankusa.Gateway.Metrics do
       [
         last_value(
           "ankusa.gateway.objects.inflight.bytes",
-          Ankusa.Metrics.scope(instance,
+          scope(instance,
             event_name: [:ankusa, :gateway, :objects_state],
             measurement: :inflight_bytes,
             tags: [:instance]
@@ -151,7 +204,7 @@ defmodule Ankusa.Gateway.Metrics do
     [
       counter(
         "ankusa.gateway.table.refreshes.total",
-        Ankusa.Metrics.scope(instance,
+        scope(instance,
           event_name: [:ankusa, :gateway, :table_refresh],
           tags: [:instance, :authorizer, :result]
         )
@@ -160,7 +213,7 @@ defmodule Ankusa.Gateway.Metrics do
       for measurement <- [:rows, :bytes] do
         last_value(
           "ankusa.gateway.table.#{measurement}",
-          Ankusa.Metrics.scope(instance,
+          scope(instance,
             event_name: [:ankusa, :gateway, :table_refresh],
             measurement: measurement,
             tags: [:instance, :authorizer]
@@ -173,7 +226,7 @@ defmodule Ankusa.Gateway.Metrics do
     for measurement <- [:limit, :inflight, :queued] do
       last_value(
         "ankusa.gateway.caller.#{measurement}",
-        Ankusa.Metrics.scope(instance,
+        scope(instance,
           event_name: [:ankusa, :gateway, :caller_state],
           measurement: measurement,
           tags: [:instance, :caller]
@@ -186,12 +239,53 @@ defmodule Ankusa.Gateway.Metrics do
     for measurement <- [:entries, :bytes] do
       last_value(
         "ankusa.gateway.cache.#{measurement}",
-        Ankusa.Metrics.scope(instance,
+        scope(instance,
           event_name: [:ankusa, :gateway, :cache_state],
           measurement: measurement,
           tags: [:instance, :cache]
         )
       )
     end
+  end
+
+  @doc """
+  The options every definition of `instance` shares: only events whose
+  `:instance` metadata is `instance` (ANDed with `opts[:keep]`), and label
+  values normalized to bounded strings.
+  """
+  @spec scope(atom(), keyword()) :: keyword()
+  def scope(instance, opts), do: scoped(&(&1[:instance] == instance), opts)
+
+  # What every definition shares: only this instance's events (ANDed with a
+  # metric's own `:keep`), and bounded label values.
+  defp scoped(own, opts) do
+    keep =
+      case opts[:keep] do
+        nil -> own
+        keep -> &(own.(&1) and keep.(&1))
+      end
+
+    Keyword.merge(opts, keep: keep, tag_values: &normalize/1)
+  end
+
+  # `Telemetry.Metrics` calls this with the whole metadata map.
+  defp normalize(meta), do: Map.new(meta, fn {k, v} -> {k, normalize_value(v)} end)
+
+  defp normalize_value(v) when is_binary(v), do: v
+
+  defp normalize_value(v) when is_atom(v) do
+    case Atom.to_string(v) do
+      "Elixir." <> _ -> inspect(v)
+      _ -> v
+    end
+  end
+
+  defp normalize_value({tag, _rest}), do: tag
+  defp normalize_value(v) when is_integer(v), do: Integer.to_string(v)
+  defp normalize_value(_other), do: :other
+
+  @doc false
+  def duration_seconds(%{duration: native}) when is_integer(native) do
+    System.convert_time_unit(native, :native, :microsecond) / 1_000_000
   end
 end

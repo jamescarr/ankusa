@@ -10,14 +10,14 @@ defmodule Ankusa.Gateway.Authz.HttpAuthorizerTest do
 
   use ExUnit.Case, async: false
 
-  import Ankusa.TestHelpers
+  import Ankusa.Gateway.TestHelpers
 
-  alias Ankusa.Admin.Auth.Token
-  alias Ankusa.BlobStore.LocalFS
+  alias Ankusa.Gateway.Authn.Token
   alias Ankusa.Gateway.Authz
   alias Ankusa.Gateway.Authz.{Http, Request}
+  alias Ankusa.Gateway.BlobStore.LocalFS
+  alias Ankusa.Gateway.Principal
   alias Ankusa.Gateway.Router
-  alias Ankusa.Principal
 
   @key "gateway.authz.authorizers.pdp"
 
@@ -637,14 +637,12 @@ defmodule Ankusa.Gateway.Authz.HttpAuthorizerTest do
 
   # ── boots ───────────────────────────────────────────────────────────────────
 
-  # Core instance, the gateway's caches, and an `http` authorizer whose PDP is
+  # A gateway with its caches, and an `http` authorizer whose PDP is
   # a Req.Test stub the test controls; `docs` is a LocalFS space on `pdp`'s
   # policy.
   defp boot(%{tmp_dir: dir}, opts) do
     opts = Map.new(opts)
-    config = test_config(roles: [])
-    start_supervised!({Ankusa.Instance, config})
-    inst = config.instance
+    inst = unique_instance()
     name = stub_name()
 
     # What the PDP answers, replaced by a test that needs an outage.
@@ -697,7 +695,7 @@ defmodule Ankusa.Gateway.Authz.HttpAuthorizerTest do
       end)
 
     gateway =
-      Ankusa.Gateway.Config.new(
+      gateway_config(
         instance: inst,
         port: 0,
         auth: %{authenticators: [%{type: :token, tokens: tokens}]},
@@ -719,7 +717,7 @@ defmodule Ankusa.Gateway.Authz.HttpAuthorizerTest do
 
     start_supervised!({Ankusa.Gateway, gateway})
 
-    caller = Ankusa.whereis(inst, {:gateway_caller, {:authz, "pdp"}})
+    caller = Ankusa.Gateway.whereis(inst, {:gateway_caller, {:authz, "pdp"}})
     :ok = Req.Test.allow(name, self(), caller)
 
     %{inst: inst, name: name, root: root, control: control}

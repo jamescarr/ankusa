@@ -64,7 +64,7 @@ defmodule Ankusa.ClaimCheck.Sweeper do
 
   require Logger
 
-  alias Ankusa.ClaimCheck.{Ref, Stores}
+  alias Ankusa.ClaimCheck.Ref
   alias Ankusa.{Config, Store, Telemetry}
   alias Ankusa.Queue.Deliveries
   alias Ankusa.Queue.Deliveries.Counters
@@ -623,13 +623,14 @@ defmodule Ankusa.ClaimCheck.Sweeper do
   defp decode_claim(bin), do: :erlang.binary_to_term(bin)
 
   # The directory each claim store's root keeps its claims under. `validate_config!/1`
-  # makes every store LocalFS whenever the retention pass runs. Two stores on one
-  # root (or one on the default root spelled out) are one root here, so nothing
-  # is scanned or counted twice.
+  # makes every store a local filesystem whenever the retention pass runs. Two
+  # stores on one root (or one on the default root spelled out) are one root
+  # here, so nothing is scanned or counted twice.
   defp roots(config) do
-    for {_index, Ankusa.BlobStore.LocalFS, opts} <- Stores.list(config),
+    for {_index, mod, opts} <- Ankusa.ClaimCheck.stores(config),
+        Ankusa.BlobStore.local_fs?(mod),
         uniq: true,
-        do: Keyword.get(opts, :root) || Config.path(config, "segments")
+        do: mod.root(config.instance, opts)
   end
 
   # Every tenant with a `claims/tenant=<t>` directory under any root, in name

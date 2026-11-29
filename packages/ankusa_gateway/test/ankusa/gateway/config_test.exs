@@ -3,14 +3,20 @@ defmodule Ankusa.Gateway.ConfigTest do
 
   use ExUnit.Case, async: true
 
-  alias Ankusa.Admin.Auth.Token
-  alias Ankusa.BlobStore.LocalFS
+  alias Ankusa.Gateway.Authn.Token
+  alias Ankusa.Gateway.BlobStore.LocalFS
+  alias Ankusa.Gateway.ClaimCheck
   alias Ankusa.Gateway.Config
 
-  @tls_dir Path.expand("../../../../ankusa/test/fixtures/tls", __DIR__)
+  @tls_dir Path.expand("../../fixtures/tls", __DIR__)
+  # The claim engine every config that serves the claims API (the default)
+  # must own.
+  @engine [blob_stores: [{LocalFS, root: "/tmp/ankusa-gateway-config-test"}]]
+  @no_store "claim_check.blob_stores must name at least one store while " <>
+              "gateway.claims.enabled is true"
 
   test "defaults" do
-    config = Config.new()
+    config = Config.new(claim_check: @engine)
 
     assert %Config{
              instance: :default,
@@ -19,8 +25,37 @@ defmodule Ankusa.Gateway.ConfigTest do
              tls: nil,
              max_concurrent_requests: 1024,
              auth: %{allow_insecure: false, authenticators: []},
-             claims: %{enabled: true, policy: "claims", integrity_check: :manifest}
+             claims: %{enabled: true, policy: "claims", integrity_check: :manifest},
+             metrics: %{enabled: false, port: 4004, ip: "127.0.0.1", tls: nil},
+             claim_check: %ClaimCheck.Config{
+               instance: :default,
+               blob_stores: [{LocalFS, root: "/tmp/ankusa-gateway-config-test"}]
+             }
            } = config
+
+    assert config.listener == %{
+             max_connections: 20_000,
+             num_acceptors: nil,
+             read_timeout_ms: 10_000,
+             body_read_timeout_ms: 15_000,
+             request_deadline_ms: 30_000,
+             max_requests_per_connection: 1_000,
+             max_header_count: 64,
+             max_header_length: 16_384,
+             http2: false,
+             drain_delay_ms: 5_000
+           }
+
+    assert config.egress.pools == %{
+             pool_size: 32,
+             pool_count: 1,
+             pool_timeout: 5_000,
+             pool_max_idle_ms: 60_000,
+             conn_max_idle_ms: 30_000,
+             max_pools: 1_024,
+             max_pools_per_tenant: 256,
+             protocols: [:http1, :http2]
+           }
 
     assert %{"scopes" => %{module: Ankusa.Gateway.Authz.Scopes}} = config.authz.authorizers
 
@@ -46,7 +81,35 @@ defmodule Ankusa.Gateway.ConfigTest do
            "gateway.claims.integrity_check must be :off or :manifest, got :sha1"},
           {[claims: %{policy: "nope"}],
            ~s(gateway.claims.policy must name a policy of gateway.authz.policies, got "nope")},
-          {[tls: %{keyfile: "/no/such.pem"}], ~r/gateway\.tls\.certfile is required/}
+          {[tls: %{keyfile: "/no/such.pem"}], ~r/gateway\.tls\.certfile is required/},
+          {[listener: %{max_connections: 0}],
+           "listener.max_connections must be a positive integer, got 0"},
+          {[listener: %{num_acceptors: 0}],
+           "listener.num_acceptors must be a positive integer, got 0"},
+          {[listener: %{drain_delay_ms: -1}],
+           "listener.drain_delay_ms must be a non-negative integer, got -1"},
+          {[listener: %{http2: "yes"}], ~s(listener.http2 must be true or false, got "yes")},
+          {[metrics: %{enabled: 1}], "metrics.enabled must be true or false, got 1"},
+          {[metrics: %{port: 70_000}],
+           "metrics.port must be an integer from 0 to 65535, got 70000"},
+          {[metrics: %{ip: "10"}], ~r/metrics\.ip must be an IP address/},
+          {[metrics: %{tls: %{keyfile: "/no/such.pem"}}], ~r/metrics\.tls\.certfile is required/},
+          {[egress: %{pools: %{pool_size: 2_000}}],
+           "egress.pools.pool_size must be an integer from 1 to 1024, got 2000"},
+          {[egress: %{pools: %{max_pools: 0}}],
+           "egress.pools.max_pools must be an integer from 1 to 65536, got 0"},
+          {[egress: %{pools: %{conn_max_idle_ms: 0}}],
+           "egress.pools.conn_max_idle_ms must be a positive integer, got 0"},
+          {[egress: %{pools: %{protocols: [:http3]}}],
+           "egress.pools.protocols must be a non-empty list of :http1 and :http2, got [:http3]"},
+          {[egress: %{pools: %{protocols: []}}],
+           "egress.pools.protocols must be a non-empty list of :http1 and :http2, got []"},
+          {[claim_check: "s3"],
+           ~s(claim_check must be :external, a keyword list or a map, got "s3")},
+          {[claim_check: [blob_stores: []]], @no_store},
+          {[], @no_store},
+          {[claim_check: Keyword.put(@engine, :placement, :random)],
+           "claim_check.placement must be :ordered or :hash, got :random"}
         ] do
       assert_raise ArgumentError, message, fn -> Config.new(opts) end
     end
@@ -61,7 +124,11 @@ defmodule Ankusa.Gateway.ConfigTest do
           {[auth: %{authenticators: [%{type: :token, tokens: [tok("a")], extra: 1}]}],
            "gateway.auth.authenticators[0].extra"},
           {[auth: %{authenticators: [%{type: :token, tokens: [Map.put(tok("a"), :x, 1)]}]}],
-           "gateway.auth.authenticators[0].tokens[0].x"}
+           "gateway.auth.authenticators[0].tokens[0].x"},
+          {[listener: %{tls: nil}], "listener.tls"},
+          {[metrics: %{detail: :none}], "metrics.detail"},
+          {[egress: %{policy: []}], "egress.policy"},
+          {[egress: %{pools: %{size: 1}}], "egress.pools.size"}
         ] do
       assert_raise ArgumentError, "unknown Ankusa.Gateway.Config key: #{key}", fn ->
         Config.new(opts)
@@ -75,6 +142,7 @@ defmodule Ankusa.Gateway.ConfigTest do
     test "are normalized with a default name, and names are unique" do
       config =
         Config.new(
+          claim_check: @engine,
           auth: %{
             authenticators: [
               %{type: :token, tokens: [tok("a")]},
@@ -154,7 +222,10 @@ defmodule Ankusa.Gateway.ConfigTest do
 
       # No scope at all is fine: an authorizer other than `scopes` may decide.
       assert %Config{} =
-               Config.new(auth: %{authenticators: [%{type: :token, tokens: [tok("a", [])]}]})
+               Config.new(
+                 claim_check: @engine,
+                 auth: %{authenticators: [%{type: :token, tokens: [tok("a", [])]}]}
+               )
     end
 
     test "jwt: core's rules, and the gateway's own keys" do
@@ -182,7 +253,8 @@ defmodule Ankusa.Gateway.ConfigTest do
         Config.new(auth: %{authenticators: [Map.put(jwks, :header, "X-Token")]})
       end
 
-      [%{config: jwt}] = Config.new(auth: %{authenticators: [jwks]}).auth.authenticators
+      [%{config: jwt}] =
+        Config.new(claim_check: @engine, auth: %{authenticators: [jwks]}).auth.authenticators
 
       assert %{
                groups_claim: "groups",
@@ -203,6 +275,7 @@ defmodule Ankusa.Gateway.ConfigTest do
 
       [%{config: %{subject_map: map}}] =
         Config.new(
+          claim_check: @engine,
           tls: tls,
           auth: %{
             authenticators: [
@@ -276,6 +349,7 @@ defmodule Ankusa.Gateway.ConfigTest do
 
       config =
         Config.new(
+          claim_check: @engine,
           authz: %{
             authorizers: %{"allow" => {Allow, %{x: 1}}},
             policies: %{
@@ -303,6 +377,7 @@ defmodule Ankusa.Gateway.ConfigTest do
 
     config =
       Config.new(
+        claim_check: @engine,
         auth: %{
           authenticators: [
             %{type: :token, name: "ci", tokens: [tok("worker")]},
@@ -324,6 +399,69 @@ defmodule Ankusa.Gateway.ConfigTest do
     refute json =~ public["x"]
     assert shown["port"] == 4001
     assert shown["claims"]["policy"] == "claims"
+    assert shown["claim_check"]["placement"] == "ordered"
+
+    assert [%{"module" => "Ankusa.Gateway.BlobStore.LocalFS"}] =
+             shown["claim_check"]["blob_stores"]
+
+    assert Config.redact(%{config | claim_check: :external})["claim_check"] == "external"
+  end
+
+  describe "listener, metrics and egress" do
+    test "a section given in part keeps the defaults of the rest" do
+      config =
+        Config.new(
+          claim_check: @engine,
+          listener: [max_connections: 10, num_acceptors: 2, drain_delay_ms: 0],
+          metrics: %{enabled: true, port: 0, ip: "0.0.0.0"},
+          egress: [pools: [max_pools: 2, protocols: [:http1]]]
+        )
+
+      assert %{max_connections: 10, num_acceptors: 2, drain_delay_ms: 0} = config.listener
+      assert config.listener.read_timeout_ms == 10_000
+
+      assert config.metrics == %{enabled: true, port: 0, ip: "0.0.0.0", tls: nil}
+
+      assert %{max_pools: 2, protocols: [:http1], pool_size: 32, max_pools_per_tenant: 256} =
+               config.egress.pools
+    end
+  end
+
+  describe "claim_check" do
+    test "the gateway owns an engine named after it, or reads an external one" do
+      config = Config.new(instance: :cc_owner, claim_check: Keyword.put(@engine, :instance, :x))
+      assert %ClaimCheck.Config{instance: :cc_owner} = config.claim_check
+
+      assert %Config{claim_check: :external} =
+               Config.new(instance: :cc_owner, claim_check: :external)
+
+      # An engine struct is taken as its options, and validated again.
+      engine = ClaimCheck.Config.new(@engine)
+      assert Config.new(claim_check: engine).claim_check == engine
+    end
+
+    test "with the claims API off, no store is needed" do
+      assert %Config{claim_check: %ClaimCheck.Config{blob_stores: []}} =
+               Config.new(claims: %{enabled: false})
+    end
+
+    test "a store the engine cannot use names its key" do
+      assert_raise ArgumentError, ~r/claim_check\.blob_stores\[0\].*needs root/, fn ->
+        Config.new(claim_check: [blob_stores: [{LocalFS, []}]])
+      end
+    end
+
+    test "put_instance/2 renames the gateway, its authorizers and an owned engine" do
+      config = Config.new(claim_check: @engine) |> Config.put_instance(:renamed)
+
+      assert %Config{instance: :renamed, claim_check: %ClaimCheck.Config{instance: :renamed}} =
+               config
+
+      assert config.authz.authorizers["scopes"].state.instance == :renamed
+
+      external = Config.new(claim_check: :external) |> Config.put_instance(:renamed)
+      assert %Config{instance: :renamed, claim_check: :external} = external
+    end
   end
 
   describe "spaces and objects" do
@@ -333,6 +471,7 @@ defmodule Ankusa.Gateway.ConfigTest do
     } do
       config =
         Config.new(
+          claim_check: @engine,
           spaces: %{"docs" => %{store: {LocalFS, root: dir}, policy: "claims"}},
           objects: %{timeout_ms: 2_000}
         )
@@ -360,17 +499,26 @@ defmodule Ankusa.Gateway.ConfigTest do
       store = {LocalFS, root: dir}
       space = fn prefix -> %{store: store, prefix: prefix, policy: "claims"} end
 
-      assert %{} = Config.new(spaces: %{"a" => space.("a/"), "b" => space.("b/")}).spaces
+      assert %{} =
+               Config.new(
+                 claim_check: @engine,
+                 spaces: %{"a" => space.("a/"), "b" => space.("b/")}
+               ).spaces
 
       for {a, b} <- [{"", "a/"}, {"a/", "a/"}, {"a/", "a/b/"}] do
         assert_raise ArgumentError, ~r/share a store and their prefixes overlap/, fn ->
-          Config.new(spaces: %{"one" => space.(a), "two" => space.(b)})
+          Config.new(claim_check: @engine, spaces: %{"one" => space.(a), "two" => space.(b)})
         end
       end
 
       # Two stores apart: overlapping prefixes are fine.
       other = %{store: {LocalFS, root: Path.join(dir, "other")}, prefix: "", policy: "claims"}
-      assert %{} = Config.new(spaces: %{"one" => space.(""), "two" => other}).spaces
+
+      assert %{} =
+               Config.new(
+                 claim_check: @engine,
+                 spaces: %{"one" => space.(""), "two" => other}
+               ).spaces
 
       for {prefix, message} <- [
             {"docs/.ankusa/", ~r/not a valid key prefix/},
@@ -379,7 +527,7 @@ defmodule Ankusa.Gateway.ConfigTest do
             {"../", ~r/not a valid key prefix/}
           ] do
         assert_raise ArgumentError, message, fn ->
-          Config.new(spaces: %{"docs" => space.(prefix)})
+          Config.new(claim_check: @engine, spaces: %{"docs" => space.(prefix)})
         end
       end
     end
@@ -393,7 +541,7 @@ defmodule Ankusa.Gateway.ConfigTest do
             {%{"Docs" => %{store: store, policy: "claims"}}, %{}, "gateway.spaces: a space name"},
             {%{"docs" => %{store: store, policy: "nope"}}, %{}, "gateway.spaces.docs.policy"},
             {%{"docs" => %{store: store}}, %{}, "gateway.spaces.docs.policy"},
-            {%{"docs" => %{store: {LocalFS, []}, policy: "claims"}}, %{}, "needs :root"},
+            {%{"docs" => %{store: {LocalFS, []}, policy: "claims"}}, %{}, "needs root"},
             {%{"docs" => %{store: {String, []}, policy: "claims"}}, %{},
              "does not implement the object operations"},
             {%{"docs" => %{store: store, policy: "claims", colour: "red"}}, %{},
@@ -405,7 +553,9 @@ defmodule Ankusa.Gateway.ConfigTest do
             {%{}, %{retries: 11}, "gateway.objects.retries"}
           ] do
         error =
-          assert_raise ArgumentError, fn -> Config.new(spaces: spaces, objects: objects) end
+          assert_raise ArgumentError, fn ->
+            Config.new(claim_check: @engine, spaces: spaces, objects: objects)
+          end
 
         assert error.message =~ message
       end

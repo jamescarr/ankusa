@@ -13,7 +13,7 @@ defmodule AnkusaGatewayServer.Secrets do
     * `${sm:<provider>:<ref>}`: a secret manager, through the provider the file
       names under `secrets.providers.<provider>` (`type: aws` for AWS Secrets
       Manager, `type: vault` for HashiCorp Vault KV v2). The provider
-      implements `Ankusa.SecretProvider`.
+      implements `AnkusaGatewayServer.SecretProvider`.
 
   Anything that is not a reference is left alone. `${NAME}` and
   `${NAME:-default}` never get here: the loader fills them from the environment

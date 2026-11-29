@@ -62,12 +62,14 @@ packages/
                               `Ankusa.Gateway` — the claims API, the
                               authentication chain, the authorization engine
                               (`rules`, `table`, `scopes`) and the objects API —
-                              path-dep on ankusa + plug/bandit/jose/nebulex.
+                              and the object-storage engine under them (claim
+                              packs, the S3/GCS/Azure/OCI/LocalFS stores). No
+                              dependency on ankusa, which takes it as an
+                              optional dependency; plug/bandit/jose/nebulex/req.
   ankusa_gateway_postgres     the gateway's `table` authorizer over Postgres
                               (Hex `ankusa_gateway_postgres`): the operator's
                               own query, read-only, with request data as bound
-                              parameters. path-dep on ankusa + ankusa_gateway +
-                              postgrex.
+                              parameters. path-dep on ankusa_gateway + postgrex.
   ankusa_gateway_server       the jamescarr/ankusa-gateway Docker image, and
                               the YAML machinery both images share. Not on Hex.
   ankusa_server               the jamescarr/ankusa Docker image: core + every
@@ -110,9 +112,11 @@ tools/loadgen/                load generator for the examples
 conformance/                  language-neutral SDK conformance vectors + checker
 ```
 
-`ankusa_rabbitmq`, `ankusa_kafka`, `ankusa_nats`, `ankusa_redis` and
-`ankusa_gateway_postgres` each depend on `ankusa` (the last through
-`ankusa_gateway` too) via path deps for local development, and on the Hex
+`ankusa_rabbitmq`, `ankusa_kafka`, `ankusa_nats` and `ankusa_redis` each depend
+on `ankusa`; `ankusa_gateway_postgres` depends on `ankusa_gateway`, which
+depends on neither (ADR 0006: the gateway sits below core, and `ankusa` takes
+it as an optional dependency for claim checks and the S3, GCS, Azure and OCI
+stores). All of them use path deps for local development, and the Hex
 package once published. Each ships its **own** `docker-compose.yml` for local
 dev/test infra (`packages/ankusa_rabbitmq/` → RabbitMQ on `:5673`/`:15673`;
 `packages/ankusa_kafka/` → Redpanda on `:19092`; `packages/ankusa_nats/` →
@@ -132,12 +136,13 @@ dev/test deps, `ankusa_server`, the example ingest apps) therefore also pins
 `{:async_api_spex, path: "../async_api_spex", override: true}`, the same way
 the examples pin `:ankusa`.
 
-## Why S3/GCS/Azure/OCI stayed in-tree but RabbitMQ/Kafka/NATS didn't
+## Why S3/GCS/Azure/OCI are one optional dependency but RabbitMQ/Kafka/NATS are each their own
 
 This is a dependency-weight split, not a position on hand-rolling.
 
-`Ankusa.BlobStore.{S3,GCS,Azure,OCI}` are in core rather than in their own
-packages because their dependencies are small and focused:
+`Ankusa.Gateway.BlobStore.{S3,GCS,Azure,OCI}` live together in
+`ankusa_gateway` (an optional dependency of core since ADR 0006) rather than
+in a package each because their dependencies are small and focused:
 `aws_signature` (signing only) and `Req` (HTTP, with its own Finch pool).
 Neither drags a credential stack or a framework along, so a `LocalFS` user's
 `deps.get` stays cheap. GCS and Azure bundle nothing credential-shaped at all:
@@ -146,12 +151,13 @@ each takes a pre-obtained credential (`:token_provider`, or Azure's
 deployment. OCI carries **no dependency at all**: its RSA-SHA256 *Signature
 version 1* signing is implemented with OTP's own `:public_key`, pinned against
 OCI's reference vectors (see the `### Resolved` note below for why that's an
-exception to the no-hand-rolling rule, and `test/ankusa/blob_store_oci_signing_test.exs`
+exception to the no-hand-rolling rule, and
+`packages/ankusa_gateway/test/ankusa/gateway/blob_store_oci_signing_test.exs`
 for the proof).
 
 ### Resolved: the hand-rolled SigV4 signing is gone
 
-`Ankusa.BlobStore.S3` used to hand-roll canonical-request / string-to-sign /
+`Ankusa.Gateway.BlobStore.S3` (then core's `BlobStore.S3`) used to hand-roll canonical-request / string-to-sign /
 HMAC-chain code, ~80 lines, security-sensitive, and covered only by
 `:integration`-tagged tests. That is precisely the profile where a focused
 library wins, so it now calls `aws_signature` (the implementation behind the
@@ -162,14 +168,14 @@ is no longer ours to get wrong.
 Worth knowing when reading the tests: `floci` does **not** validate SigV4, a
 bogus signature, no signature at all, and a wrong-secret signature all return
 `200`, so the integration suite could never have caught a signing bug.
-`test/ankusa/blob_store_s3_signing_test.exs` does, from both ends: it
+`packages/ankusa_gateway/test/ankusa/gateway/blob_store_s3_signing_test.exs` does, from both ends: it
 reproduces AWS's published reference signatures, and it reconstructs the
 adapter's own signing call from a captured request to pin S3's "sign the path as
 sent" rule.
 
 ### The OCI exception: signing with no library to lean on
 
-`Ankusa.BlobStore.OCI` signs its own requests, which *looks* like a regression
+`Ankusa.Gateway.BlobStore.OCI` signs its own requests, which *looks* like a regression
 to the hand-rolling the S3 note above removed. It isn't the same call: OCI has
 no *mature, focused* Elixir signing library to take (unlike `aws_signature` for
 SigV4). `ex_oci_sdk` exists but is a whole SDK at v0.2 with ~700 downloads,
@@ -177,7 +183,7 @@ not the proven, single-purpose signing dependency `aws_signature` is, and OCI
 offers no bearer/SAS shortcut an Object Storage adapter could ride instead. So
 the rule becomes "hand-roll only when there is no library and no credential-free
 path, and pin it against the provider's own reference vectors", which is what
-`test/ankusa/blob_store_oci_signing_test.exs` does, reproducing the RSA-SHA256
+`packages/ankusa_gateway/test/ankusa/gateway/blob_store_oci_signing_test.exs` does, reproducing the RSA-SHA256
 signature of OCI's published test string (computed independently with OpenSSL)
 and reconstructing the signing string from a captured request.
 

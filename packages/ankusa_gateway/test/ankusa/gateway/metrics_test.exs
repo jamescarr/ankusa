@@ -7,12 +7,12 @@ defmodule Ankusa.Gateway.MetricsTest do
 
   use ExUnit.Case, async: false
 
-  import Ankusa.TestHelpers
+  import Ankusa.Gateway.TestHelpers
 
-  alias Ankusa.Admin.Auth.Token
-  alias Ankusa.ClaimCheck.Ref
+  alias Ankusa.Gateway.Authn.Token
   alias Ankusa.Gateway.Authz
   alias Ankusa.Gateway.Authz.Request
+  alias Ankusa.Gateway.ClaimCheck.Ref
 
   @moduletag :capture_log
 
@@ -39,18 +39,12 @@ defmodule Ankusa.Gateway.MetricsTest do
     metrics_port = free_port()
     port = free_port()
 
-    config =
-      test_config(
-        roles: [],
-        metrics: %{enabled: true, port: metrics_port, extra: [Ankusa.Gateway.Metrics]}
-      )
-
-    start_supervised!({Ankusa.Instance, config})
-    inst = config.instance
+    inst = unique_instance()
 
     gateway =
-      Ankusa.Gateway.Config.new(
+      gateway_config(
         instance: inst,
+        metrics: [enabled: true, port: metrics_port],
         port: port,
         auth: %{
           authenticators: [
@@ -74,13 +68,14 @@ defmodule Ankusa.Gateway.MetricsTest do
 
     start_supervised!({Ankusa.Gateway, gateway})
 
-    {:ok, claims} = Ankusa.ClaimCheck.check_in(inst, "acme", [%{id: "a", body: "hello"}])
+    {:ok, claims} =
+      Ankusa.Gateway.ClaimCheck.check_in(inst, "acme", [%{id: "a", body: "hello"}])
 
     assert %{status: 200, body: "hello"} =
              get(port, Ref.path(claims["a"].ref), [{"authorization", "Bearer tok"}])
 
     # One breaker transition, from the flaky authorizer.
-    principal = Ankusa.Principal.new("w", [])
+    principal = Ankusa.Gateway.Principal.new("w", [])
 
     request = %Request{
       principal: principal,
@@ -93,7 +88,7 @@ defmodule Ankusa.Gateway.MetricsTest do
     assert {:error, {:unavailable, :down}} = Authz.decide(inst, "flaky", request)
 
     # The gauges, now rather than at their next tick.
-    caller = Ankusa.whereis(inst, {:gateway_caller, {:authz, "pdp"}})
+    caller = Ankusa.Gateway.whereis(inst, {:gateway_caller, {:authz, "pdp"}})
     send(caller, :tick)
     :sys.get_state(caller)
     Ankusa.Gateway.Gauges.sample(inst)

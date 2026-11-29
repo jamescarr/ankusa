@@ -32,9 +32,11 @@ defmodule AnkusaExample.Ingest.MixProject do
       {:ankusa, path: "../../../packages/ankusa", override: true},
       {:async_api_spex, path: "../../../packages/async_api_spex", override: true},
       {:ankusa_rabbitmq, path: "../../../packages/ankusa_rabbitmq"},
-      # The claim-check gateway (`ANKUSA_ROLES` naming `claim_check`), which
-      # left core for its own package.
-      {:ankusa_gateway, path: "../../../packages/ankusa_gateway"}
+      # The object storage gateway: the S3 adapter and the claim engine core
+      # takes through its optional dependency, and the claim-check gateway
+      # (`ANKUSA_ROLES` naming `claim_check`). `override: true` because core,
+      # built as a dependency, asks for the Hex release.
+      {:ankusa_gateway, path: "../../../packages/ankusa_gateway", override: true}
     ]
   end
 end

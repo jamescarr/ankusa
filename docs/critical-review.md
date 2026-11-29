@@ -1018,7 +1018,7 @@ token. Nothing in the shipped pipeline calls `BlobStore.list` (only tests and
 embedders), so its pagination is library surface, exercised by the adapter
 tests. Still open: one attempt per call and the whole-body PUT copy.
 
-**Status (2026-10-10).** Closed. `Ankusa.BlobStore.Retry` wraps the one
+**Status (2026-10-10).** Closed. `Ankusa.Gateway.BlobStore.Retry` wraps the one
 request of every S3, GCS, Azure and OCI call: a transport error or a `408`,
 `429`, `500`, `502`, `503` or `504` is sent again after 200 ms and 1 s
 (`:retries`, default 2 extra attempts), and S3 and OCI sign each attempt

@@ -1,8 +1,8 @@
 defmodule Ankusa.Sink.GooglePubSubIntegrationTest do
   @moduledoc """
   `Sink.GooglePubSub` against the floci-gcp emulator's Pub/Sub. Requires
-  `docker compose -f docker-compose.integration.yml up -d floci-gcp`; run with
-  `mix test --include integration`.
+  `docker compose -f ../ankusa_gateway/docker-compose.integration.yml up -d floci-gcp`;
+  run with `mix test --include integration`.
 
   floci-gcp does not check tokens, so the sink runs without a `:token_provider`.
   This proves the request plumbing and Pub/Sub's side of the contract: the

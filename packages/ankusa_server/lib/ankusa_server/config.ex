@@ -75,7 +75,9 @@ defmodule AnkusaServer.Config do
   section, and core gets the other roles (none at all is a gateway-only node;
   under `wal.type: none` the gateway's node drops `dispatch` and `storage`, as
   it always has). `load!/1` returns the gateway's config as `gateway`, `nil`
-  without the role. The section is validated either way.
+  without the role. The section is validated either way. The gateway reads
+  claims through the instance's claim engine (`claim_check: :external`), so the
+  `claim_check:` section configures one engine for both.
 
   `config_version: 2` moved the gateway's keys out of `claim_check:` (see
   `migrate_gateway_keys/1`, which rewrites a version-1 file on load).
@@ -90,6 +92,15 @@ defmodule AnkusaServer.Config do
 
   @default_path "/etc/ankusa/ankusa.yml"
   @fallback_path "./ankusa.yml"
+
+  # The node's blob stores (`storage`, `claim_check`, `backup`): core's own
+  # local filesystem store, and the gateway library's cloud adapters, which
+  # core takes through its optional dependency (ADR 0006).
+  @core_adapters %{
+    local: {Ankusa.BlobStore.LocalFS, nil},
+    s3: Ankusa.Gateway.BlobStore.S3,
+    gcs: Ankusa.Gateway.BlobStore.GCS
+  }
 
   @node_keys ~w(roles data_dir min_free_bytes region)
   @root_keys ~w(config_version node log http listener admin metrics tracing routes rate_limits dedupe fleet quarantine batcher dispatch wal intake storage claim_check gateway backup sources source_store secrets lifecycle egress audit tenants queue archive health)
@@ -405,7 +416,6 @@ defmodule AnkusaServer.Config do
 
     egress = egress_policy!(doc)
     gateway? = gateway_role?(doc)
-    gateway = GatewaySection.parse!(doc, check_exposure: gateway?)
 
     opts =
       node_section(doc) ++
@@ -426,8 +436,8 @@ defmodule AnkusaServer.Config do
         dispatch_section(doc) ++
         wal_section(doc) ++
         intake_section(doc) ++
-        storage_section(doc) ++
-        claim_check_section(doc) ++
+        storage_section(doc, @core_adapters) ++
+        claim_check_section(doc, @core_adapters) ++
         backup_section(doc) ++
         egress_section(doc) ++
         source_store_section(doc, egress) ++
@@ -463,11 +473,46 @@ defmodule AnkusaServer.Config do
       Ankusa.BlobStore.validate_config!(config)
       Ankusa.Lifecycle.validate_config!(config)
       Ankusa.HttpClient.Egress.validate_config!(config)
-      {config, if(gateway?, do: %{gateway | instance: config.instance})}
+      # After core's checks, so a bad store is named under the node's key
+      # first.
+      gateway = gateway_section(doc, gateway?)
+      {config, if(gateway?, do: Ankusa.Gateway.Config.put_instance(gateway, config.instance))}
     rescue
       error in ArgumentError ->
         reraise ConfigError, [message: error.message], __STACKTRACE__
     end
+  end
+
+  # The gateway's section, with what it takes from the shared sections. The
+  # claim engine is the instance's (`:external`): core publishes it from this
+  # node's `claim_check` section and starts its stores before the gateway.
+  # Its series join the node's scrape (`metrics.extra`), so it runs no metrics
+  # listener of its own.
+  defp gateway_section(doc, gateway?) do
+    adapters = gateway_adapters(default_root(data_dir(doc)))
+
+    runtime =
+      doc
+      |> gateway_runtime(adapters)
+      |> Keyword.put(:metrics, enabled: false)
+      |> Keyword.put(:claim_check, :external)
+
+    GatewaySection.parse!(doc, check_exposure: gateway?, adapters: adapters, runtime: runtime)
+  end
+
+  # `node.data_dir`, or core's default; a malformed one is `node_section/1`'s
+  # to name.
+  defp data_dir(doc) do
+    case doc["node"] do
+      %{"data_dir" => dir} when is_binary(dir) -> dir
+      _ -> "./data"
+    end
+  end
+
+  # The policy sink and source URLs are judged by at load: core's defaults with
+  # the keys the file sets.
+  defp egress_policy!(doc) do
+    Map.merge(Ankusa.HttpClient.Egress.default_policy(), Map.new(egress_given(doc)))
   end
 
   # ── node / http / admin ─────────────────────────────────────────────────────
@@ -838,7 +883,7 @@ defmodule AnkusaServer.Config do
 
       _store ->
         store = section!(backup, key, @blob_store_keys, ["backup"])
-        blob_store!(store, ["backup", key], true)
+        blob_store!(store, ["backup", key], true, @core_adapters)
     end
   end
 

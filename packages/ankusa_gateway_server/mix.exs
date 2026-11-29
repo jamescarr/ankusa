@@ -25,24 +25,23 @@ defmodule AnkusaGatewayServer.MixProject do
     [extra_applications: [:logger], mod: {AnkusaGatewayServer.Application, []}]
   end
 
-  # The gateway image: core (claim stores, blob stores, listener limits) and the
-  # gateway library, driven by the same YAML format as `jamescarr/ankusa`. This
+  # The gateway image: the gateway library alone (claim engine, blob stores,
+  # listener limits), driven by the same YAML format as `jamescarr/ankusa`. This
   # package is also where that format's shared machinery lives (the document
   # pipeline, the typed accessors, the sections both images read, secrets,
-  # logging, tracing): `ankusa_server` path-depends on it. `override: true` on
-  # core and `async_api_spex`: path dependencies are evaluated under :prod,
-  # where they name their Hex releases.
+  # logging, tracing): `ankusa_server` path-depends on it. It never depends on
+  # ankusa core (ADR 0006). `override: true` on the gateway: path dependencies
+  # are evaluated under :prod, where `ankusa_gateway_postgres` names its Hex
+  # release.
   defp deps do
     [
-      {:ankusa, path: "../ankusa", override: true},
-      {:async_api_spex, path: "../async_api_spex", override: true},
       {:ankusa_gateway, path: "../ankusa_gateway", override: true},
       # The `table` authorizer's Postgres source: the YAML parser
       # (`GatewaySection`) names the module, so the image carries it.
       {:ankusa_gateway_postgres, path: "../ankusa_gateway_postgres"},
       {:yaml_elixir, "~> 2.12"},
       # Signs the secret manager's requests (`AnkusaGatewayServer.SecretProvider.AwsSecretsManager`);
-      # the requirement core holds, so the lock does not change.
+      # the requirement the gateway holds, so the lock does not change.
       {:aws_signature, "~> 0.4"},
       # The OpenTelemetry SDK and the OTLP exporter behind `tracing.enabled`
       # (`AnkusaGatewayServer.Tracing`). `runtime: false` and `:load` in the

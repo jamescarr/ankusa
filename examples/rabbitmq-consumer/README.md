@@ -12,7 +12,7 @@ for consumers that shouldn't hold storage credentials.
 - `ingest_app/`: a real `Ankusa.Instance` (`ANKUSA_ROLES=edge,dispatch,storage`,
   the default), configured entirely from environment variables.
   `Ankusa.Sink.RabbitMQ` publishes every delivered hook to the
-  `ankusa.events` exchange; `Ankusa.BlobStore.S3` backs both segment
+  `ankusa.events` exchange; `Ankusa.Gateway.BlobStore.S3` backs both segment
   compaction (the framework's own async archival, `seg/...` keys) and the
   sink's fat-payload claim check (`claims/...` keys): same bucket, same
   credentials, no separate storage code.

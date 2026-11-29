@@ -16,9 +16,9 @@ defmodule AnkusaGatewayServer.SecretProvider.Vault do
   malformed reply) is `:unavailable`.
   """
 
-  @behaviour Ankusa.SecretProvider
+  @behaviour AnkusaGatewayServer.SecretProvider
 
-  alias Ankusa.HttpClient
+  alias Ankusa.Gateway.HttpClient
 
   @max_response_bytes 1_048_576
   @encode &URI.char_unreserved?/1

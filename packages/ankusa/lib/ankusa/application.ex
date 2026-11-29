@@ -7,13 +7,10 @@ defmodule Ankusa.Application do
 
   @impl true
   def start(_type, _args) do
-    # Node-wide credential caches: owned by the application's own process, so
-    # they live as long as `:ankusa` does, not as long as whichever request or
-    # task filled them first.
+    # Node-wide credential cache: owned by the application's own process, so
+    # it lives as long as `:ankusa` does, not as long as whichever request or
+    # task filled it first.
     :ok = Ankusa.AWS.Credentials.create_table()
-    :ok = Ankusa.BlobStore.Azure.ManagedIdentity.create_table()
-    :ok = Ankusa.BlobStore.Breaker.create_table()
-    :ok = Ankusa.BlobStore.TokenCache.create_table()
     :ok = Ankusa.HttpClient.Pools.create_table()
 
     # The node's outbound HTTP pools (`Ankusa.HttpClient.Pools`): the Finch first,

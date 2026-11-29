@@ -14,7 +14,7 @@ defmodule AnkusaGatewayServer.SecretsTest do
 
   import ExUnit.CaptureLog
 
-  alias Ankusa.Admin.Auth.Token
+  alias Ankusa.Gateway.Authn.Token
   alias AnkusaGatewayServer.{Config, ConfigError, Secrets}
 
   @moduletag capture_log: true
@@ -165,7 +165,7 @@ defmodule AnkusaGatewayServer.SecretsTest do
         id: make_ref()
       )
 
-    port = Ankusa.TestHelpers.free_port()
+    port = Ankusa.Gateway.TestHelpers.free_port()
 
     start_supervised!(
       {Bandit, plug: {Stub, agent}, scheme: :http, ip: {127, 0, 0, 1}, port: port},
@@ -239,7 +239,7 @@ defmodule AnkusaGatewayServer.SecretsTest do
           env: %{"SECRETS_KEK" => @kek, "SUFFIX" => "post"}
         )
 
-      assert loaded.config.secrets.kek == @kek
+      assert loaded.doc["secrets"]["kek"] == @kek
       assert token_sha(loaded) == Token.hash("pre-MIDDLE-post")
     end
 
@@ -332,7 +332,7 @@ defmodule AnkusaGatewayServer.SecretsTest do
       assert authorization =~
                ~r"^AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/\d{8}/us-east-1/secretsmanager/aws4_request"
 
-      refute inspect(loaded.config) =~ "vault-whsec"
+      refute inspect(loaded.gateway) =~ "vault-whsec"
       refute inspect(loaded.gateway) =~ "aws-plain"
     end
 
@@ -619,7 +619,7 @@ defmodule AnkusaGatewayServer.SecretsTest do
 
       refute shown =~ "inspect-canary"
       refute shown =~ "vault-auth-canary"
-      refute inspect(loaded.config) =~ "inspect-canary"
+      refute inspect(loaded.gateway) =~ "inspect-canary"
     end
   end
 

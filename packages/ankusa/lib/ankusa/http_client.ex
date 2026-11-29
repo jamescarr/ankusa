@@ -1,18 +1,18 @@
 defmodule Ankusa.HttpClient do
   @moduledoc """
-  The one place the outbound adapters issue HTTP requests: the object stores
-  (`Ankusa.BlobStore.S3`, `GCS`, `Azure`, `OCI`), `Ankusa.Sink.Http`,
-  `Ankusa.Sink.SQS`, and `Ankusa.Sink.GooglePubSub`.
+  The one place core's outbound adapters issue HTTP requests:
+  `Ankusa.Sink.Http`, `Ankusa.Sink.SQS`, and `Ankusa.Sink.GooglePubSub`. (The
+  object stores of the `ankusa_gateway` package, `Ankusa.Gateway.BlobStore.S3`
+  and the rest, go through that package's copy, `Ankusa.Gateway.HttpClient`.)
 
   Those adapters share more than a client. Every request they send is a *function
-  of its own bytes* — a signed S3 URL, a signed `SendMessage`, a forwarded hook
+  of its own bytes* — a signed `SendMessage`, a forwarded hook
   body — which makes four options part of each adapter's contract rather than a
   preference:
 
-    * `retry: false` — retries belong to the framework's own loops
-      (`Ankusa.RetryPolicy` for the sinks, `Ankusa.BlobStore.Retry` around one
-      object-store request, re-signed per attempt). Req's default retry would
-      add hidden latency inside those, and resend a signature as it ages.
+    * `retry: false` — retries belong to the framework's own loop
+      (`Ankusa.RetryPolicy`), re-signed per attempt. Req's default retry would
+      add hidden latency inside it, and resend a signature as it ages.
     * `redirect: false` — a followed redirect re-issues a POST as a GET, so a
       302 from a sink endpoint would be reported as a successful delivery. A
       redirect on a signed request is never more useful: the signature covers the
@@ -51,8 +51,7 @@ defmodule Ankusa.HttpClient do
   Req refuses `:finch` beside `:connect_options`, so the request carries none.
   Asking for TLS settings per request on top of a named pool (`:cacertfile`,
   `allow_insecure_tls: true`, `:connect_options`) raises `ArgumentError` from
-  `validate!/3`, rather than being ignored. `Ankusa.BlobStore.Pool` is such a
-  pool.
+  `validate!/3`, rather than being ignored.
 
   ## Every other request goes through an owned, bounded pool
 

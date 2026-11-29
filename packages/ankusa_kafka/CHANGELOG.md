@@ -17,6 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   channel in the AsyncAPI document. Requires an `ankusa` release with
   `Ankusa.Sink.Template`; publish core first.
 
+### Changed
+
+- Claim checks need core's optional `:ankusa_gateway` dependency (ADR 0006).
+  Without it in your deps, a body over the sink's `inline_max_bytes` fails its
+  delivery with `{:claim_check, {:unavailable, :no_engine}}`; add
+  `{:ankusa_gateway, "~> 0.1"}` to keep them.
+
 ## [0.7.0] - 2026-10-28
 
 ### Added

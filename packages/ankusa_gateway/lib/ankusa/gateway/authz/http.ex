@@ -92,7 +92,7 @@ defmodule Ankusa.Gateway.Authz.Http do
   | `subject`, `resource`, `actions`, `context` | above | authzen |
   | `batch` | `true` | authzen: use the evaluations endpoint; template: a bulk endpoint block or `nil` |
   | `request`, `allow_path`, `ttl_path` | required, required, `nil` | template |
-  | `req_options` | `[]` | transport options for `Ankusa.HttpClient` (Elixir config, tests) |
+  | `req_options` | `[]` | transport options for `Ankusa.Gateway.HttpClient` (Elixir config, tests) |
 
   plus the common `:remote` options (`Ankusa.Gateway.Authz.Remote`). Every
   non-`200` status is `{:error, {:unavailable, {:status, code}}}`, a transport
@@ -103,9 +103,7 @@ defmodule Ankusa.Gateway.Authz.Http do
   @behaviour Ankusa.Gateway.Authorizer
 
   alias Ankusa.Gateway.Authz.{Remote, Request}
-  alias Ankusa.Gateway.{Options, Template}
-  alias Ankusa.HttpClient
-  alias Ankusa.Principal
+  alias Ankusa.Gateway.{HttpClient, Options, Principal, Template}
 
   @actions [:read, :write, :delete, :list, :share]
   @action_names Enum.map(@actions, &Atom.to_string/1)
@@ -801,7 +799,7 @@ defmodule Ankusa.Gateway.Authz.Http do
   defp request_id(_request), do: fresh_request_id()
 
   defp fresh_request_id do
-    Ankusa.ULID.encode(
+    Ankusa.Gateway.ULID.encode(
       <<System.system_time(:millisecond)::48, :crypto.strong_rand_bytes(10)::binary>>
     )
   end

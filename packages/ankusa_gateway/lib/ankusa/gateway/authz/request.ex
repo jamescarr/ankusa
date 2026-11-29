@@ -34,7 +34,7 @@ defmodule Ankusa.Gateway.Authz.Request do
           tenant: String.t() | nil
         }
   @type t :: %__MODULE__{
-          principal: Ankusa.Principal.t(),
+          principal: Ankusa.Gateway.Principal.t(),
           via: atom(),
           subject_key: binary(),
           action: action(),
@@ -59,7 +59,7 @@ defmodule Ankusa.Gateway.Authz.Request do
       resource: resource,
       conn: conn,
       authorization: conn |> Plug.Conn.get_req_header("authorization") |> List.first(),
-      request_id: Ankusa.Audit.Context.from_conn(conn).request_id
+      request_id: Ankusa.Gateway.RequestContext.from_conn(conn).request_id
     }
   end
 end

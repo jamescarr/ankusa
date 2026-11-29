@@ -1,11 +1,11 @@
 defmodule AnkusaGatewayServer.GcpToken do
   @moduledoc """
-  Bearer-token sources for the Google Cloud adapters: `Ankusa.BlobStore.GCS`
-  (`storage.gcs.auth`, `claim_check.store.gcs.auth`) and
-  `Ankusa.Sink.GooglePubSub` (`auth` on a `google_pubsub` sink), wired up in the
+  Bearer-token sources for the Google Cloud adapters: `Ankusa.Gateway.BlobStore.GCS`
+  (`storage.gcs.auth`, `claim_check.store.gcs.auth`) and, in the full image,
+  the Google Pub/Sub sink (`auth` on a `google_pubsub` sink), wired up in the
   config file.
 
-  Core's GCP adapters deliberately carry no credential dependency: each takes a
+  The GCP adapters deliberately carry no credential dependency: each takes a
   `:token_provider` callback and calls it per request. For the container there is
   exactly one sensible default implementation, so it ships here rather than
   asking every operator to write one:
@@ -15,8 +15,8 @@ defmodule AnkusaGatewayServer.GcpToken do
     * `metadata/0` — the node runs on GCE/GKE and gets a token from the instance
       metadata server.
 
-  The metadata token lives in this process (started by
-  `AnkusaServer.Application`), cached until under a minute of life remains.
+  The metadata token lives in this process (started first by each image's
+  application), cached until under a minute of life remains.
   Refreshes are single-flight: callers queue on the one process, the first
   fetches, the rest get the token it fetched. A fetch is one request (1 s to
   connect, 5 s to answer, no retries); a failure is `:error`, which the blob

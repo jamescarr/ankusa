@@ -38,11 +38,16 @@ defmodule AnkusaServer.Application do
 
   # SIGTERM (`docker stop`, a pod deletion): drain the instance before the tree
   # stops, so `/ready` flips first and no request in flight is reset
-  # (`Ankusa.Instance.Drain`). The state is the instance name `start/2` returned.
+  # (`Ankusa.Instance.Drain`). The gateway this node runs, if any, flips its own
+  # `/ready` first (`Ankusa.Gateway.Health.drain/1`). The state is the instance
+  # name `start/2` returned.
   @impl true
   def prep_stop(nil), do: nil
 
   def prep_stop(instance) do
+    with {:ok, _gateway} <- Ankusa.Gateway.fetch_config(instance),
+         do: Ankusa.Gateway.Health.drain(instance)
+
     Ankusa.Instance.Drain.run(instance)
     instance
   end

@@ -2,7 +2,11 @@ defmodule Ankusa.BlobStore do
   @moduledoc """
   Object storage: `PUT` whole immutable objects, range `GET` one record,
   `DELETE` for retention, `LIST` by prefix. The default is the local
-  filesystem; S3, GCS, Azure Blob and OCI are drop-in adapters.
+  filesystem (`Ankusa.BlobStore.LocalFS`); S3, GCS, Azure Blob and OCI are
+  drop-in adapters from the optional `ankusa_gateway` package
+  (`Ankusa.Gateway.BlobStore.S3`, `.GCS`, `.Azure`, `.OCI`), which implement
+  the same callbacks. Add `{:ankusa_gateway, "~> 0.1"}` to the deps to name
+  one; `validate_config!/1` refuses a config that names one without it.
 
   This module is both the behaviour and the instance-scoped facade. Every call
   names a scope:
@@ -17,8 +21,9 @@ defmodule Ankusa.BlobStore do
       `storage.key_prefix`. A backup belongs to one node's store, like its
       segments.
 
-  Claim packs do not go through this facade: `Ankusa.ClaimCheck.Stores`
-  writes and reads them across `claim_check.blob_stores`, never prefixed.
+  Claim packs do not go through this facade: the claim engine
+  (`Ankusa.Gateway.ClaimCheck.Stores`) writes and reads them across
+  `claim_check.blob_stores`, never prefixed.
 
   The prefix is applied once, when a new object is named (`object_key/3`);
   the full key is what the archive catalogue records, and `put`/`get`/
@@ -27,20 +32,25 @@ defmodule Ankusa.BlobStore do
 
   ## Encryption at rest
 
-  The object-store adapters take an `:sse` option (`Ankusa.BlobStore.SSE`) that
+  The object-store adapters take an `:sse` option (`Ankusa.Gateway.BlobStore.SSE`) that
   asks the provider to encrypt every object a `put/4` writes, with a KMS key or
   the provider's own. It is per store, so it covers the segment store, the
   backup store and every claim store as each is configured.
 
   ## Transport
 
-  The HTTP adapters share their transport options (`Ankusa.BlobStore.Options`):
-  one deadline per operation, jittered retries that honour `Retry-After`
-  (`Ankusa.BlobStore.Retry`), a breaker per bucket (`Ankusa.BlobStore.Breaker`),
-  multipart uploads above a size, integrity checksums
-  (`Ankusa.BlobStore.Checksum`) and a connection pool per endpoint
-  (`Ankusa.BlobStore.Pool`).
+  The HTTP adapters share their transport options
+  (`Ankusa.Gateway.BlobStore.Options`): one deadline per operation, jittered
+  retries that honour `Retry-After` (`Ankusa.Gateway.BlobStore.Retry`), a
+  breaker per bucket (`Ankusa.Gateway.BlobStore.Breaker`), multipart uploads
+  above a size, integrity checksums (`Ankusa.Gateway.BlobStore.Checksum`) and
+  a connection pool per endpoint (`Ankusa.Gateway.BlobStore.Pool`), which the
+  instance starts for every store its config names (`pool_child_specs/1`).
   """
+
+  # The product modules this one calls; absent without the optional
+  # `ankusa_gateway` dependency, and every call is behind `gateway?/0`.
+  @compile {:no_warn_undefined, [Ankusa.Gateway.BlobStore, Ankusa.Gateway.BlobStore.Pool]}
 
   alias Ankusa.Config
 
@@ -86,73 +96,6 @@ defmodule Ankusa.BlobStore do
   """
   @callback list(instance :: atom(), prefix :: String.t(), opts :: keyword()) ::
               {:ok, [String.t()]} | {:error, term()}
-
-  # ── object operations (optional) ───────────────────────────────────────────
-  #
-  # What the gateway's objects API needs beyond immutable packs and segments:
-  # metadata, versions, conditions, one page of a listing. Per-call keys ride
-  # in `opts` beside the store's own options:
-  #
-  #   * `get_object/3`: `:range` (`{first, last}`, inclusive), `:if`
-  #     (`{:version, v}`), `:max_bytes` (a body past it is `{:error, :too_large}`);
-  #   * `put_object/4`: `:content_type` (default `"application/octet-stream"`),
-  #     `:metadata` (a string map), `:if` (`:absent | {:version, v}`);
-  #   * `list_page/3`: `:cursor`, `:limit` (1..1000, default 1000), `:delimiter`
-  #     (`nil | "/"`).
-  #
-  # `meta.size` is always the whole object's size (from `content-range` on a
-  # ranged read); `version` is opaque, its surrounding double quotes stripped;
-  # metadata names are lowercase. A missing key on `delete_object/3` is `:ok`.
-
-  @typedoc "What `head_object/3` and `get_object/3` report about an object."
-  @type object_meta :: %{
-          size: non_neg_integer(),
-          version: String.t(),
-          content_type: String.t() | nil,
-          last_modified: integer() | nil,
-          metadata: %{String.t() => String.t()}
-        }
-
-  @typedoc "One page of `list_page/3`: keys with sizes, common prefixes, the next cursor."
-  @type page :: %{
-          objects: [%{key: String.t(), size: non_neg_integer()}],
-          prefixes: [String.t()],
-          next: String.t() | nil
-        }
-
-  @doc "The object's metadata, without its bytes."
-  @callback head_object(instance :: atom(), key :: String.t(), opts :: keyword()) ::
-              {:ok, object_meta()} | {:error, :not_found | term()}
-
-  @doc "The object's metadata and bytes (or the `:range` of them)."
-  @callback get_object(instance :: atom(), key :: String.t(), opts :: keyword()) ::
-              {:ok, object_meta(), binary()}
-              | {:error,
-                 :not_found | :range_not_satisfiable | :version_mismatch | :too_large | term()}
-
-  @doc "Write the object, under the `:if` condition when given; returns the new version."
-  @callback put_object(
-              instance :: atom(),
-              key :: String.t(),
-              data :: iodata(),
-              opts :: keyword()
-            ) ::
-              {:ok, version :: String.t()}
-              | {:error, :already_exists | :version_mismatch | term()}
-
-  @doc "Delete the object; a missing one is `:ok`."
-  @callback delete_object(instance :: atom(), key :: String.t(), opts :: keyword()) ::
-              :ok | {:error, term()}
-
-  @doc "One page of the keys under `prefix`, in key order."
-  @callback list_page(instance :: atom(), prefix :: String.t(), opts :: keyword()) ::
-              {:ok, page()} | {:error, term()}
-
-  @optional_callbacks head_object: 3,
-                      get_object: 3,
-                      put_object: 4,
-                      delete_object: 3,
-                      list_page: 3
 
   @doc "The `{module, opts}` a scope resolves to on `instance`."
   @spec store(atom(), scope()) :: {module(), keyword()}
@@ -259,12 +202,85 @@ defmodule Ankusa.BlobStore do
   end
 
   @doc """
-  Check the `:sse` option and the transport options (`Ankusa.BlobStore.Options`)
-  of every blob store the config names (`storage.blob_store`,
-  `backup.blob_store`, `backup.secondary`, `claim_check.blob_stores`).
+  Is the object-store package (`Ankusa.Gateway.BlobStore` and its adapters,
+  the optional `ankusa_gateway` dependency) part of this application?
+  """
+  @spec gateway?() :: boolean()
+  def gateway?, do: Code.ensure_loaded?(Ankusa.Gateway.BlobStore)
+
+  @doc """
+  Is `mod` a local-filesystem store: this package's, or the gateway's
+  (`Ankusa.Gateway.BlobStore.LocalFS`)? Both answer `root/2`.
+  """
+  @spec local_fs?(module()) :: boolean()
+  def local_fs?(mod), do: mod in [Ankusa.BlobStore.LocalFS, Ankusa.Gateway.BlobStore.LocalFS]
+
+  @doc """
+  Child specs of the connection pools `config`'s stores need
+  (`storage.blob_store`, `backup.blob_store`, `backup.secondary`,
+  `claim_check.blob_stores`), one per distinct endpoint
+  (`Ankusa.Gateway.BlobStore.Pool.child_specs_for/2`); `[]` without the
+  gateway package, which is where every pooled adapter lives.
+  """
+  @spec pool_child_specs(Config.t()) :: [Supervisor.child_spec()]
+  def pool_child_specs(%Config{instance: instance} = config) do
+    if gateway?() do
+      stores =
+        for {_where, {mod, opts} = store} <- named_stores(config),
+            is_atom(mod) and is_list(opts),
+            do: store
+
+      Ankusa.Gateway.BlobStore.Pool.child_specs_for(instance, stores)
+    else
+      []
+    end
+  end
+
+  @doc """
+  Check every blob store the config names (`storage.blob_store`,
+  `backup.blob_store`, `backup.secondary`, `claim_check.blob_stores`):
+
+    * a store of the gateway package (`Ankusa.Gateway.BlobStore.S3`, …) named
+      without the `ankusa_gateway` dependency raises, saying which dep to add
+    * `Ankusa.BlobStore.LocalFS` refuses an `:sse` option
+    * with the gateway package, its `:sse` and transport options are checked
+      (`Ankusa.Gateway.BlobStore.validate_store!/3`)
   """
   @spec validate_config!(Config.t()) :: :ok
-  def validate_config!(%Config{storage: storage, backup: backup, claim_check: claim_check}) do
+  def validate_config!(%Config{} = config) do
+    gateway? = gateway?()
+
+    Enum.each(named_stores(config), fn
+      {where, {mod, opts}} when is_atom(mod) -> validate_store!(mod, opts, where, gateway?)
+      _unset_or_unknown -> :ok
+    end)
+  end
+
+  defp validate_store!(mod, opts, where, gateway?) do
+    cond do
+      gateway_module?(mod) and not Code.ensure_loaded?(mod) ->
+        raise ArgumentError,
+              "#{where}: #{inspect(mod)} is not available: " <>
+                "add {:ankusa_gateway, \"~> 0.1\"} to your deps"
+
+      mod == Ankusa.BlobStore.LocalFS and Keyword.keyword?(opts) and opts[:sse] != nil ->
+        raise ArgumentError,
+              "#{where}: sse is not supported by Ankusa.BlobStore.LocalFS; " <>
+                "local files rest on the node's volume (use an encrypted volume)"
+
+      gateway? and is_list(opts) ->
+        Ankusa.Gateway.BlobStore.validate_store!(mod, opts, where)
+
+      true ->
+        :ok
+    end
+  end
+
+  defp gateway_module?(mod),
+    do: String.starts_with?(Atom.to_string(mod), "Elixir.Ankusa.Gateway.")
+
+  # Every store slot of the config with its key, set or not.
+  defp named_stores(%Config{storage: storage, backup: backup, claim_check: claim_check}) do
     claim_stores =
       claim_check.blob_stores
       |> List.wrap()
@@ -274,15 +290,6 @@ defmodule Ankusa.BlobStore do
       {"storage.blob_store", storage.blob_store},
       {"backup.blob_store", backup.blob_store},
       {"backup.secondary", Map.get(backup, :secondary)}
-    ]
-    |> Kernel.++(claim_stores)
-    |> Enum.each(fn
-      {where, {mod, opts}} when is_atom(mod) ->
-        Ankusa.BlobStore.SSE.validate!(mod, opts, where)
-        Ankusa.BlobStore.Options.validate!(mod, opts, where)
-
-      _unset_or_unknown ->
-        :ok
-    end)
+    ] ++ claim_stores
   end
 end

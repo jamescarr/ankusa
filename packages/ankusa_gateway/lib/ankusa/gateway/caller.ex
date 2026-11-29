@@ -4,7 +4,7 @@ defmodule Ankusa.Gateway.Caller do
   provider, an enricher, the ACL store): every call to it passes through here,
   so a slow or failing backend costs the gateway a bounded number of
   processes and a bounded wait, never the request path's whole capacity. The
-  structure is `Ankusa.ClaimCheck.Reader`'s.
+  structure is `Ankusa.Gateway.ClaimCheck.Reader`'s.
 
     * **Coalescing** — a `key` has at most one run pending or in flight;
       `call/6` for such a key joins it. `refresh/4` (refresh-ahead: a cached
@@ -48,7 +48,7 @@ defmodule Ankusa.Gateway.Caller do
 
   use GenServer
 
-  alias Ankusa.Telemetry
+  alias Ankusa.Gateway.Telemetry
 
   @tick_ms 1_000
   @backoff_window_ms 100
@@ -68,7 +68,10 @@ defmodule Ankusa.Gateway.Caller do
   def start_link(opts) do
     instance = Keyword.fetch!(opts, :instance)
     name = Keyword.fetch!(opts, :name)
-    GenServer.start_link(__MODULE__, opts, name: Ankusa.via(instance, {:gateway_caller, name}))
+
+    GenServer.start_link(__MODULE__, opts,
+      name: Ankusa.Gateway.via(instance, {:gateway_caller, name})
+    )
   end
 
   def child_spec(opts) do
@@ -88,7 +91,7 @@ defmodule Ankusa.Gateway.Caller do
     timeout = deadline - System.monotonic_time(:millisecond)
 
     with true <- timeout > 0,
-         pid when is_pid(pid) <- Ankusa.whereis(instance, {:gateway_caller, name}) do
+         pid when is_pid(pid) <- Ankusa.Gateway.whereis(instance, {:gateway_caller, name}) do
       GenServer.call(pid, {:call, key, partition, item, deadline}, timeout)
     else
       false -> {:error, {:unavailable, :deadline}}
@@ -105,7 +108,7 @@ defmodule Ankusa.Gateway.Caller do
   """
   @spec refresh(atom(), term(), term(), term()) :: :ok
   def refresh(instance, name, key, item) do
-    case Ankusa.whereis(instance, {:gateway_caller, name}) do
+    case Ankusa.Gateway.whereis(instance, {:gateway_caller, name}) do
       nil -> :ok
       pid -> GenServer.cast(pid, {:refresh, key, item})
     end

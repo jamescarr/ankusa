@@ -929,7 +929,8 @@ defmodule Ankusa.StoreUpgradeTest do
         for n <- 1..1_200 do
           tenant = if rem(n, 2) == 1, do: "acme", else: "default"
           pack_id = Ref.pack_id(1_700_000_000_000 + n, <<n::64>>)
-          ref = %Ref{tenant_id: tenant, claim_id: Ref.claim_id(pack_id, 0)}
+          claim_id = Ankusa.Gateway.ClaimCheck.Ref.claim_id(pack_id, 0)
+          ref = %Ref{tenant_id: tenant, claim_id: claim_id}
           {:put, :index, Keys.claim(n), :erlang.term_to_binary(%{ref: ref, sha256: "x"})}
         end
 

@@ -67,7 +67,7 @@ config =
     backup: %{
       enabled: true,
       max_age_ms: 300_000,
-      blob_store: {Ankusa.BlobStore.S3, bucket: "backups"}
+      blob_store: {Ankusa.Gateway.BlobStore.S3, bucket: "backups"}
     }
   )
 

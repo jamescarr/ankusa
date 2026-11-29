@@ -86,6 +86,9 @@ defmodule Ankusa.MixProject do
         "../../docs/releasing.md",
         "CHANGELOG.md"
       ],
+      # The changelog is history: its entries name functions as they were when
+      # released, some since moved to `ankusa_gateway` (ADR 0006).
+      skip_undefined_reference_warnings_on: ["CHANGELOG.md"],
       groups_for_extras: [
         Guides: [
           "../../docs/elixir.md",
@@ -135,6 +138,7 @@ defmodule Ankusa.MixProject do
   defp deps do
     [
       async_api_spex_dep(),
+      gateway_dep(),
       {:bandit, "~> 1.14 and >= 1.14.1"},
       {:plug, "~> 1.18 and >= 1.20.4"},
       # CIDR parsing and range membership for the route-management IP rules and
@@ -142,9 +146,9 @@ defmodule Ankusa.MixProject do
       # keeps the :inet-tuple boundary and the IPv4-mapped normalization on top;
       # the prefix bit math is the package's.
       {:cidr, "~> 1.2"},
-      # HTTP client for the S3/GCS blob stores, the claim-check Remote adapter,
-      # Sink.Http and Sink.SQS. Replaces hand-rolled :httpc plumbing (and starts its own
-      # Finch pool, so embedders configure nothing).
+      # HTTP client for Sink.Http, Sink.SQS and Sink.GooglePubSub. Replaces
+      # hand-rolled :httpc plumbing (and starts its own Finch pool, so embedders
+      # configure nothing).
       {:req, "~> 0.7"},
       # The CA bundle Mint falls back to when OTP cannot load the OS trust store
       # (`Ankusa.HttpClient` always verifies peers), so a minimal container
@@ -160,7 +164,7 @@ defmodule Ankusa.MixProject do
       {:opentelemetry_api, "~> 1.4"},
       # AWS Signature V4 — the signing implementation behind the official
       # aws-elixir SDK. Replaces ~80 lines of hand-rolled canonical-request /
-      # string-to-sign / HMAC-chain code; signs Ankusa.BlobStore.S3 and Ankusa.Sink.SQS.
+      # string-to-sign / HMAC-chain code; signs Ankusa.Sink.SQS.
       {:aws_signature, "~> 0.4"},
       # JWT/JWS verification for `Ankusa.Admin.Auth.JWT` (OIDC bearer tokens on
       # the control planes). Every deployment that exposes an admin port beyond
@@ -216,6 +220,19 @@ defmodule Ankusa.MixProject do
       {:async_api_spex, path: "../async_api_spex"}
     else
       {:async_api_spex, "~> 0.2"}
+    end
+  end
+
+  # The object-storage gateway is optional: it is the claim engine behind
+  # `Ankusa.ClaimCheck` and the S3/GCS/Azure/OCI stores behind
+  # `Ankusa.BlobStore`. Core compiles and runs without it
+  # (`mix compile --no-optional-deps`). Dev and test resolve it from the
+  # checkout, like `async_api_spex`.
+  defp gateway_dep do
+    if Mix.env() in [:dev, :test] do
+      {:ankusa_gateway, path: "../ankusa_gateway", optional: true}
+    else
+      {:ankusa_gateway, "~> 0.1", optional: true}
     end
   end
 end

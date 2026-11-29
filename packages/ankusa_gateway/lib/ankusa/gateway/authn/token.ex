@@ -7,10 +7,10 @@ defmodule Ankusa.Gateway.Authn.Token do
           groups: ["workers"], claims: %{"team" => "billing"}}
       ]}
 
-  The configuration holds each token's SHA-256, never the token (see
-  `Ankusa.Admin.Auth.Token`, which does the constant-time match). `scopes`
-  are the operation and `tenant:` scopes of `Ankusa.Principal` (unknown ones
-  are refused at boot; empty is allowed), `groups` and `claims` are carried
+  The configuration holds each token's SHA-256, never the token (see `hash/1`,
+  which is also how the image's config loader hashes a plaintext one). `scopes`
+  are the operation and `tenant:` scopes of `Ankusa.Gateway.Principal` (unknown
+  ones are refused at boot; empty is allowed), `groups` and `claims` are carried
   onto the principal for authorizers that read them.
 
   A bearer token no entry matches is `:skip`, not a refusal: another
@@ -20,8 +20,9 @@ defmodule Ankusa.Gateway.Authn.Token do
 
   @behaviour Ankusa.Gateway.Authenticator
 
-  alias Ankusa.Admin.Auth
+  alias Ankusa.Gateway.Authn
   alias Ankusa.Gateway.Options
+  alias Ankusa.Gateway.Principal
 
   @keys [:tokens]
   @token_keys [:id, :sha256, :scopes, :groups, :claims]
@@ -85,7 +86,7 @@ defmodule Ankusa.Gateway.Authn.Token do
 
   @impl true
   def credential(conn, _ctx) do
-    case Auth.bearer(conn) do
+    case Authn.bearer(conn) do
       {:ok, token} -> {:ok, token}
       :error -> :none
     end
@@ -93,13 +94,23 @@ defmodule Ankusa.Gateway.Authn.Token do
 
   @impl true
   def authenticate(conn, %{config: %{tokens: tokens}}) do
-    case Ankusa.Admin.Auth.Token.authenticate(conn, %{config: %{tokens: tokens}}) do
-      {:ok, principal} ->
-        entry = Enum.find(tokens, &(&1.id == principal.id))
-        {:ok, %{principal | groups: entry.groups, claims: entry.claims}, nil}
-
-      {:error, :unauthenticated} ->
-        :skip
+    with {:ok, token} <- Authn.bearer(conn),
+         %{id: id, scopes: scopes} <- match(tokens, hash(token)) do
+      entry = Enum.find(tokens, &(&1.id == id))
+      {:ok, %{Principal.new(id, scopes) | groups: entry.groups, claims: entry.claims}, nil}
+    else
+      _ -> :skip
     end
+  end
+
+  @doc "The lowercase hex SHA-256 of `token`: what `sha256:` in the configuration holds."
+  @spec hash(binary()) :: String.t()
+  def hash(token), do: :crypto.hash(:sha256, token) |> Base.encode16(case: :lower)
+
+  # Every entry is compared, whether or not an earlier one matched.
+  defp match(tokens, hash) do
+    Enum.reduce(tokens, nil, fn entry, found ->
+      if Plug.Crypto.secure_compare(hash, entry.sha256) and found == nil, do: entry, else: found
+    end)
   end
 end

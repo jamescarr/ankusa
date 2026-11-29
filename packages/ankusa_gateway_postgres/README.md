@@ -7,7 +7,6 @@ denormalised copy.
 ```elixir
 def deps do
   [
-    {:ankusa, "~> 0.8"},
     {:ankusa_gateway, "~> 0.1"},
     {:ankusa_gateway_postgres, "~> 0.1"}
   ]

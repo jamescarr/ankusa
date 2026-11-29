@@ -238,6 +238,25 @@ case "$kind" in
       else
         mix hex.audit
       fi
+      # ADR 0006: the gateway packages stand alone. No dependency on core, and
+      # no core module named anywhere in their code, docs or tests.
+      case "$pkg" in
+        ankusa_gateway | ankusa_gateway_postgres | ankusa_gateway_server)
+          ! grep -nE '\{:(ankusa|async_api_spex),' mix.exs ||
+            fail "$pkg depends on ankusa core; the gateway never does (ADR 0006)"
+          dirs="lib test"
+          if [ -d bench ]; then dirs="$dirs bench"; fi
+          # Collected rather than piped into `grep -q`: under pipefail an early
+          # `-q` exit can SIGPIPE the greps before it and hide a match.
+          # shellcheck disable=SC2086 # $dirs is a word list on purpose
+          core_refs=$(grep -rhoE --include='*.ex' --include='*.exs' \
+            '(^|[^A-Za-z0-9_.])Ankusa\.[A-Z][A-Za-z0-9]*' $dirs |
+            grep -vE 'Ankusa\.Gateway$' | sort -u || true)
+          # shellcheck disable=SC2086 # one name per word
+          [ -z "$core_refs" ] ||
+            fail "$pkg names a module of ankusa core (ADR 0006):$(printf ' %s' $core_refs)"
+          ;;
+      esac
       mix format --check-formatted
       mix compile --warnings-as-errors
       # Static analysis. The credo config is the repo's .credo.exs; dialyzer's
@@ -252,6 +271,12 @@ case "$kind" in
       case "$pkg" in
         ankusa | ankusa_gateway | ankusa_gateway_server | ankusa_server) mix sobelow --exit --skip ;;
       esac
+      # Core takes the gateway as an optional dependency (ADR 0006): it must
+      # build, without a warning, for an embedder who leaves it out. `--force`
+      # because the tree above was compiled with the dependency present.
+      if [ "$pkg" = ankusa ]; then
+        mix compile --force --no-optional-deps --warnings-as-errors
+      fi
     fi
     if [ "$lane" != static ]; then
       # `--cover` enforces the package's

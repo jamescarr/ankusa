@@ -13,15 +13,14 @@ defmodule AnkusaGatewayServer.LogFormatter do
   | `hook_id` | the hook the line is about |
   | `tenant_id`, `source_id` | the hook's tenant and source (a replay or a breaker line carries the source's) |
   | `sink` | the sink module a delivery, or a refusal by one, is about |
-  | `trace_id` | the 32-hex W3C trace id of the hook's `traceparent` (`Ankusa.Trace.trace_id/1`) |
+  | `trace_id` | the 32-hex W3C trace id of the hook's `traceparent` |
 
   Any other `Logger` metadata a line carries follows, sorted by key (`attempt`
   and `replay_id` on a delivery, for one). The correlation is `Logger` metadata
-  core sets: `Ankusa.Edge.Router` clears it per request, `Ankusa.Edge.Ingest`
-  sets the hook's, `Ankusa.Sink.attempt/5` sets it for a delivery attempt and
-  `Ankusa.Dispatch.Replayer` sets `replay_id` for a replay step. The metadata
-  the logger itself adds (`pid`, `mfa`, `file`, `line`, `domain`, ...) is not
-  printed.
+  a node sets: its ingress clears it per request and sets the hook's, a
+  delivery attempt sets it for the attempt, and a replay sets `replay_id` for
+  each step. The metadata the logger itself adds (`pid`, `mfa`, `file`,
+  `line`, `domain`, ...) is not printed.
 
   ## Redaction
 

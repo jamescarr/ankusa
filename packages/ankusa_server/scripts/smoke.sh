@@ -28,6 +28,9 @@ MTLS_PORT="${SMOKE_MTLS_PORT:-4010}"
 METRICS_PORT="${SMOKE_METRICS_PORT:-4014}"
 # The container the SIGTERM drain drill stops and restarts.
 DRAIN_PORT="${SMOKE_DRAIN_PORT:-4016}"
+# The `claim_check` role's gateway, on a node of its own.
+CLAIM_PORT="${SMOKE_CLAIM_PORT:-4018}"
+CLAIM_TOKEN="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
 # Who may have signed a published image: this repo's docker.yml, on main or on a
 # server tag, with GitHub's OIDC issuer. Override for a fork.
 COSIGN_IDENTITY="${SMOKE_COSIGN_IDENTITY:-^https://github\.com/jamescarr/ankusa/\.github/workflows/docker\.yml@refs/(heads/main|tags/ankusa_server-v.+)$}"
@@ -42,8 +45,9 @@ cleanup() {
     docker logs "$NAME" >&2 || true
     docker logs "$NAME-mtls" >&2 2>&1 || true
     docker logs "$NAME-drain" >&2 2>&1 || true
+    docker logs "$NAME-claims" >&2 2>&1 || true
   fi
-  docker rm -f "$NAME" "$NAME-mtls" "$NAME-drain" >/dev/null 2>&1 || true
+  docker rm -f "$NAME" "$NAME-mtls" "$NAME-drain" "$NAME-claims" >/dev/null 2>&1 || true
   rm -rf "$WORK"
   exit "$rc"
 }
@@ -203,6 +207,41 @@ for path in /v1/config /v1/dlq /v1/wal; do
   [ "$code" = "404" ] || fail "the metrics listener answered $path with $code, expected 404"
 done
 docker rm -f "$NAME-mtls" >/dev/null 2>&1 || true
+
+echo "==> roles: [claim_check]: a claim the node's engine checked in reads back through its gateway"
+# The node writes claims; its gateway (`claim_check: :external`) reads them
+# through the same engine. `ANKUSA_CLAIM_CHECK_TOKEN` holds claims:read for
+# every tenant.
+docker rm -f "$NAME-claims" >/dev/null 2>&1 || true
+docker run -d --name "$NAME-claims" -p "127.0.0.1:$CLAIM_PORT:4001" \
+  -e ANKUSA_ROLES=edge,dispatch,claim_check -e ANKUSA_CLAIM_CHECK_IP=0.0.0.0 \
+  -e ANKUSA_CLAIM_CHECK_TOKEN="$CLAIM_TOKEN" "$IMAGE" >/dev/null
+CLAIM_URL=http://127.0.0.1:$CLAIM_PORT
+code=""
+for _ in $(seq 1 40); do
+  code=$(http_code "$WORK/cready" "$CLAIM_URL/ready" || true)
+  [ "$code" = "200" ] && break
+  [ "$(docker inspect -f '{{.State.Running}}' "$NAME-claims")" = "true" ] ||
+    fail "the claim_check node exited during startup"
+  sleep 1
+done
+[ "$code" = "200" ] || fail "the gateway's /ready returned $code: $(cat "$WORK/cready")"
+grep -q '"gateway":"ok"' "$WORK/cready" || fail "/ready does not report the gateway: $(cat "$WORK/cready")"
+# shellcheck disable=SC2016
+path=$(docker exec "$NAME-claims" /usr/local/bin/docker-entrypoint rpc \
+  '{:ok, c} = Ankusa.ClaimCheck.check_in(:default, "acme", [%{id: "a", body: "hello"}]); {:ok, r} = Ankusa.Gateway.ClaimCheck.Ref.parse(to_string(c["a"].ref)); IO.puts(Ankusa.Gateway.ClaimCheck.Ref.path(r))' |
+  tr -d '\r' | tail -n 1)
+case "$path" in
+  /v1/claims/acme/*) ;;
+  *) fail "check_in printed no claim path: '$path'" ;;
+esac
+code=$(http_code "$WORK/cdenied" "$CLAIM_URL$path")
+[ "$code" = "401" ] || fail "a claim with no credential returned $code, expected 401"
+code=$(http_code "$WORK/claim" -D "$WORK/claim.headers" -H "Authorization: Bearer $CLAIM_TOKEN" "$CLAIM_URL$path")
+[ "$code" = "200" ] || fail "the claim returned $code: $(cat "$WORK/claim")"
+[ "$(cat "$WORK/claim")" = "hello" ] || fail "the claim's bytes: $(cat "$WORK/claim")"
+grep -qi '^x-ankusa-sha256: ' "$WORK/claim.headers" || fail "the claim carries no x-ankusa-sha256"
+docker rm -f "$NAME-claims" >/dev/null 2>&1 || true
 
 echo "==> docker stop drains: /ready flips to draining, no request in flight is reset, every 201 survives a restart"
 # 200 uploads throttled to 1 KiB/s (a 4 KiB body takes ~4 s) are in flight when

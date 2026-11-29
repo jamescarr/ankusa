@@ -1,0 +1,139 @@
+name: ankusa
+
+# Local emulators for developing/testing the object-store blob adapters
+# (`Ankusa.Gateway.BlobStore.{S3,GCS,Azure,OCI}`) and, in ankusa core, its
+# backup round trip and SQS and Pub/Sub sinks, without a cloud account. See
+# https://floci.io.
+#
+#   # start the emulators + bucket/container bootstrap
+#   docker compose -f docker-compose.integration.yml up -d
+#   mix test --include integration
+#   # tear down (drops emulator state: every emulator persists to a named
+#   # volume, which `-v` removes)
+#   docker compose -f docker-compose.integration.yml down -v
+#
+# Endpoints/buckets match the defaults the adapters expect in
+# test/ankusa/gateway/blob_store_*_test.exs and the README examples. Core's
+# `:integration` suite (`packages/ankusa`) runs against the same emulators.
+
+services:
+  # AWS emulator: serves S3 (the blob store) and SQS (`Sink.SQS`; its
+  # integration test creates its own queues) on one port. Every emulator here
+  # runs in `persistent` storage mode (each change written to disk) into its
+  # own named volume, instead of the images' in-memory default.
+  floci:
+    image: floci/floci:latest@sha256:a0fbf944d7f338cc0856f1ef83831ea749ff2be71956eb7a7fce08fc21458e19
+    ports:
+      - "4566:4566"
+    environment:
+      AWS_DEFAULT_REGION: us-east-1
+      FLOCI_STORAGE_MODE: persistent
+      FLOCI_STORAGE_PERSISTENT_PATH: /app/data
+    volumes:
+      - floci-data:/app/data
+
+  # Creates the S3 buckets once floci is answering requests: the segment bucket,
+  # and a second one standing in for another region's backup bucket
+  # (`backup.secondary`). Runs to completion; re-run is idempotent (`mb` on an
+  # existing bucket is a no-op error we swallow).
+  s3-bootstrap:
+    image: amazon/aws-cli:2.38.1@sha256:733d5be1015825e4038c6016f3fa9954868ddee1f611b73be795a9cc2e706bfd
+    depends_on: [floci]
+    environment:
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_ENDPOINT_URL: http://floci:4566
+      ANKUSA_S3_BUCKET: ankusa-segments-dev
+      ANKUSA_S3_SECONDARY_BUCKET: ankusa-backup-secondary-dev
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        until aws s3 ls >/dev/null 2>&1; do echo "waiting for floci..."; sleep 1; done
+        aws s3 mb "s3://$$ANKUSA_S3_BUCKET" || true
+        aws s3 mb "s3://$$ANKUSA_S3_SECONDARY_BUCKET" || true
+        echo "s3 buckets $$ANKUSA_S3_BUCKET and $$ANKUSA_S3_SECONDARY_BUCKET ready"
+
+  # GCS emulator.
+  floci-gcp:
+    image: floci/floci-gcp:latest@sha256:a59403d43d524b1a08282d67d541a6d37bf7868cbd9d1311caa0d2983adf6f46
+    ports:
+      - "4588:4588"
+    environment:
+      FLOCI_GCP_STORAGE_MODE: persistent
+      FLOCI_GCP_STORAGE_PERSISTENT_PATH: /app/data
+    volumes:
+      - floci-gcp-data:/app/data
+
+  # Creates the GCS bucket once floci-gcp is answering requests.
+  gcs-bootstrap:
+    image: curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+    depends_on: [floci-gcp]
+    environment:
+      ANKUSA_GCS_BUCKET: ankusa-segments-dev
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        until curl -sf http://floci-gcp:4588/health >/dev/null 2>&1; do echo "waiting for floci-gcp..."; sleep 1; done
+        curl -sf -X POST "http://floci-gcp:4588/storage/v1/b?project=floci-local" \
+          -H 'Content-Type: application/json' \
+          -d "{\"name\":\"$$ANKUSA_GCS_BUCKET\"}" || true
+        echo "gcs bucket $$ANKUSA_GCS_BUCKET ready"
+
+  # Azure Blob emulator. `dev` auth mode: credentials are not validated, so
+  # the adapter's unauthenticated requests work against it unchanged.
+  floci-az:
+    image: floci/floci-az:latest@sha256:40f1bbf1ef13569c6eacb47e565bf4cd28785ca833208dcc074910e13aec64ea
+    ports:
+      - "4577:4577"
+    environment:
+      FLOCI_AZ_STORAGE_MODE: persistent
+      FLOCI_AZ_STORAGE_PERSISTENT_PATH: /app/data
+    volumes:
+      - floci-az-data:/app/data
+
+  # Creates the Blob container once floci-az is answering requests.
+  azure-bootstrap:
+    image: curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+    depends_on: [floci-az]
+    environment:
+      ANKUSA_AZURE_CONTAINER: ankusa-segments-dev
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        until curl -sf http://floci-az:4577/health >/dev/null 2>&1; do echo "waiting for floci-az..."; sleep 1; done
+        curl -sf -X PUT "http://floci-az:4577/devstoreaccount1/$$ANKUSA_AZURE_CONTAINER?restype=container" || true
+        echo "azure container $$ANKUSA_AZURE_CONTAINER ready"
+
+  # OCI Object Storage emulator. Request signatures are parsed for tenancy
+  # context but never verified, so any locally generated RSA key works.
+  floci-oci:
+    image: floci/floci-oci:latest@sha256:088bb759252560921adf1776c9114e62b26ce589f267d4afb13f2ebba20e4a8c
+    ports:
+      - "4599:4599"
+    environment:
+      FLOCI_OCI_STORAGE_MODE: persistent
+      FLOCI_OCI_STORAGE_PERSISTENT_PATH: /app/data
+    volumes:
+      - floci-oci-data:/app/data
+
+  # Creates the Object Storage bucket once floci-oci is answering requests.
+  oci-bootstrap:
+    image: curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+    depends_on: [floci-oci]
+    environment:
+      ANKUSA_OCI_BUCKET: ankusa-segments-dev
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        until curl -sf http://floci-oci:4599/_floci-oci/health >/dev/null 2>&1; do echo "waiting for floci-oci..."; sleep 1; done
+        curl -sf -X POST "http://floci-oci:4599/n/floci-local/b/" \
+          -H 'Content-Type: application/json' \
+          -d "{\"name\":\"$$ANKUSA_OCI_BUCKET\",\"compartmentId\":\"ocid1.tenancy.oc1..flocilocaltenancy0000000000000000000000000000000000000000\"}" || true
+        echo "oci bucket $$ANKUSA_OCI_BUCKET ready"
+
+volumes:
+  floci-data:
+  floci-gcp-data:
+  floci-az-data:
+  floci-oci-data:

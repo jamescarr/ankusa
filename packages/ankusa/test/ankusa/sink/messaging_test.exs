@@ -59,7 +59,10 @@ defmodule Ankusa.Sink.MessagingTest do
 
     test "a body over the sink's :inline_max_bytes is published as its claim", %{ctx: ctx} do
       claim = %{
-        ref: %Ref{tenant_id: "t1", claim_id: Ref.claim_id(Ref.new_pack_id(), 3)},
+        ref: %Ref{
+          tenant_id: "t1",
+          claim_id: Ankusa.Gateway.ClaimCheck.Ref.claim_id(Ref.new_pack_id(), 3)
+        },
         sha256: String.duplicate("0", 64)
       }
 

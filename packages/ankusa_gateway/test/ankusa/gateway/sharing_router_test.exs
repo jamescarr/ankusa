@@ -7,11 +7,11 @@ defmodule Ankusa.Gateway.SharingRouterTest do
 
   use ExUnit.Case, async: false
 
-  import Ankusa.TestHelpers
+  import Ankusa.Gateway.TestHelpers
 
-  alias Ankusa.Admin.Auth.Token
-  alias Ankusa.BlobStore.LocalFS
   alias Ankusa.Gateway.{ACL, Router}
+  alias Ankusa.Gateway.Authn.Token
+  alias Ankusa.Gateway.BlobStore.LocalFS
 
   @moduletag :capture_log
   @moduletag :tmp_dir
@@ -35,9 +35,7 @@ defmodule Ankusa.Gateway.SharingRouterTest do
   end
 
   setup %{tmp_dir: dir} = context do
-    config = test_config(roles: [])
-    start_supervised!({Ankusa.Instance, config})
-    inst = config.instance
+    inst = unique_instance()
     root = Path.join(dir, "store")
 
     tokens =
@@ -69,7 +67,7 @@ defmodule Ankusa.Gateway.SharingRouterTest do
     chain = if Map.get(context, :anonymous), do: [], else: [%{type: :token, tokens: tokens}]
 
     gateway =
-      Ankusa.Gateway.Config.new(
+      gateway_config(
         instance: inst,
         port: 0,
         auth: %{authenticators: chain},
@@ -471,12 +469,12 @@ defmodule Ankusa.Gateway.SharingRouterTest do
         }
       end
 
-      operator = Ankusa.Principal.operator()
+      operator = Ankusa.Gateway.Principal.operator()
 
       assert {:deny, _} =
                Ankusa.Gateway.Authz.decide(inst, "grants_only", request.(operator, :anonymous))
 
-      someone = Ankusa.Principal.new("someone", [])
+      someone = Ankusa.Gateway.Principal.new("someone", [])
 
       assert {:allow, %{authorizer: "grants"}} =
                Ankusa.Gateway.Authz.decide(inst, "grants_only", request.(someone, :token))

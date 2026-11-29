@@ -46,10 +46,7 @@ defmodule AnkusaGatewayPostgres.MixProject do
       source_ref: "ankusa_gateway_postgres-v#{@version}",
       source_url_pattern:
         "#{@source_url}/blob/ankusa_gateway_postgres-v#{@version}/packages/ankusa_gateway_postgres/%{path}#L%{line}",
-      deps: [
-        ankusa: "https://hexdocs.pm/ankusa",
-        ankusa_gateway: "https://hexdocs.pm/ankusa_gateway"
-      ]
+      deps: [ankusa_gateway: "https://hexdocs.pm/ankusa_gateway"]
     ]
   end
 
@@ -68,22 +65,15 @@ defmodule AnkusaGatewayPostgres.MixProject do
       ]
   end
 
-  # Path deps for local development/test; Hex requirements otherwise, where a
-  # consumer resolves both from Hex (Hex rejects path deps). One conditional
-  # entry per app: Mix rejects two for the same app regardless of `:only`.
+  # A path dep for local development/test; the Hex requirement otherwise, where
+  # a consumer resolves it from Hex (Hex rejects path deps). One conditional
+  # entry: Mix rejects two for the same app regardless of `:only`.
   defp ankusa_deps do
     if Mix.env() in [:dev, :test] do
-      [
-        {:ankusa_gateway, path: "../ankusa_gateway"},
-        {:ankusa, path: "../ankusa", override: true},
-        # Core's own requirement on this is the Hex release, which Mix resolves
-        # when it loads `../ankusa` as a dependency (deps load under :prod), so
-        # the checkout is pinned here the same way `:ankusa` is.
-        {:async_api_spex, path: "../async_api_spex", override: true}
-      ]
+      [{:ankusa_gateway, path: "../ankusa_gateway"}]
     else
-      # Publish core and `ankusa_gateway` first: both are referenced from Hex.
-      [{:ankusa, "~> 0.8"}, {:ankusa_gateway, "~> 0.1"}]
+      # Publish `ankusa_gateway` first: it is referenced from Hex.
+      [{:ankusa_gateway, "~> 0.1"}]
     end
   end
 end

@@ -35,10 +35,14 @@ defmodule Ankusa do
     end
   end
 
-  @doc "Store the instance config in `:persistent_term` for read-mostly access."
+  @doc """
+  Store the instance config in `:persistent_term` for read-mostly access, and
+  hand the claim engine its part of it (`Ankusa.ClaimCheck.publish/1`).
+  """
   @spec put_config(Config.t()) :: :ok
   def put_config(%Config{instance: instance} = config) do
     :persistent_term.put({__MODULE__, :config, instance}, config)
+    Ankusa.ClaimCheck.publish(config)
   end
 
   @doc "Fetch the instance config."

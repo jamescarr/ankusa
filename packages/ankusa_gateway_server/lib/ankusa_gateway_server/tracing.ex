@@ -3,8 +3,8 @@ defmodule AnkusaGatewayServer.Tracing do
   Starts the OpenTelemetry SDK and the OTLP exporter when the config file says
   `tracing.enabled: true`.
 
-  Core carries only `opentelemetry_api`, so without an SDK every span call is a
-  no-op and a hook's `traceparent` rides through verbatim (`Ankusa.Trace`). This
+  The libraries carry only `opentelemetry_api`, so without an SDK every span
+  call is a no-op and a hook's `traceparent` rides through verbatim. This
   module is the switch: it writes the SDK's application environment from the
   `tracing` section and starts the two applications, before the instance, so the
   first request is already traced. `tracing.enabled: false` (the default) starts

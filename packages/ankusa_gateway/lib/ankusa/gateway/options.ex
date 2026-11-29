@@ -91,18 +91,18 @@ defmodule Ankusa.Gateway.Options do
   def scopes!(scopes, key) do
     scopes = string_list!(scopes, key)
 
-    case Ankusa.Principal.parse_scopes(scopes) do
+    case Ankusa.Gateway.Principal.parse_scopes(scopes) do
       {_scopes, _tenants, []} ->
         scopes
 
       {_scopes, _tenants, unknown} ->
         raise ArgumentError,
               "#{key} has unknown scopes #{inspect(unknown)}; known: " <>
-                "#{Enum.join(Ankusa.Principal.scopes(), ", ")}, tenant:<id>, tenant:*"
+                "#{Enum.join(Ankusa.Gateway.Principal.scopes(), ", ")}, tenant:<id>, tenant:*"
     end
   end
 
-  @doc "Is `ip` (as `Ankusa.Config.listen_ip!/2` returns it) a loopback address?"
+  @doc "Is `ip` (as `Ankusa.Gateway.Listener.listen_ip!/2` returns it) a loopback address?"
   @spec loopback?(:inet.ip_address()) :: boolean()
   def loopback?({127, _, _, _}), do: true
   def loopback?({0, 0, 0, 0, 0, 0, 0, 1}), do: true

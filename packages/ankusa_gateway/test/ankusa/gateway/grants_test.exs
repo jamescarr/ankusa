@@ -8,14 +8,14 @@ defmodule Ankusa.Gateway.GrantsTest do
 
   use ExUnit.Case, async: false
 
-  import Ankusa.TestHelpers
+  import Ankusa.Gateway.TestHelpers
 
-  alias Ankusa.BlobStore.LocalFS
   alias Ankusa.Gateway.ACL
   alias Ankusa.Gateway.ACL.Store
   alias Ankusa.Gateway.{Authn, Authz}
   alias Ankusa.Gateway.Authz.Request
-  alias Ankusa.Principal
+  alias Ankusa.Gateway.BlobStore.LocalFS
+  alias Ankusa.Gateway.Principal
 
   @moduletag :capture_log
   @moduletag :tmp_dir
@@ -27,7 +27,7 @@ defmodule Ankusa.Gateway.GrantsTest do
   defmodule CountingStore do
     @moduledoc false
 
-    alias Ankusa.BlobStore.LocalFS
+    alias Ankusa.Gateway.BlobStore.LocalFS
 
     def head_object(instance, key, opts) do
       count(opts, :head, key)
@@ -55,7 +55,7 @@ defmodule Ankusa.Gateway.GrantsTest do
   defmodule BrokenStore do
     @moduledoc false
 
-    alias Ankusa.BlobStore.LocalFS
+    alias Ankusa.Gateway.BlobStore.LocalFS
 
     def head_object(instance, key, opts), do: LocalFS.head_object(instance, key, opts)
     def put_object(instance, key, data, opts), do: LocalFS.put_object(instance, key, data, opts)
@@ -66,9 +66,7 @@ defmodule Ankusa.Gateway.GrantsTest do
   end
 
   defp boot(dir, opts \\ []) do
-    config = test_config(roles: [])
-    start_supervised!({Ankusa.Instance, config})
-    inst = config.instance
+    inst = unique_instance()
 
     authz =
       Map.merge(
@@ -86,7 +84,7 @@ defmodule Ankusa.Gateway.GrantsTest do
     store_opts = [root: dir] ++ Keyword.get(opts, :store_opts, [])
 
     gateway =
-      Ankusa.Gateway.Config.new(
+      gateway_config(
         instance: inst,
         port: 0,
         authz: authz,

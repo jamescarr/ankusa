@@ -1,37 +1,39 @@
 # ankusa_gateway
 
-The Ankusa gateway: an HTTP listener that serves claim-check refs to queue
-workers, and authenticates and authorizes every request with a configurable
-chain. It runs beside an `ankusa` core instance (which owns the claim stores),
-as its own image (`jamescarr/ankusa-gateway`), inside `jamescarr/ankusa` with
-the `claim_check` role, or embedded in your own Elixir application.
+An object storage gateway: packs many small writes into one object, serves
+ranged reads through a cache with coalescing and adaptive limits, and fronts
+S3, GCS, Azure Blob, OCI and the local filesystem with pluggable
+authentication and authorization.
 
-Design and wire formats: [ADR 0005](https://github.com/jamescarr/ankusa/blob/main/docs/adr/0005-standalone-gateway.md).
+It stands alone: it depends on no part of Ankusa, and runs as its own image
+(`jamescarr/ankusa-gateway`) or embedded in your Elixir application. Ankusa
+takes it as an optional dependency for claim checks, and its full image
+(`jamescarr/ankusa`) serves the gateway with the `claim_check` role.
+
+Design and wire formats: [ADR 0005](https://github.com/jamescarr/ankusa/blob/main/docs/adr/0005-standalone-gateway.md)
+and [ADR 0006](https://github.com/jamescarr/ankusa/blob/main/docs/adr/0006-gateway-below-core.md).
 The claims API contract: `priv/openapi/claim_check.v1.yaml`.
 
-## Embedding
+## Quick start
 
 ```elixir
 # mix.exs
-{:ankusa, "~> 0.8"},
 {:ankusa_gateway, "~> 0.1"}
 ```
 
 ```elixir
 children = [
-  {Ankusa.Instance,
-   Ankusa.Config.new(
-     instance: :default,
-     # no role: a gateway-only node. Keep yours if this node also ingests.
-     roles: [],
-     claim_check: %{blob_stores: [{Ankusa.BlobStore.S3, bucket: "claims", region: "us-east-1"}]},
-     metrics: %{enabled: true, extra: [Ankusa.Gateway.Metrics]}
-   )},
   {Ankusa.Gateway,
    Ankusa.Gateway.Config.new(
      instance: :default,
      port: 4001,
      ip: "0.0.0.0",
+     # the claim engine: where packs are written and read from
+     claim_check: [
+       blob_stores: [{Ankusa.Gateway.BlobStore.S3, bucket: "claims", region: "us-east-1"}]
+     ],
+     # the gateway's own /metrics, /health and /ready on port 4004
+     metrics: [enabled: true],
      auth: %{
        authenticators: [
          %{type: :jwt, issuer: "https://login.example.com/", audience: "ankusa",
@@ -44,13 +46,28 @@ children = [
 Supervisor.start_link(children, strategy: :one_for_one)
 ```
 
-Start the instance first: `Ankusa.Gateway` refuses to start without it.
+Write claims with `Ankusa.Gateway.ClaimCheck.check_in/4` (one conditional
+`PUT` per pack, however many payloads it holds); read them back over
+`GET /v1/claims/:tenant_id/:claim_id`, or in process with
+`Ankusa.Gateway.ClaimCheck.redeem/3`.
 
-## Moving from core's `:claim_check` role
+In your application's `prep_stop/1`, call `Ankusa.Gateway.drain/1`: `/ready`
+answers `503 draining` for `listener.drain_delay_ms` before the listener
+closes.
 
-| Core, before | Here |
+## Beside an Ankusa node
+
+Embedded beside an Ankusa instance of the same name, the gateway can read
+through that instance's claim engine instead of its own: give it
+`claim_check: :external` and start it after the instance. It then starts no
+claim stores of its own, and refuses to start while the instance's engine is
+not configured.
+
+## Moving from Ankusa's `:claim_check` role
+
+| Ankusa, before | Here |
 | --- | --- |
-| `roles: [:claim_check]` | `roles: []` (or your other roles) plus `{Ankusa.Gateway, config}` |
+| `roles: [:claim_check]` | `{Ankusa.Gateway, config}` |
 | `claim_check.port`, `ip`, `tls` | `Ankusa.Gateway.Config` `port`, `ip`, `tls` |
 | `claim_check.auth` (`mode` + `tokens` / `jwt` / `mtls`) | `auth.authenticators`: one entry of `type: :token`, `:jwt` or `:mtls` carrying the same block; `mode: :none` is `[]` |
 | `claim_check.authorize: {m, f, a}` | a module implementing `Ankusa.Gateway.Authorizer`, in `authz.authorizers`, named by the `claims` policy |
@@ -58,8 +75,10 @@ Start the instance first: `Ankusa.Gateway` refuses to start without it.
 | `claim_check.integrity_check` | `claims.integrity_check` |
 
 Every other `claim_check.*` key (stores, placement, key layout, ref signing,
-`read_*`) stays in core's config. The YAML images migrate a version-1 file
-for you.
+`read_*`) is the gateway's own `claim_check`
+(`Ankusa.Gateway.ClaimCheck.Config`), or stays with the Ankusa instance when
+the gateway runs with `claim_check: :external`. The YAML images migrate a
+version-1 file for you.
 
 ## Authentication
 
@@ -206,6 +225,8 @@ the space's policy. One space and one policy over it:
 ```elixir
 Ankusa.Gateway.Config.new(
   instance: :default,
+  # objects only: no claims API, so no claim engine to configure
+  claims: %{enabled: false},
   authz: %{
     authorizers: %{
       "teams" =>
@@ -221,7 +242,7 @@ Ankusa.Gateway.Config.new(
   },
   spaces: %{
     "docs" => %{
-      store: {Ankusa.BlobStore.S3, bucket: "reports", region: "us-east-1"},
+      store: {Ankusa.Gateway.BlobStore.S3, bucket: "reports", region: "us-east-1"},
       prefix: "docs/",
       policy: "docs",
       max_object_bytes: 16_777_216
@@ -260,6 +281,7 @@ spaces. It defines the `grants` authorizer (a policy must list it), appends the
 ```elixir
 Ankusa.Gateway.Config.new(
   instance: :default,
+  claims: %{enabled: false},
   authz: %{
     authorizers: %{
       "team" =>
@@ -274,7 +296,7 @@ Ankusa.Gateway.Config.new(
     policies: %{"docs" => %{mode: :first, steps: ["grants", "team"]}}
   },
   spaces: %{
-    "docs" => %{store: {Ankusa.BlobStore.S3, bucket: "reports", region: "us-east-1"},
+    "docs" => %{store: {Ankusa.Gateway.BlobStore.S3, bucket: "reports", region: "us-east-1"},
                 prefix: "docs/", policy: "docs"}
   },
   sharing: %{
@@ -302,7 +324,11 @@ updates are only safe from one gateway node (the compare-and-swap lock is
 
 ## Metrics
 
-Add `Ankusa.Gateway.Metrics` to core's `metrics.extra`:
+With `metrics.enabled` the gateway serves its own `/metrics` on
+`metrics.port` (`Ankusa.Gateway.Metrics.Router`), with the claim engine's
+series and `ankusa_instance_subtree_down_total`; embedded in a host that has
+its own Prometheus reporter, add `Ankusa.Gateway.Metrics.metrics/1` to it
+instead (an Ankusa node's `metrics.extra`). The gateway's series:
 `ankusa_gateway_requests_total{api,status}`,
 `ankusa_gateway_request_duration_seconds{api}`, the authentication and policy
 decisions (`ankusa_gateway_authn_total`, `ankusa_gateway_authz_decisions_total`,

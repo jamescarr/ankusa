@@ -41,11 +41,10 @@ defmodule Ankusa.Gateway.Authn.Introspection do
 
   @behaviour Ankusa.Gateway.Authenticator
 
-  alias Ankusa.Admin.Auth
+  alias Ankusa.Gateway.Authn
   alias Ankusa.Gateway.Authn.JWT
-  alias Ankusa.Gateway.{Caller, Options, Url}
-  alias Ankusa.HttpClient
-  alias Ankusa.Principal
+  alias Ankusa.Gateway.{Caller, Options, Principal, Url}
+  alias Ankusa.Gateway.HttpClient
 
   @own_keys [
     :url,
@@ -151,7 +150,7 @@ defmodule Ankusa.Gateway.Authn.Introspection do
 
   @impl true
   def credential(conn, _ctx) do
-    case Auth.bearer(conn) do
+    case Authn.bearer(conn) do
       {:ok, token} -> {:ok, token}
       :error -> :none
     end

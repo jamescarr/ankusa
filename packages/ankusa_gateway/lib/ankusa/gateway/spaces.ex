@@ -5,7 +5,7 @@ defmodule Ankusa.Gateway.Spaces do
 
   | Key | Default | |
   | --- | --- | --- |
-  | `store` | required | `{module, opts}`; the module exports `Ankusa.BlobStore`'s object operations (`head_object/3`, `get_object/3`, `put_object/4`, `delete_object/3`, `list_page/3`) |
+  | `store` | required | `{module, opts}`; the module exports `Ankusa.Gateway.BlobStore`'s object operations (`head_object/3`, `get_object/3`, `put_object/4`, `delete_object/3`, `list_page/3`) |
   | `prefix` | `""` | `""` or ending in `/`, at most 512 bytes; its segments obey the key rules |
   | `policy` | required | a policy of `gateway.authz.policies` |
   | `max_object_bytes` | `67108864` | 1..4294967295: the largest object written or read whole |
@@ -140,12 +140,7 @@ defmodule Ankusa.Gateway.Spaces do
               "(head_object/3, get_object/3, put_object/4, delete_object/3, list_page/3)"
     end
 
-    if module == Ankusa.BlobStore.LocalFS and not is_binary(opts[:root]) do
-      raise ArgumentError, "#{key}: Ankusa.BlobStore.LocalFS needs :root"
-    end
-
-    :ok = Ankusa.BlobStore.Options.validate!(module, opts, key)
-    :ok = Ankusa.BlobStore.SSE.validate!(module, opts, key)
+    :ok = Ankusa.Gateway.BlobStore.validate_store!(module, opts, key)
     {module, opts}
   end
 

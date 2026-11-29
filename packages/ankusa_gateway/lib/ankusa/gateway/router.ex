@@ -22,10 +22,10 @@ defmodule Ankusa.Gateway.Router do
 
   use Plug.Router, copy_opts_to_assign: :ankusa_opts
 
-  alias Ankusa.Http
+  alias Ankusa.Gateway.Http
 
   plug(Ankusa.Gateway.Authn)
-  plug(Ankusa.Audit.Context)
+  plug(Ankusa.Gateway.RequestContext)
   plug(:match)
   plug(:dispatch)
 

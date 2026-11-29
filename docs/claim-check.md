@@ -1356,9 +1356,13 @@ read.
 
 ## From Elixir
 
-Embedding the library? `Ankusa.ClaimCheck.check_in/4` checks a batch's claims in
-for one tenant, `check_in_batch/2` groups many tenants and splits packs, and
-`redeem/3` fetches a reference's bytes and runs the sha256 check for you:
+Embedding the library? Claim checks need the optional `ankusa_gateway`
+dependency (`{:ankusa_gateway, "~> 0.1"}`, the claim engine; without it every
+call below answers `{:error, {:unavailable, :no_engine}}` and a body over a
+sink's `inline_max_bytes` fails its delivery). `Ankusa.ClaimCheck.check_in/4`
+checks a batch's claims in for one tenant, `check_in_batch/2` groups many
+tenants and splits packs, and `redeem/3` fetches a reference's bytes and runs
+the sha256 check for you:
 
 ```elixir
 {:ok, claims} = Ankusa.ClaimCheck.check_in(:default, "acme", [%{id: id, body: body}])

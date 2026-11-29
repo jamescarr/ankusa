@@ -1,14 +1,21 @@
 #!/usr/bin/env bash
-#MISE description="ankusa core's :integration suite against the floci object-store emulators"
+#MISE description="The :integration suites of the gateway and ankusa core against the floci object-store emulators"
 set -euo pipefail
 source "$MISE_PROJECT_ROOT/.mise/lib/pkg.sh"
-cd "$ROOT/packages/ankusa"
+# The gateway owns the object-store adapters and their emulators (ADR 0006).
+cd "$ROOT/packages/ankusa_gateway"
 
-compose=(docker compose -f docker-compose.integration.yml)
+compose=(docker compose -f "$ROOT/packages/ankusa_gateway/docker-compose.integration.yml")
 "${compose[@]}" up -d
 trap '"${compose[@]}" down -v' EXIT
 # The bootstrap containers create the buckets/containers and exit; the suite
 # needs them finished, not just started.
 "${compose[@]}" wait s3-bootstrap gcs-bootstrap azure-bootstrap oci-bootstrap
+mix deps.get --check-locked
+mix test --only integration
+
+# Core runs its backup, tenant-erase and sink round trips against the same
+# emulators, through the gateway's adapters.
+cd "$ROOT/packages/ankusa"
 mix deps.get --check-locked
 mix test --only integration

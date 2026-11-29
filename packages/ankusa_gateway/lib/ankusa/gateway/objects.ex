@@ -38,11 +38,10 @@ defmodule Ankusa.Gateway.Objects do
 
   require Logger
 
-  alias Ankusa.ClaimCheck.Reader
-  alias Ankusa.Gateway.{Authz, Config, Range, Spaces}
+  alias Ankusa.Gateway.{Authz, Config, Http, Range, Spaces, Telemetry}
   alias Ankusa.Gateway.Authz.Request
+  alias Ankusa.Gateway.ClaimCheck.Reader
   alias Ankusa.Gateway.Objects.Budget
-  alias Ankusa.{Http, Telemetry}
 
   @max_metadata 16
   @metadata_name ~r/\A[a-z0-9-]{1,64}\z/
@@ -525,7 +524,7 @@ defmodule Ankusa.Gateway.Objects do
     do: for(<<byte <- value>>, reduce: true, do: (ok -> ok and byte in 0x20..0x7E))
 
   defp body(conn, gateway, length) do
-    read_opts = Http.read_opts(Ankusa.config(gateway.instance))
+    read_opts = Http.read_opts(gateway.listener)
 
     case Http.read_body_limited(conn, max(length, 1), read_opts) do
       {:ok, body, conn} when byte_size(body) == length ->

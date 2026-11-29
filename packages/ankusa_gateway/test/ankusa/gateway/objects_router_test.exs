@@ -9,10 +9,10 @@ defmodule Ankusa.Gateway.ObjectsRouterTest do
 
   use ExUnit.Case, async: false
 
-  import Ankusa.TestHelpers
+  import Ankusa.Gateway.TestHelpers
 
-  alias Ankusa.Admin.Auth.Token
-  alias Ankusa.BlobStore.LocalFS
+  alias Ankusa.Gateway.Authn.Token
+  alias Ankusa.Gateway.BlobStore.LocalFS
   alias Ankusa.Gateway.Objects.Budget
   alias Ankusa.Gateway.Router
 
@@ -74,9 +74,7 @@ defmodule Ankusa.Gateway.ObjectsRouterTest do
   end
 
   setup %{tmp_dir: dir} = context do
-    config = test_config(roles: [])
-    start_supervised!({Ankusa.Instance, config})
-    inst = config.instance
+    inst = unique_instance()
     race = {inst, make_ref()}
 
     tokens = [
@@ -124,7 +122,7 @@ defmodule Ankusa.Gateway.ObjectsRouterTest do
       )
 
     gateway =
-      Ankusa.Gateway.Config.new(
+      gateway_config(
         instance: inst,
         port: 0,
         auth: %{authenticators: [%{type: :token, tokens: tokens}]},

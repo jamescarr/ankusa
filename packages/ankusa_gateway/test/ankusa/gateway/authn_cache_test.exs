@@ -9,10 +9,11 @@ defmodule Ankusa.Gateway.AuthnCacheTest do
 
   @moduletag :capture_log
 
-  alias Ankusa.Admin.Auth.Token
+  import Ankusa.Gateway.TestHelpers, only: [gateway_config: 1]
+
   alias Ankusa.Gateway.{Authn, Cache}
-  alias Ankusa.Gateway.Config, as: GatewayConfig
-  alias Ankusa.Principal
+  alias Ankusa.Gateway.Authn.Token
+  alias Ankusa.Gateway.Principal
 
   # A bearer authenticator that counts its calls and refuses "bad", and asks
   # for its refusals to be cached, as one that calls out would.
@@ -47,7 +48,6 @@ defmodule Ankusa.Gateway.AuthnCacheTest do
 
   setup do
     inst = :"authncache#{System.unique_integer([:positive])}"
-    Ankusa.put_config(Ankusa.Config.new(instance: inst, roles: []))
     test = self()
     handler = "authn-cache-#{inst}"
 
@@ -67,7 +67,7 @@ defmodule Ankusa.Gateway.AuthnCacheTest do
 
   defp chain(inst, authenticators, cache \\ %{}) do
     config =
-      GatewayConfig.new(instance: inst, auth: %{authenticators: authenticators, cache: cache})
+      gateway_config(instance: inst, auth: %{authenticators: authenticators, cache: cache})
 
     Ankusa.Gateway.put_config(config)
 
@@ -157,8 +157,8 @@ defmodule Ankusa.Gateway.AuthnCacheTest do
 
     assert run(inst, token).assigns.principal.id == "alice"
     # The keys table goes with its owner: a miss could verify nothing now.
-    stop_supervised!({Ankusa.Admin.Auth.JWT.Keys, inst, :gateway_auth_keys})
-    refute :ets.whereis(:"ankusa_gateway_auth_keys_#{inst}") |> is_reference()
+    stop_supervised!({Ankusa.Gateway.Authn.JWT.Keys, inst, :gateway_auth_keys})
+    refute :ets.whereis(:"ankusa_gateway_gateway_auth_keys_#{inst}") |> is_reference()
     assert run(inst, token).assigns.principal.id == "alice"
     assert_received {:authn, %{cached: false, result: :ok}}
     assert_received {:authn, %{cached: true, result: :ok}}

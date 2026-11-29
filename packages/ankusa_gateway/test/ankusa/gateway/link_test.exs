@@ -8,11 +8,11 @@ defmodule Ankusa.Gateway.LinkTest do
 
   use ExUnit.Case, async: false
 
-  import Ankusa.TestHelpers
+  import Ankusa.Gateway.TestHelpers
 
-  alias Ankusa.Admin.Auth.Token
   alias Ankusa.Gateway.ACL
   alias Ankusa.Gateway.Authn
+  alias Ankusa.Gateway.Authn.Token
   alias Ankusa.Gateway.Sharing.Link
   alias Ankusa.Gateway.Spaces
 
@@ -23,12 +23,10 @@ defmodule Ankusa.Gateway.LinkTest do
   @old_key String.duplicate("o", 32)
 
   setup do
-    config = test_config(roles: [])
-    start_supervised!({Ankusa.Instance, config})
-    inst = config.instance
+    inst = unique_instance()
 
     gateway =
-      Ankusa.Gateway.Config.new(
+      gateway_config(
         instance: inst,
         port: 0,
         auth: %{

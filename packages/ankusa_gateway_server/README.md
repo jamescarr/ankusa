@@ -2,12 +2,14 @@
 
 The Ankusa gateway as its own image: the claims API that queue workers redeem
 claim-check refs at (`GET /v1/claims/{tenant_id}/{claim_id}`), authenticated
-and authorized per request. It runs a core instance with no role (it never
-opens a store of hooks) and `Ankusa.Gateway` beside it, configured by one YAML
-file. The full image, `jamescarr/ankusa`, runs the same gateway when its
-`node.roles` lists `claim_check`.
+and authorized per request. It runs `Ankusa.Gateway` alone, with its own claim
+engine over the stores `claim_check` names (else `storage`'s), configured by
+one YAML file; Ankusa core is not in the image. The full image,
+`jamescarr/ankusa`, runs the same gateway when its `node.roles` lists
+`claim_check`.
 
-Design: [ADR 0005](https://github.com/jamescarr/ankusa/blob/main/docs/adr/0005-standalone-gateway.md).
+Design: [ADR 0005](https://github.com/jamescarr/ankusa/blob/main/docs/adr/0005-standalone-gateway.md),
+[ADR 0006](https://github.com/jamescarr/ankusa/blob/main/docs/adr/0006-gateway-below-core.md).
 Library: [`ankusa_gateway`](https://github.com/jamescarr/ankusa/tree/main/packages/ankusa_gateway).
 API contract: [`claim_check.v1.yaml`](https://github.com/jamescarr/ankusa/blob/main/packages/ankusa_gateway/priv/openapi/claim_check.v1.yaml).
 
@@ -83,4 +85,4 @@ config as redacted JSON, the gateway's under `"gateway"`), `version`,
 | Port | |
 | --- | --- |
 | 4001 | the gateway: `GET /health`, `GET /ready`, `GET\|HEAD /v1/claims/…` |
-| 4004 | `metrics.enabled`: `/metrics` (`ankusa_gateway_*` included), `/health`, `/ready` |
+| 4004 | `metrics.enabled`: `/metrics` (the gateway's and its claim engine's series), `/health`, `/ready` |

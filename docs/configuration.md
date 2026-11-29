@@ -1076,7 +1076,7 @@ sources:
 field. A provider's own credentials come from `${VAR}` or `${file:…}`, never
 from another `${sm:}`. Providers are `AnkusaGatewayServer.SecretProvider.Vault` and
 `AnkusaGatewayServer.SecretProvider.AwsSecretsManager`, behind the
-`Ankusa.SecretProvider` behaviour (`fetch(ref, opts)` returning
+`AnkusaGatewayServer.SecretProvider` behaviour (`fetch(ref, opts)` returning
 `{:ok, binary} | {:error, :not_found | :unavailable}`).
 
 A reference that cannot be resolved at boot (a missing file, a manager that is
@@ -1398,7 +1398,7 @@ The gateway's listener keys are not core's: `Ankusa.Gateway.Config.new/2`
 | `storage.roll_ms` | `30_000` | ...and a smaller batch (a partial segment) is written once its oldest hook has waited this long. `0` writes every tick. An archive replay's `to` must be at least `roll_ms + interval_ms` old, so the compactor has written the window. |
 | `storage.interval_ms` | `1_000` | Compactor tick interval. |
 | `storage.max_segments_per_tick` | `16` | The most segments one compactor tick writes; the rest of a backlog waits for the next tick. A positive integer. |
-| `storage.blob_store` `:sse` | not set | `sse: %{type: :aes256}` or `%{type: :kms, key_id: key}` in the options of `Ankusa.BlobStore.S3`, `GCS`, `Azure` (`key_id` = the encryption scope) and `OCI`: server-side encryption, sent on every `put/4` of that store (segments, backups, claim packs: whichever are configured on it). Checked at boot; `LocalFS` refuses it. See [`Ankusa.BlobStore.SSE`](storage.md#encryption-at-rest). |
+| `storage.blob_store` `:sse` | not set | `sse: %{type: :aes256}` or `%{type: :kms, key_id: key}` in the options of `Ankusa.Gateway.BlobStore.S3`, `GCS`, `Azure` (`key_id` = the encryption scope) and `OCI`: server-side encryption, sent on every `put/4` of that store (segments, backups, claim packs: whichever are configured on it). Checked at boot; `LocalFS` refuses it. See [`Ankusa.Gateway.BlobStore.SSE`](storage.md#encryption-at-rest). |
 | `secrets.kek` | `nil` | The key-encryption key for stored source secrets: 32 bytes, base64 (`openssl rand -base64 32`), optionally `"<id>:<base64>"` (the id is written into every value it encrypts; without one it is a digest of the key). Encrypts the secret-bearing fields (those `Ankusa.Admin.Redact` hides) of every spec `Ankusa.SourceStore.Persistent` or `Ankusa.SourceStore.Redis` stores, with AES-256-GCM. A stored source no configured key opens refuses the boot. `/v1/config` shows it as `[REDACTED]`. |
 | `secrets.kek_previous` | `[]` | Keys that may still decrypt, never encrypt: the old key while a rotation is rolled out. Needs `kek` or `kek_provider`. |
 | `secrets.kek_provider` | `nil` | `{module, fun, args}` instead of `kek`: called once when the source store starts, returning `{:ok, [kek \| previous]}` (each a `kek` string or `{id, key}`; the first is current). Exclusive with `kek`. A provider that fails refuses the boot. |
@@ -2197,7 +2197,7 @@ pool of 8 against a 100 ms receiver tops out at 80 requests a second. Boot warns
 when `pool_size * pool_count` is below `dispatch.concurrency`, or when `max_pools *
 pool_size * pool_count` is more than `ulimit -n`. A sink can set its own
 `pool: [pool_size:, pool_count:, pool_timeout:, protocols:]`; a request with its own
-`req_options: [finch: [name: …]]` (the object stores' `Ankusa.BlobStore.Pool`) or
+`req_options: [finch: [name: …]]` (the object stores' `Ankusa.Gateway.BlobStore.Pool`) or
 `plug:` keeps that transport. Tests: `http_client_test.exs` (`pool reaped`,
 `http2`, the two ceilings, the refusal), `bench/pools_bench.exs` (10⁵ origins).
 
@@ -2259,8 +2259,8 @@ the map.
 | `Ankusa.SourceStore` | Source config, secrets, policy | `SourceStore.Static` | `SourceStore.Persistent` (API-managed sources in this node's store) |
 | `Ankusa.Sink` | What happens to a delivered hook | `Sink.Log` | `Sink.Http` (Req forward), `Sink.SQS` (`SendMessageBatch`, in core), `Sink.RabbitMQ` (exchange publish, `ankusa_rabbitmq` package), `Sink.Kafka` (topic produce, `ankusa_kafka` package), `Sink.NATS` (JetStream subject publish, `ankusa_nats` package), `Sink.Redis` (pub/sub channel publish, `ankusa_redis` package) |
 | `Ankusa.RetryPolicy` | Backoff / give-up | `RetryPolicy.Exponential` (jitter) | none |
-| `Ankusa.BlobStore` | Segment PUT / range GET / delete | `BlobStore.LocalFS` | `BlobStore.S3` (+R2/MinIO), `BlobStore.GCS` |
-| `Ankusa.ClaimCheck` | Pack claims into the object store, redeem by reference | none (the instance's `BlobStore`) | none |
+| `Ankusa.BlobStore` | Segment PUT / range GET / delete | `BlobStore.LocalFS` | `Ankusa.Gateway.BlobStore.S3` (+R2/MinIO), `.GCS`, `.Azure`, `.OCI` (the optional `ankusa_gateway` package) |
+| `Ankusa.ClaimCheck` | Pack claims into the object store, redeem by reference | none without the optional `ankusa_gateway` package (`{:unavailable, :no_engine}`); with it, `Ankusa.Gateway.ClaimCheck` over the instance's `BlobStore` | none |
 | `Ankusa.Codec` | Segment record framing | `Codec.Raw` (len-prefixed, CRC32) | none |
 
 Swapping a behaviour is a one-line config change, `route_resolver:

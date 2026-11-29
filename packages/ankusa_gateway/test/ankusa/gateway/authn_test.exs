@@ -6,18 +6,19 @@ defmodule Ankusa.Gateway.AuthnTest do
 
   use ExUnit.Case, async: false
 
-  alias Ankusa.Admin.Auth.Token
-  alias Ankusa.Gateway.Authn
-  alias Ankusa.Gateway.Config, as: GatewayConfig
-  alias Ankusa.Principal
+  import Ankusa.Gateway.TestHelpers, only: [gateway_config: 1, gateway_config: 2]
 
-  @tls_dir Path.expand("../../../../ankusa/test/fixtures/tls", __DIR__)
+  alias Ankusa.Gateway.Authn
+  alias Ankusa.Gateway.Authn.Token
+  alias Ankusa.Gateway.Config, as: GatewayConfig
+  alias Ankusa.Gateway.Principal
+
+  @tls_dir Path.expand("../../fixtures/tls", __DIR__)
   @first "https://first.test/"
   @second "https://second.test/"
 
   setup do
     inst = :"authn#{System.unique_integer([:positive])}"
-    Ankusa.put_config(Ankusa.Config.new(instance: inst, roles: []))
     %{inst: inst}
   end
 
@@ -25,7 +26,7 @@ defmodule Ankusa.Gateway.AuthnTest do
   # a `jwt` authenticator needs one) started.
   defp chain(inst, authenticators, opts \\ []) do
     config =
-      GatewayConfig.new([instance: inst, auth: %{authenticators: authenticators}] ++ opts)
+      gateway_config([instance: inst, auth: %{authenticators: authenticators}] ++ opts)
 
     Ankusa.Gateway.put_config(config)
     Enum.each(Ankusa.Gateway.Supervisor.keys_children(config), &start_supervised!/1)
@@ -140,7 +141,7 @@ defmodule Ankusa.Gateway.AuthnTest do
 
       def authenticate(_conn, _ctx) do
         send(self(), :spy_asked)
-        {:ok, Ankusa.Principal.operator(), nil}
+        {:ok, Ankusa.Gateway.Principal.operator(), nil}
       end
     end
 
@@ -195,10 +196,10 @@ defmodule Ankusa.Gateway.AuthnTest do
     end
 
     assert %GatewayConfig{} =
-             GatewayConfig.new(instance: inst, ip: "0.0.0.0", auth: %{allow_insecure: true})
+             gateway_config(instance: inst, ip: "0.0.0.0", auth: %{allow_insecure: true})
 
     assert %GatewayConfig{} =
-             GatewayConfig.new([instance: inst, ip: "0.0.0.0"], check_exposure: false)
+             gateway_config([instance: inst, ip: "0.0.0.0"], check_exposure: false)
 
     # On loopback the empty chain is the operator.
     chain(inst, [])

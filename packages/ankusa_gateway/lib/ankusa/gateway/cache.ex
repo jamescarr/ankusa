@@ -7,7 +7,7 @@ defmodule Ankusa.Gateway.Cache do
   entry only costs a recomputation, never a wrong answer.
 
   Instance-scoped: a cache registers under
-  `Ankusa.via(instance, {:gateway_cache, name})` and the Nebulex API is called
+  `Ankusa.Gateway.via(instance, {:gateway_cache, name})` and the Nebulex API is called
   with its pid. Every function is a miss (or a no-op) while the cache is not
   running, so a request never fails because a cache restarted.
   """
@@ -28,7 +28,7 @@ defmodule Ankusa.Gateway.Cache do
     Supervisor.child_spec(
       {Store,
        [
-         name: Ankusa.via(instance, {:gateway_cache, name}),
+         name: Ankusa.Gateway.via(instance, {:gateway_cache, name}),
          max_size: Keyword.fetch!(opts, :max_entries),
          allocated_memory: Keyword.fetch!(opts, :max_bytes),
          gc_interval: max(60_000, 2 * max_ttl),
@@ -98,5 +98,5 @@ defmodule Ankusa.Gateway.Cache do
     :exit, _ -> %{entries: 0, bytes: 0}
   end
 
-  defp whereis(instance, name), do: Ankusa.whereis(instance, {:gateway_cache, name})
+  defp whereis(instance, name), do: Ankusa.Gateway.whereis(instance, {:gateway_cache, name})
 end

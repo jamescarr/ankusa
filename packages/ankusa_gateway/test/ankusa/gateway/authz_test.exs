@@ -6,11 +6,11 @@ defmodule Ankusa.Gateway.AuthzTest do
 
   use ExUnit.Case, async: false
 
+  import Ankusa.Gateway.TestHelpers, only: [gateway_config: 1]
   import ExUnit.CaptureLog
 
   alias Ankusa.Gateway.Authz
   alias Ankusa.Gateway.Authz.Request
-  alias Ankusa.Gateway.Config, as: GatewayConfig
 
   defmodule Stub do
     @behaviour Ankusa.Gateway.Authorizer
@@ -45,14 +45,14 @@ defmodule Ankusa.Gateway.AuthzTest do
 
   defp decide(inst, mode, steps) do
     Ankusa.Gateway.put_config(
-      GatewayConfig.new(
+      gateway_config(
         instance: inst,
         authz: %{authorizers: @stubs, policies: %{"p" => %{mode: mode, steps: steps}}}
       )
     )
 
     request = %Request{
-      principal: Ankusa.Principal.operator(),
+      principal: Ankusa.Gateway.Principal.operator(),
       via: :anonymous,
       subject_key: <<0::128>>,
       action: :read,
@@ -146,9 +146,9 @@ defmodule Ankusa.Gateway.AuthzTest do
       }
     end
 
-    reader = Ankusa.Principal.new("r", ["claims:read", "tenant:acme"])
-    writer = Ankusa.Principal.new("w", ["sources:write", "tenant:acme"])
-    other = Ankusa.Principal.new("o", ["claims:read", "tenant:globex"])
+    reader = Ankusa.Gateway.Principal.new("r", ["claims:read", "tenant:acme"])
+    writer = Ankusa.Gateway.Principal.new("w", ["sources:write", "tenant:acme"])
+    other = Ankusa.Gateway.Principal.new("o", ["claims:read", "tenant:globex"])
 
     assert {:ok, :allow, _} = Scopes.decide(request.(reader, :read, claim), %{}, %{})
 

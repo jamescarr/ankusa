@@ -175,6 +175,7 @@ jobs:
           # does not recognise runs everything.
           every=0
           core=0
+          gateway=0
           touched=""
           conformance=false
           integration=false
@@ -205,6 +206,9 @@ jobs:
                 case "$path" in
                   packages/ankusa/* | packages/async_api_spex/*) core=1 ;;
                 esac
+                case "$path" in
+                  packages/ankusa_gateway/*) gateway=1 ;;
+                esac
                 # The producer vectors are core's encoder's output, and the
                 # shared job is the only thing that regenerates and validates
                 # them. Each SDK's own `check:package` already runs that SDK's
@@ -212,8 +216,11 @@ jobs:
                 case "$path" in
                   packages/ankusa/*) conformance=true ;;
                 esac
+                # The object-store adapters and their emulators live in the
+                # gateway (ADR 0006); core runs its backup round trip against
+                # the same emulators, through those adapters.
                 case "$path" in
-                  packages/ankusa/*) integration=true ;;
+                  packages/ankusa/* | packages/ankusa_gateway/*) integration=true ;;
                 esac
                 # The crash drills ack through the built image: the ack path
                 # by name first (`queue/writer.ex`, `store.ex`,
@@ -269,22 +276,35 @@ jobs:
             everything "a toolchain, CI or script file, or a path this filter does not know, changed: every job runs"
           fi
 
-          # The dependency rule from AGENTS.md: every adapter package and
-          # `ankusa_server` path-depend on `ankusa` core, so a core change is
-          # not finished until they pass — the whole Mix group, which is every
-          # `hex` package (`ankusa`, the five adapters, `async_api_spex`,
-          # `sdk-elixir`) plus `ankusa_server` (kind `docker`).
-          if [ "$core" = 1 ]; then
+          # The dependency rule from AGENTS.md, which follows the path
+          # dependencies (ADR 0006). The gateway library is at the bottom:
+          # core takes it as an optional dependency, and every adapter and both
+          # images build on one or the other, so a gateway change is not
+          # finished until the whole Mix group passes — every `hex` package
+          # plus the two images (kind `docker`).
+          if [ "$gateway" = 1 ]; then
             for name in $all; do
               case "$(pkg_kind "$name")" in
                 hex | docker) touched="$touched $name" ;;
               esac
             done
           fi
+          # A core change reaches the same group except the three gateway
+          # packages, which never depend on core.
+          if [ "$core" = 1 ]; then
+            for name in $all; do
+              case "$name" in
+                ankusa_gateway | ankusa_gateway_postgres | ankusa_gateway_server) continue ;;
+              esac
+              case "$(pkg_kind "$name")" in
+                hex | docker) touched="$touched $name" ;;
+              esac
+            done
+          fi
 
-          # Path dependencies beyond core: the Postgres table source implements the
-          # gateway library's behaviour, and the two images embed the library.
-          case " $touched " in *" ankusa_gateway "*) touched="$touched ankusa_gateway_postgres" ;; esac
+          # Path dependencies beyond those two rules: the gateway image embeds
+          # the Postgres table source, and the full image embeds all three
+          # gateway packages.
           case " $touched " in *" ankusa_gateway "* | *" ankusa_gateway_postgres "*) touched="$touched ankusa_gateway_server ankusa_server" ;; esac
           case " $touched " in *" ankusa_gateway_server "*) touched="$touched ankusa_server" ;; esac
 
@@ -436,15 +456,18 @@ jobs:
       # (same failure).
       # `mix-v21-`: CR-3 — `Ankusa.Sink.Template.normalize_sink!/2` and
       # `templated?/1`, called by the image's loader, are new, same failure.
+      # `mix-v22-`: ADR 0006 — `AnkusaGatewayServer.Sections.default_root/1`,
+      # `gateway_runtime/2` and `blob_store!/4`, called by the image's loader,
+      # are new, same failure.
       - name: cache mix deps
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             packages/${{ matrix.package }}/deps
             packages/${{ matrix.package }}/_build
-          key: mix-v21-${{ runner.os }}-${{ runner.arch }}-${{ matrix.package }}-${{ hashFiles('.mise.toml') }}-${{ hashFiles(format('packages/{0}/mix.lock', matrix.package)) }}
+          key: mix-v22-${{ runner.os }}-${{ runner.arch }}-${{ matrix.package }}-${{ hashFiles('.mise.toml') }}-${{ hashFiles(format('packages/{0}/mix.lock', matrix.package)) }}
           restore-keys: |
-            mix-v21-${{ runner.os }}-${{ runner.arch }}-${{ matrix.package }}-${{ hashFiles('.mise.toml') }}-
+            mix-v22-${{ runner.os }}-${{ runner.arch }}-${{ matrix.package }}-${{ hashFiles('.mise.toml') }}-
       # sdk-go has no dependencies outside the standard library, but
       # `go test -race -count=1` rebuilds the race-instrumented standard
       # library and the package on every run — 39 s of a 77 s job; locally the
@@ -779,9 +802,9 @@ jobs:
           mix deps.get --check-locked
           mix test.coverage
 
-  # Core's object-store adapters (and the S3 backup round trip) against the
-  # floci emulators: `mix test --only integration` (the rest of core's suite
-  # runs in the `ankusa-test` job).
+  # The object-store adapters of the gateway and core (with the S3 backup round
+  # trip) against the floci emulators: `mix test --only integration` in each
+  # (the rest of their suites runs in the package jobs).
   integration:
     name: core integration (floci)
     needs: changes
@@ -804,7 +827,9 @@ jobs:
           path: |
             packages/ankusa/deps
             packages/ankusa/_build
-          key: mix-v5-${{ runner.os }}-${{ runner.arch }}-ankusa-integration-${{ hashFiles('.mise.toml') }}-${{ hashFiles('packages/ankusa/mix.lock') }}
+            packages/ankusa_gateway/deps
+            packages/ankusa_gateway/_build
+          key: mix-v5-${{ runner.os }}-${{ runner.arch }}-ankusa-integration-${{ hashFiles('.mise.toml') }}-${{ hashFiles('packages/ankusa/mix.lock', 'packages/ankusa_gateway/mix.lock') }}
           restore-keys: |
             mix-v5-${{ runner.os }}-${{ runner.arch }}-ankusa-integration-${{ hashFiles('.mise.toml') }}-
       - name: rocksdb system deps
@@ -825,7 +850,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/docker-images
-          key: images-v1-${{ runner.os }}-${{ runner.arch }}-integration-${{ hashFiles('packages/ankusa/docker-compose.integration.yml') }}
+          key: images-v1-${{ runner.os }}-${{ runner.arch }}-integration-${{ hashFiles('packages/ankusa_gateway/docker-compose.integration.yml') }}
           restore-keys: |
             images-v1-${{ runner.os }}-${{ runner.arch }}-integration-
       - name: load the emulators' images
@@ -833,7 +858,7 @@ jobs:
           set -euo pipefail
           refs=()
           while IFS= read -r ref; do refs+=("$ref"); done < <(
-            docker compose -f packages/ankusa/docker-compose.integration.yml config --images
+            docker compose -f packages/ankusa_gateway/docker-compose.integration.yml config --images
           )
           scripts/ci/images.sh sync "${{ runner.temp }}/docker-images" "${refs[@]}"
       - run: mise run test:integration
@@ -843,7 +868,7 @@ jobs:
           set -euo pipefail
           refs=()
           while IFS= read -r ref; do refs+=("$ref"); done < <(
-            docker compose -f packages/ankusa/docker-compose.integration.yml config --images
+            docker compose -f packages/ankusa_gateway/docker-compose.integration.yml config --images
           )
           scripts/ci/images.sh save "${{ runner.temp }}/docker-images" "${refs[@]}"
 
@@ -1199,8 +1224,8 @@ jobs:
       - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
         with:
           version: 2026.10.12
-          # Mix over core (RocksDB, so cmake), as `bench-tenant`.
-          install_args: elixir erlang cmake
+          # Mix over the gateway alone: no RocksDB, so no cmake.
+          install_args: elixir erlang
           cache_key: "{{default}}-${{ hashFiles('.mise/conf.d/*.toml') }}-hex" # the default key skips .mise/conf.d/
       - name: cache mix deps
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1211,8 +1236,6 @@ jobs:
           key: mix-v5-${{ runner.os }}-${{ runner.arch }}-ankusa_gateway-bench-${{ hashFiles('.mise.toml') }}-${{ hashFiles('packages/ankusa_gateway/mix.lock') }}
           restore-keys: |
             mix-v5-${{ runner.os }}-${{ runner.arch }}-ankusa_gateway-bench-${{ hashFiles('.mise.toml') }}-
-      - name: rocksdb system deps
-        run: sudo apt-get update && sudo apt-get install -y libzstd-dev
       - run: mix local.hex --force && mix local.rebar --force
       - run: mise run bench:gateway
 

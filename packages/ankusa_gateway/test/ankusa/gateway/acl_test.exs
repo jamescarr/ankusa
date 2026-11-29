@@ -9,7 +9,7 @@ defmodule Ankusa.Gateway.ACLTest do
 
   alias Ankusa.Gateway.ACL
   alias Ankusa.Gateway.Authz.Request
-  alias Ankusa.Principal
+  alias Ankusa.Gateway.Principal
 
   @space "reports"
   @key "teams/eng/q3.pdf"

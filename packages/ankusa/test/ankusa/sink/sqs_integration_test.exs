@@ -1,8 +1,8 @@
 defmodule Ankusa.Sink.SQSIntegrationTest do
   @moduledoc """
   `Sink.SQS` against the floci emulator's SQS. Requires
-  `docker compose -f docker-compose.integration.yml up -d floci`; run with
-  `mix test --include integration`.
+  `docker compose -f ../ankusa_gateway/docker-compose.integration.yml up -d floci`;
+  run with `mix test --include integration`.
 
   floci does not check SigV4 (the signature is pinned by `Ankusa.Sink.SQSTest`),
   so this proves the request plumbing and SQS's side of the contract: the
