@@ -91,3 +91,7 @@ packages/ankusa/bench/last.json
 
 # Compiled deps the crash drill keeps between runs (scripts/drills/crash.sh).
 /.cache/
+
+# The documentation site (website/): Docusaurus's build output and cache.
+website/build/
+website/.docusaurus/

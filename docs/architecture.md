@@ -36,7 +36,7 @@ RocksDB database per instance at `<data_dir>/<instance>/store`, owned by the
 role together and scale out with independent nodes. See
 [Deployment topologies](#deployment-topologies).
 
-Losing the box is covered by [`backup`](configuration.md#backup), off by
+Losing the box is covered by [`backup`](storage.md#backup-and-restore), off by
 default: every `backup.interval_ms` (60 s) a checkpoint of the store goes to
 an object store (and to a second one, `backup.secondary`, if configured),
 described by a manifest that `backup.signing_key` signs and that

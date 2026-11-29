@@ -3,7 +3,7 @@
 The same pipeline the container runs — a durable local store, verification,
 dispatch, sinks — as a library in your own supervision tree. If you would
 rather run Ankusa as a container, or you don't write Elixir, start at the
-[README](../README.md).
+[README](https://github.com/jamescarr/ankusa#readme).
 
 ![Your application supervises an Ankusa.Instance; its listener accepts a webhook, the batcher commits it to RocksDB before 201, and dispatch calls your own Ankusa.Sink module, which inserts a unique Oban job that the worker runs against Postgres.](diagrams/elixir-embedded.png)
 

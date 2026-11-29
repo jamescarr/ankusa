@@ -144,7 +144,7 @@ every `201` present after a restart) and the `docker stop` drill of
 close the database cleanly. SIGKILL is safe
 for data — the store recovers from its write-ahead log and loses no acked hook
 — but a VM killed under write load with the database open can segfault on the
-way out. For a host you can lose, turn on [`backup`](configuration.md#backup)
+way out. For a host you can lose, turn on [`backup`](storage.md#backup-and-restore)
 with segments (or `backup.store`) in a bucket: the node uploads a checkpoint
 every `backup.interval_ms` (60 s) while it runs, and a replacement started on
 an empty volume with the same config (same `storage.key_prefix`) restores the

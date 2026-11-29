@@ -1183,6 +1183,8 @@ Never `Application.get_env/2` scattered through call sites:
 - **`%Ankusa.Config{}`**. Instance-wide: roles, ports, adapters, tuning.
 - **`%Ankusa.Source{}`**. Per catch-URL: verification, sinks, tenant.
 
+<a id="ankusa-config"></a>
+
 ### `%Ankusa.Config{}`
 
 Built with `Ankusa.Config.new/1` from a keyword list; unknown keys raise

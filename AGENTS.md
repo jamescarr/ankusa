@@ -26,6 +26,7 @@ guarantees: [`docs/architecture.md`](docs/architecture.md).
 | `tools/loadgen` | Load generator used by the `oban-consumer` and `fleet-e2e` examples. |
 | `deploy/monitoring` | Prometheus alert rules (`prometheus-rules.yaml`, with `promtool` unit tests beside it) and the Grafana dashboard (`grafana/ankusa.json`); `mise run check:monitoring`. |
 | `docs/*` | Prose docs, see table below. Index: [`docs/README.md`](docs/README.md). |
+| `website/` | The documentation site (Docusaurus): renders `docs/` in place, with a landing page, and `docs.yml` publishes it to GitHub Pages at <https://jamescarr.github.io/ankusa/>. `docs/` stays frontmatter-free CommonMark, because the same files are ExDoc extras and render on GitHub; `mise run docs:build`. |
 | `docs/runbooks/*` | One page per alert family (symptom, metric, action, verification); every alert's `runbook_url` names one. |
 | `.mise/tasks/*` | Every CI/dev task, one file each (see Commands below). |
 
@@ -90,6 +91,8 @@ one; CI runs the same tasks this table does.
 | `mise run check:examples` | `examples/*`, and `deploy/helm/*` (`helm lint`, `helm template` for every mode, `kubeconform -strict`) |
 | `mise run check:tools` | `tools/*` |
 | `mise run check:monitoring` | `promtool check rules` and `test rules` on `deploy/monitoring/`, an existing runbook behind every alert's `runbook_url`, an alert for every row of the SLO table, the dashboard; also part of `mise run check` |
+| `mise run docs:build` | build the documentation site (`website/`) into `website/build`; a broken link, anchor or image in `docs/` fails it; also part of `mise run check` |
+| `mise run docs:serve` | the documentation site with live reload at `http://localhost:3000/ankusa/` (search needs a build) |
 | `mise run lint:pins` | every GitHub action is a commit SHA and every release-image input (Dockerfile `FROM`/`# syntax=`, the BuildKit and SBOM-scanner images) a digest; bump procedure in the task header ([`releasing.md`](docs/releasing.md#supply-chain-pins-sbom-provenance-signature)) |
 | `mise run check:conformance` | validate `conformance/`, regenerate the producer vectors from core's `Sink.Message.encode/3` (`mix ankusa.conformance.gen`; fails when `conformance/cases/producer.json` is stale), and run every `packages/sdk-*` against its vectors |
 | `mise run test:integration` | `ankusa` core's object-store adapters vs. the floci emulators |
@@ -134,6 +137,7 @@ until they pass too.
 | `examples/*`, `deploy/helm/*` | `mise run check:examples` (the chart's kind drill is CI's, see [below](#long-drills-run-in-ci-not-here)) |
 | `tools/*` | `mise run check:tools` |
 | `deploy/monitoring/*`, `docs/runbooks/*`, or a metric an alert reads (`metrics.ex`) | `mise run check:monitoring` (and `mix test test/ankusa/metrics_test.exs` in core: the rules and the dashboard may name only series `Ankusa.Metrics` defines) |
+| `docs/*`, `website/*` | `mise run docs:build`, and `mise run check:links` for `docs/*` |
 | an SDK (`packages/sdk-*`) or `conformance/` | `mise run check:conformance` (also part of `mise run check`) |
 | core's object-store adapters | `mise run test:integration` |
 | a hot-path file (`edge/`, `queue/`, `store/`, `dispatch/`, `verifier/`, `routes/`, `store.ex`, `queue.ex`, `dedupe.ex`, `envelope.ex`, `http.ex`, `route_resolver.ex`, `sink/message.ex`, `sink/http.ex` under `packages/ankusa/lib/ankusa/`) | `mise run bench:gate`; put before/after numbers in the PR |

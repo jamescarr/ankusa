@@ -818,7 +818,7 @@ another writer's. `Ankusa.ClaimCheck.check_in/4` uses it: a refused pack is
 written again under a **fresh pack id** (at most 3 attempts, then
 `{:unavailable, :pack_id_collision}`), so a reused or colliding id can never
 overwrite claims that are already referenced
-([`claim-check.md`](claim-check.md#storage)). Segments and backups keep plain
+([`claim-check.md`](claim-check.md#write-cost)). Segments and backups keep plain
 `put/4`: their keys are unique per node and rewritten on purpose.
 
 **The HTTP adapters retry a transient failure** (`Ankusa.BlobStore.Retry`): a
