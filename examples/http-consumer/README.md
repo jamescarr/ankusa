@@ -47,8 +47,17 @@ from this directory.
 - Ankusa POSTs the hook's **raw body verbatim**, with the provider's `content-type`.
 - Identity is in headers: `x-ankusa-id`, `x-ankusa-source`,
   `x-ankusa-idempotency-key`, and `x-ankusa-tenant` when the source has one.
-- **`2xx` means delivered.** Anything else, a timeout (default 5s), or a redirect
-  is retried per `dispatch.retry`, then dead-lettered.
+- **`2xx` means delivered.** The status of anything else decides what happens
+  next (the full table is under [`Ankusa.Sink`](../../docs/delivery.md#ankusasink)):
+  - `408`, `409`, `425`, `429`, any `5xx`, a redirect (never followed), a
+    timeout (default 5s) or a connection failure is retried per
+    `dispatch.retry`, then dead-lettered. A `Retry-After` on `408`, `425`, `429`
+    or a `5xx` sets the wait.
+  - `400`, `401`, `403`, `404`, `410`, `413`, `422` and `451` dead-letter at
+    once, with no retry. Answer one only for a hook that can never succeed;
+    fix the cause, then replay it.
+  - A hook that is not ready yet (a parent record has not landed) wants
+    `409` or `503`, not `404` or `422`.
 - **Dedupe on `x-ankusa-idempotency-key`**: delivery is at-least-once, so the same hook can
   arrive twice after a retry.
 - Point `url:` at your service. Compose service names resolve; outside compose,
