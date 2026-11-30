@@ -1,0 +1,27 @@
+{
+  "title": "One delivery attempt — message, claim reference, confirm, outcome",
+  "legend": true,
+  "nodes": [
+    {"id": "dispatch", "kind": "service", "label": "Dispatch", "sub": "one attempt · 30 s timeout"},
+    {"id": "encode", "kind": "envelope-wrapper", "label": "Sink.Message.encode/3", "sub": "id · idempotency_key · event_type · tenant"},
+    {"id": "claim", "kind": "claim-check", "label": "Claim check", "sub": "body > inline_max_bytes → reference + sha256"},
+    {"id": "adapter", "kind": "channel-adapter", "label": "Sink adapter"},
+    {"id": "dest", "kind": "pubsub-channel", "label": "Destination", "sub": "broker confirm or HTTP 2xx", "tags": ["at-least-once"]},
+    {"id": "consumer", "kind": "service", "label": "Your consumer", "sub": "dedupes on idempotency_key", "badges": ["idempotent"]},
+    {"id": "outcome", "kind": "service", "label": "Outcome", "col": 2, "row": 2},
+    {"id": "store", "kind": "message-store", "label": "Store", "sub": "row deleted · row due at now + backoff", "row": 3},
+    {"id": "dlq", "kind": "dead-letter-channel", "label": "Dead rows", "sub": "{:permanent, _} at once · give-up past the horizon", "tags": ["error_class: permanent | throttled | transient"], "row": 4}
+  ],
+  "edges": [
+    {"from": "dispatch", "to": "encode", "type": "command", "message": "encode/3", "seq": 1},
+    {"from": "encode", "to": "claim", "kind": "message", "message": "check in body", "label": "only when over inline_max_bytes", "seq": 2},
+    {"from": "claim", "to": "encode", "type": "reply", "message": "ref + sha256", "seq": 3},
+    {"from": "encode", "to": "adapter", "type": "command", "message": "Sink.Message v1", "label": "deliver/3", "seq": 4},
+    {"from": "adapter", "to": "dest", "type": "event", "message": "publish", "seq": 5},
+    {"from": "dest", "to": "adapter", "type": "reply", "message": "confirm | 2xx", "seq": 6},
+    {"from": "dest", "to": "consumer", "type": "event", "message": "deliver", "label": "at-least-once"},
+    {"from": "adapter", "to": "outcome", "type": "reply", "message": ":ok | {:error, reason}", "label": "classify: ok · transient · throttled · permanent", "seq": 7},
+    {"from": "outcome", "to": "store", "kind": "data", "label": ":ok → deleted · transient → due later", "seq": 8},
+    {"from": "outcome", "to": "dlq", "kind": "dlq", "label": "{:permanent, _} → at once", "route": "ortho"}
+  ]
+}

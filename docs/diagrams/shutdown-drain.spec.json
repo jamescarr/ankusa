@@ -1,0 +1,125 @@
+{
+  "title": "SIGTERM — drain before anything closes",
+  "legend": true,
+  "nodes": [
+    {
+      "id": "orch",
+      "kind": "actor",
+      "label": "Orchestrator",
+      "sub": "SIGTERM (docker stop · pod deletion)"
+    },
+    {
+      "id": "prep",
+      "kind": "service",
+      "label": "prep_stop/1 → Instance.Drain",
+      "sub": "runs before the tree stops"
+    },
+    {
+      "id": "ready",
+      "kind": "service",
+      "label": "/ready · 503 draining at once"
+    },
+    {
+      "id": "lb",
+      "kind": "service",
+      "label": "Load balancer · removes the endpoint"
+    },
+    {
+      "id": "ingest",
+      "kind": "service",
+      "label": "Ingest listener",
+      "sub": "serves drain_delay_ms 5 s · then closes after in-flight requests"
+    },
+    {
+      "id": "batchers",
+      "kind": "service",
+      "label": "Batchers",
+      "sub": "empty within drain_timeout_ms 30 s"
+    },
+    {
+      "id": "store",
+      "kind": "message-store",
+      "label": "Store",
+      "sub": "every 201 is in it"
+    },
+    {
+      "id": "dispatch",
+      "kind": "service",
+      "label": "Dispatch",
+      "sub": "outcomes written as the tree stops"
+    },
+    {
+      "id": "backup",
+      "kind": "service",
+      "label": "Backup",
+      "sub": "final checkpoint"
+    },
+    {
+      "id": "note",
+      "kind": "note",
+      "label": "Every request in flight is answered 201 or 503, never reset. Grace period = (drain_delay_ms + drain_timeout_ms) / 1000 + 10 s, plus backup.final_timeout_ms when backing up.",
+      "attach": "prep"
+    }
+  ],
+  "edges": [
+    {
+      "from": "orch",
+      "to": "prep",
+      "type": "command",
+      "message": "SIGTERM",
+      "seq": 1
+    },
+    {
+      "from": "prep",
+      "to": "ready",
+      "type": "command",
+      "message": "Health.drain",
+      "seq": 2
+    },
+    {
+      "from": "ready",
+      "to": "lb",
+      "type": "reply",
+      "message": "503 draining",
+      "seq": 3
+    },
+    {
+      "from": "prep",
+      "to": "ingest",
+      "type": "command",
+      "message": "wait 5 s, then close",
+      "label": "still serving until then",
+      "seq": 4
+    },
+    {
+      "from": "ingest",
+      "to": "batchers",
+      "type": "command",
+      "message": "queue empty",
+      "label": "in-flight requests finish first",
+      "seq": 5
+    },
+    {
+      "from": "batchers",
+      "to": "store",
+      "kind": "data",
+      "label": "last group committed",
+      "seq": 6
+    },
+    {
+      "from": "prep",
+      "to": "dispatch",
+      "type": "command",
+      "message": "tree stops",
+      "label": "outcomes written",
+      "seq": 7
+    },
+    {
+      "from": "prep",
+      "to": "backup",
+      "type": "command",
+      "message": "final checkpoint",
+      "seq": 8
+    }
+  ]
+}

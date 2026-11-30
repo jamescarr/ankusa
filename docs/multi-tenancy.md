@@ -112,6 +112,8 @@ An unresolvable URL shape returns `:error`, which the router turns into a
 
 ## Tenant scoping: what `tenant_id` actually does
 
+![Every bound one tenant meets from ingest to delivery: its body cap, its quota in hooks and bytes per second (per node or fleet-wide in Redis), its share of the batchers, its dedupe entries and its dispatch window, each with the status code or behaviour past it, so no tenant can spend another's capacity.](diagrams/tenant-bounds.png)
+
 `tenant_id` on a `%Ankusa.Source{}` (default `"default"`) is the
 **storage/retention scope**. It also travels with every delivery. Concretely:
 

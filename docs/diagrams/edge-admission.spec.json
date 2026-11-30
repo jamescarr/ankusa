@@ -1,0 +1,34 @@
+{
+  "title": "Edge admission — what each refusal costs, in order",
+  "legend": true,
+  "nodes": [
+    {"id": "provider", "kind": "external-system", "label": "Provider", "sub": "POST /webhooks/:source_id", "row": 0, "col": 0},
+    {"id": "guard", "kind": "message-filter", "label": "RouteGuard", "sub": "404 · 403 ip_denied", "row": 0, "col": 1},
+    {"id": "resolver", "kind": "content-based-router", "label": "RouteResolver", "sub": "404 unknown_source", "row": 0, "col": 2},
+    {"id": "length", "kind": "service", "label": "Content-Length check", "sub": "413 payload_too_large over max_body_bytes", "row": 0, "col": 3},
+    {"id": "lookup", "kind": "datastore", "label": "Source lookup", "sub": "404 unknown_source · 503 store_unavailable", "row": 0, "col": 4},
+    {"id": "pre-read", "kind": "service", "label": "Pre-read limits", "sub": "tenant body cap 413 · 429 ip_rate_limited → node_rate_limited → source_rate_limited", "row": 1, "col": 4},
+    {"id": "headers", "kind": "service", "label": "Header check", "sub": "400 invalid_header", "row": 1, "col": 3},
+    {"id": "body", "kind": "service", "label": "Body read", "sub": "bounded · 413 · 408 request_timeout · 400 body_read_failed", "row": 1, "col": 2},
+    {"id": "verifier", "kind": "service", "label": "Verifier", "sub": "401 · 202 quarantined · flagged (accept_flag)", "row": 1, "col": 1},
+    {"id": "quota", "kind": "service", "label": "Tenant quota", "sub": "429 rate_limited", "row": 1, "col": 0},
+    {"id": "dedupe", "kind": "idempotent-receiver", "label": "Dedupe", "sub": "201 duplicate · 409 dedupe_pending (fleet)", "row": 2, "col": 0},
+    {"id": "batcher", "kind": "service", "label": "Batcher bounds", "sub": "429 tenant_overload · 503 overload", "row": 2, "col": 1},
+    {"id": "store", "kind": "message-store", "label": "Store", "sub": "201 accepted", "row": 2, "col": 2},
+    {"id": "refusals", "kind": "note", "label": "Refusals count on ankusa_ingest_refused_total{instance,reason}, never a per-source series. A body with no Content-Length is charged to its source after the read (429 source_rate_limited).", "attach": "pre-read"}
+  ],
+  "edges": [
+    {"from": "provider", "to": "guard", "message": "POST", "label": "request"},
+    {"from": "guard", "to": "resolver", "label": "route table"},
+    {"from": "resolver", "to": "length", "label": "route"},
+    {"from": "length", "to": "lookup", "label": "declared length"},
+    {"from": "lookup", "to": "pre-read", "label": "source + tenant", "route": "ortho"},
+    {"from": "pre-read", "to": "headers", "label": "charged, no read"},
+    {"from": "headers", "to": "body", "label": "header bytes ok"},
+    {"from": "body", "to": "verifier", "label": "raw bytes"},
+    {"from": "verifier", "to": "quota", "label": "verified"},
+    {"from": "quota", "to": "dedupe", "label": "charge"},
+    {"from": "dedupe", "to": "batcher", "label": "new key"},
+    {"from": "batcher", "to": "store", "label": "group commit"}
+  ]
+}

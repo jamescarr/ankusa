@@ -1,0 +1,24 @@
+{
+  "title": "Group commit — many callers, one writer, one fsync",
+  "legend": true,
+  "nodes": [
+    {"id": "callers", "kind": "service", "label": "Request processes", "sub": "blocked until their group syncs", "col": 0, "row": 0},
+    {"id": "batcher", "kind": "service", "label": "Edge.Batcher × partitions", "sub": "max_batch 256 · max_queue 10 000 · max_queue_bytes 256 MiB", "badges": ["competing:4"], "col": 1, "row": 0},
+    {"id": "tasks", "kind": "service", "label": "Commit tasks", "sub": "≤ 64 per partition · encode rows · prefetch dedupe keys", "col": 2, "row": 0},
+    {"id": "writer", "kind": "service", "label": "Queue.Writer", "sub": "one per instance · assigns seq · merges into one group ≤ 4 MiB · re-validates dedupe", "col": 3, "row": 0},
+    {"id": "store", "kind": "message-store", "label": "Store (RocksDB)", "sub": "hook · delivery row per sink · archive obligation · dedupe key · seq marker", "col": 4, "row": 0},
+    {"id": "syncer", "kind": "service", "label": "Queue.Syncer", "sub": "one fsync for every group applied so far", "col": 5, "row": 0},
+    {"id": "dispatch", "kind": "service", "label": "Dispatch", "sub": "woken once the group is durable", "col": 6, "row": 0},
+    {"id": "refuse", "kind": "note", "label": "Full queue or failed commit → 503 with Retry-After; nothing is acked.", "attach": "batcher"}
+  ],
+  "edges": [
+    {"from": "callers", "to": "batcher", "type": "command", "message": "hook", "label": "buffered per partition", "seq": 1},
+    {"from": "batcher", "to": "tasks", "type": "command", "message": "batch", "label": "one commit task per batch", "seq": 2},
+    {"from": "tasks", "to": "writer", "type": "command", "message": "prepared batch", "label": "no seq yet", "seq": 3},
+    {"from": "writer", "to": "store", "kind": "data", "label": "one batch · sync: false", "seq": 4},
+    {"from": "writer", "to": "syncer", "type": "event", "message": "group applied", "label": "reply list", "route": "above", "seq": 5},
+    {"from": "syncer", "to": "store", "kind": "data", "label": "fsync WAL", "seq": 6},
+    {"from": "syncer", "to": "dispatch", "type": "event", "message": "group durable", "seq": 7},
+    {"from": "syncer", "to": "callers", "type": "reply", "message": "201", "label": "every caller in the group", "route": "above", "seq": 8}
+  ]
+}

@@ -90,6 +90,8 @@ dedupe on the idempotency key.
 
 ### Fairness between tenants
 
+![Dispatch reads the tenants with work due, splits each page of due rows between them by deficit round-robin, holds each tenant to its own in-flight window, queues claimed rows per sink key and hands free slots round-robin across tenants and then keys, so one tenant or one dead sink cannot starve the rest.](diagrams/dispatch-fairness.png)
+
 A tenant is the hook's tenant id (`default` for a hook without one). Three
 things keep one tenant from taking what another needs:
 
@@ -154,6 +156,8 @@ A test or a deployment that wants every failure to reach the DLQ on the
 retry policy's schedule sets `breaker_failures: 0`.
 
 ### Replay jobs
+
+![A replay job reads one of four sources (dead rows, archived segments, the quarantine pen, lifecycle audit rows) and drips items at its rate, pausing while dispatch lags and committing its cursor with every page, until it is done or cancelled; delivery items go back through dispatch, lifecycle items to the lifecycle sinks.](diagrams/replay-kinds.png)
 
 Dead rows and archived hooks can be re-sent with a replay job
 (`POST /v1/replays`): `kind: dlq` revives dead rows, `kind: archive` re-enqueues
@@ -226,6 +230,8 @@ there is no replay job to release pen entries, only `GET` and `DELETE
 ## `Ankusa.Sink`
 
 ![Dispatch gives every selected sink its own delivery row and sends Sink.Message v1 (for HTTP, the raw signed body) to a Kafka topic, RabbitMQ exchange, JetStream subject, SQS queue, Pub/Sub topic, Redis channel or HTTP receiver, counting it delivered only when the destination confirms.](diagrams/sinks.png)
+
+![One delivery attempt: dispatch encodes a Sink.Message, a body over inline_max_bytes is checked in and replaced by a claim reference, the adapter publishes and waits for the destination's confirm, and the result decides the row: deleted on :ok, rescheduled on a transient or throttled error, dead-lettered at once on a permanent one.](diagrams/sink-attempt.png)
 
 ```elixir
 @callback deliver(Envelope.t(), ctx(), opts :: keyword()) :: :ok | {:error, term()}

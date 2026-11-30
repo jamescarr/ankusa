@@ -1,0 +1,150 @@
+{
+  "title": "Tenant isolation — every bound a tenant meets, ingest to delivery",
+  "legend": true,
+  "nodes": [
+    {
+      "id": "provider",
+      "kind": "external-system",
+      "label": "Provider",
+      "sub": "posts /webhooks/<tenant>/<source>",
+      "col": 0,
+      "row": 1
+    },
+    {
+      "id": "body",
+      "kind": "service",
+      "label": "Tenant body cap",
+      "sub": "max_body_bytes → 413",
+      "col": 1,
+      "row": 1
+    },
+    {
+      "id": "quota",
+      "kind": "service",
+      "label": "Tenant quota",
+      "sub": "hooks/s · bytes/s → 429 rate_limited",
+      "col": 2,
+      "row": 1
+    },
+    {
+      "id": "redis",
+      "kind": "datastore",
+      "label": "Redis",
+      "sub": "scope: fleet · one limit for N nodes · local fallback",
+      "col": 3,
+      "row": 0
+    },
+    {
+      "id": "quota-note",
+      "kind": "note",
+      "label": "The quota is charged after verification, so forged requests spend none of it.",
+      "col": 2,
+      "row": 2
+    },
+    {
+      "id": "batcher",
+      "kind": "service",
+      "label": "Batcher share",
+      "sub": "max_queue · max_queue_bytes → 429 tenant_overload",
+      "col": 3,
+      "row": 1
+    },
+    {
+      "id": "dedupe",
+      "kind": "idempotent-receiver",
+      "label": "Dedupe",
+      "sub": "max_entries_per_tenant → 503 dedupe_quota",
+      "col": 4,
+      "row": 1
+    },
+    {
+      "id": "store",
+      "kind": "message-store",
+      "label": "Store",
+      "sub": "tenant ordinal in the index keys",
+      "col": 5,
+      "row": 1
+    },
+    {
+      "id": "dispatch",
+      "kind": "service",
+      "label": "Dispatch window",
+      "sub": "dispatch.tenants · deficit round-robin",
+      "col": 6,
+      "row": 1
+    },
+    {
+      "id": "sink",
+      "kind": "channel-adapter",
+      "label": "Sink",
+      "sub": "url · headers · secret per tenant",
+      "col": 7,
+      "row": 0
+    },
+    {
+      "id": "claims",
+      "kind": "message-store",
+      "label": "Claim stores",
+      "sub": "claims/tenant=<t>/",
+      "col": 7,
+      "row": 1
+    }
+  ],
+  "edges": [
+    {
+      "from": "provider",
+      "to": "body",
+      "kind": "data",
+      "label": "POST /webhooks/<tenant>/<source>"
+    },
+    {
+      "from": "body",
+      "to": "quota",
+      "kind": "data",
+      "label": "body read, then verified"
+    },
+    {
+      "from": "quota",
+      "to": "redis",
+      "kind": "data",
+      "label": "buckets in fleet store",
+      "route": "above"
+    },
+    {
+      "from": "quota",
+      "to": "batcher",
+      "kind": "data",
+      "label": "admitted hook"
+    },
+    {
+      "from": "batcher",
+      "to": "dedupe",
+      "kind": "data",
+      "label": "event key"
+    },
+    {
+      "from": "dedupe",
+      "to": "store",
+      "kind": "data",
+      "label": "one synced commit → 201"
+    },
+    {
+      "from": "store",
+      "to": "dispatch",
+      "kind": "data",
+      "label": "due rows, by tenant"
+    },
+    {
+      "from": "dispatch",
+      "to": "sink",
+      "type": "command",
+      "message": "deliver/3"
+    },
+    {
+      "from": "dispatch",
+      "to": "claims",
+      "kind": "data",
+      "label": "body > inline_max_bytes"
+    }
+  ]
+}
