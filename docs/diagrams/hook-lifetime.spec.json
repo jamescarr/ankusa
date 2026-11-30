@@ -1,0 +1,32 @@
+{
+  "title": "A hook's lifetime — obligations in the store, then the archive",
+  "legend": true,
+  "nodes": [
+    {"id": "writer", "kind": "service", "label": "Queue.Writer", "sub": "one commit", "col": 0, "row": 1},
+    {"id": "store", "kind": "message-store", "label": "Store", "col": 1, "row": 1},
+    {"id": "obligation", "kind": "datastore", "label": "Archive obligation", "col": 1, "row": 0},
+    {"id": "row", "kind": "datastore", "label": "Delivery row per sink", "col": 2, "row": 0},
+    {"id": "dispatch", "kind": "service", "label": "Dispatch", "sub": "clears a row on :ok", "col": 2, "row": 1},
+    {"id": "dead", "kind": "dead-letter-channel", "label": "Dead row", "sub": "owed like pending: keeps the hook until replayed", "col": 3, "row": 1},
+    {"id": "compactor", "kind": "service", "label": "Compactor", "col": 1, "row": 2},
+    {"id": "reclaim", "kind": "channel-purger", "label": "Reclaim", "sub": "last obligation clears → hook deleted from the store", "col": 2, "row": 2},
+    {"id": "owed", "kind": "note", "label": "A hook is deleted only when no delivery row (pending or dead) and no archive obligation remains. Obligations exist only while :storage runs. The compactor clears an obligation only after the segment and its catalogue row are written.", "attach": "reclaim"},
+    {"id": "segment", "kind": "message-store", "label": "Archive segment", "sub": "blob store · index + day manifest", "col": 1, "row": 3},
+    {"id": "fetch", "kind": "service", "label": "Storage.fetch/2", "sub": "replay by id", "col": 0, "row": 3},
+    {"id": "retention", "kind": "channel-purger", "label": "Retention sweep", "sub": "archive.retention_days", "col": 0, "row": 4}
+  ],
+  "edges": [
+    {"from": "writer", "to": "store", "kind": "data", "label": "commit: hook + obligations"},
+    {"from": "store", "to": "row", "kind": "data", "label": "one row per sink", "route": "ortho"},
+    {"from": "store", "to": "obligation", "kind": "data", "label": "archive obligation"},
+    {"from": "store", "to": "dispatch", "kind": "data", "label": "due rows"},
+    {"from": "dispatch", "to": "row", "kind": "data", "label": ":ok → row deleted"},
+    {"from": "dispatch", "to": "dead", "kind": "dlq", "label": "give up or permanent"},
+    {"from": "store", "to": "compactor", "kind": "data", "label": "obligations, seq order"},
+    {"from": "compactor", "to": "reclaim", "kind": "data", "label": "clears obligation"},
+    {"from": "dispatch", "to": "reclaim", "kind": "data", "label": "clears row", "route": "ortho"},
+    {"from": "compactor", "to": "segment", "kind": "data", "label": "PUT segment, index, manifest"},
+    {"from": "fetch", "to": "segment", "kind": "data", "label": "range read one frame"},
+    {"from": "retention", "to": "segment", "kind": "data", "label": "delete past retention", "route": "ortho"}
+  ]
+}

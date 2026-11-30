@@ -1,0 +1,159 @@
+{
+  "title": "Claim gateway — authenticate, authorize, read through the cache",
+  "legend": true,
+  "nodes": [
+    {
+      "id": "worker",
+      "kind": "service",
+      "label": "Your worker",
+      "sub": "GET /v1/claims/…"
+    },
+    {
+      "id": "listener",
+      "kind": "service",
+      "label": "Gateway listener :4001",
+      "sub": "max_concurrent_requests 1024 → 503 overloaded"
+    },
+    {
+      "id": "authn",
+      "kind": "service",
+      "label": "Authenticator chain",
+      "sub": "token · jwt · mtls → 401"
+    },
+    {
+      "id": "policy",
+      "kind": "content-based-router",
+      "label": "Policy",
+      "sub": "mode first · all · any · deadline 250 ms → 403 · 503 authz_unavailable"
+    },
+    {
+      "id": "scopes",
+      "kind": "service",
+      "label": "scopes",
+      "sub": "built-in: claims:read + tenant"
+    },
+    {
+      "id": "rules",
+      "kind": "service",
+      "label": "rules",
+      "sub": "decides from the token alone"
+    },
+    {
+      "id": "grants",
+      "kind": "service",
+      "label": "grants + share links",
+      "sub": "ACL in the space's own store"
+    },
+    {
+      "id": "pdp",
+      "kind": "external-system",
+      "label": "External PDP",
+      "sub": "AuthZEN · OpenFGA"
+    },
+    {
+      "id": "perms",
+      "kind": "datastore",
+      "label": "Permissions table",
+      "sub": "Postgres · snapshot or lookup"
+    },
+    {
+      "id": "reader",
+      "kind": "service",
+      "label": "Reader",
+      "sub": "coalesced reads · adaptive limit per store · deadline"
+    },
+    {
+      "id": "cache",
+      "kind": "datastore",
+      "label": "Read cache",
+      "sub": "read_cache_bytes"
+    },
+    {
+      "id": "stores",
+      "kind": "message-store",
+      "label": "Claim stores",
+      "sub": "failover in order"
+    },
+    {
+      "id": "order-note",
+      "kind": "note",
+      "label": "Order: authenticate → authorize → a slot (503 overloaded) → read. Cache hits take a slot too.",
+      "attach": "listener"
+    }
+  ],
+  "edges": [
+    {
+      "from": "worker",
+      "to": "listener",
+      "kind": "rpc",
+      "label": "bearer or client cert",
+      "seq": 1
+    },
+    {
+      "from": "listener",
+      "to": "authn",
+      "kind": "rpc",
+      "label": "credential",
+      "seq": 2
+    },
+    {
+      "from": "authn",
+      "to": "policy",
+      "kind": "rpc",
+      "label": "principal",
+      "seq": 3
+    },
+    {
+      "from": "policy",
+      "to": "scopes",
+      "kind": "rpc",
+      "label": "step"
+    },
+    {
+      "from": "policy",
+      "to": "rules",
+      "kind": "rpc",
+      "label": "step"
+    },
+    {
+      "from": "policy",
+      "to": "grants",
+      "kind": "rpc",
+      "label": "step"
+    },
+    {
+      "from": "policy",
+      "to": "pdp",
+      "kind": "rpc",
+      "label": "step"
+    },
+    {
+      "from": "policy",
+      "to": "perms",
+      "kind": "rpc",
+      "label": "step"
+    },
+    {
+      "from": "policy",
+      "to": "reader",
+      "kind": "rpc",
+      "label": "allow → read",
+      "seq": 4,
+      "route": "ortho"
+    },
+    {
+      "from": "reader",
+      "to": "cache",
+      "kind": "data",
+      "label": "lookup",
+      "seq": 5
+    },
+    {
+      "from": "cache",
+      "to": "stores",
+      "kind": "data",
+      "label": "miss · one read per claim",
+      "seq": 6
+    }
+  ]
+}

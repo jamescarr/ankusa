@@ -293,6 +293,8 @@ that had to be asked cannot answer.
 
 ### Authorization
 
+![A claim read at the gateway: the authenticator chain (token, JWT, mTLS) names the principal, the policy runs its authorizers (scopes, rules, grants, an external PDP, a permissions table) inside one deadline, and an allowed read goes through the cache, the coalescing reader and the per-store adaptive limit to the claim stores.](diagrams/gateway-authz.png)
+
 Authorization is a policy (`gateway.authz.policies`): a mode (`first`, `all`,
 `any`) and steps over named authorizers. `first` takes the first allow or deny;
 `all` allows when at least one step allowed and none denied; `any` takes the

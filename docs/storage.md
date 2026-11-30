@@ -51,6 +51,8 @@ entry = %{envelope: envelope, sinks: [{Ankusa.Sink.Http, url: "https://example.i
 
 ### The commit: one synced batch
 
+![Request processes block in a batcher partition; each partition's commit tasks encode delivery rows and prefetch dedupe keys, the single queue writer merges every waiting batch into one group, and the syncer fsyncs once before every caller in the group gets its 201.](diagrams/group-commit.png)
+
 `Ankusa.Queue.Writer`, one per instance, is the only process that assigns a
 `seq`. It writes **one** synced RocksDB batch containing:
 
@@ -249,6 +251,8 @@ is unchanged and passes).
   from the store's state and `:rocksdb.cache_info/2`).
 
 ### Reclamation: a hook is deleted by its obligations
+
+![A commit writes a hook with its obligations, one delivery row per sink and an archive obligation; dispatch clears delivery rows, the compactor clears the archive obligation after the segment and its catalogue row are written, and the hook is deleted from the store when the last obligation clears, living on in the archive until archive.retention_days (off by default) removes the segment.](diagrams/hook-lifetime.png)
 
 A hook's obligations are its delivery rows (pending or dead) and, only if
 `:storage` ran at ack time, its archive obligation. When the last one clears,

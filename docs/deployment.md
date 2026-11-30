@@ -113,6 +113,8 @@ Alpine: `build-base cmake git linux-headers openssl-dev zstd-dev`). The
 `jamescarr/ankusa` image installs those and builds RocksDB in its own cached
 layer; you only meet this if you build your own image or run core from source.
 
+![On SIGTERM the instance drains before it closes anything: /ready answers 503 draining at once, the ingest listener keeps serving for drain_delay_ms, closes after its in-flight requests, the batchers empty within drain_timeout_ms, and dispatch outcomes and the final backup checkpoint run as the tree stops.](diagrams/shutdown-drain.png)
+
 **Draining on SIGTERM.** `docker stop` and a Kubernetes pod deletion send
 SIGTERM, and the node answers it in order, so a deploy resets no connection:
 
@@ -382,6 +384,8 @@ running). `GET /v1/wal` has an `intake` object (`node`, `partition`, `offset`,
 `reconcile_stuck > 0` (a half-persisted hook the reconciler cannot finish),
 `ankusa_intake_ready == 0` for more than a probe interval, and the
 `503 intake_unavailable` rate at the edge (the availability cost of the log).
+
+![After a host is lost, a replacement node with the same intake.node_id starts on an empty volume, restores the latest signed backup from the primary or secondary bucket, replays the intake log from the offset the backup's manifest records, and only then opens its listener, with every acked hook back in its store.](diagrams/host-loss-recovery.png)
 
 **4. Replace a lost host.** A replacement starts with the **same `intake.node_id`**
 on an empty volume and the same config; there is nothing else to do:

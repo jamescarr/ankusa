@@ -1,0 +1,164 @@
+{
+  "title": "Replay jobs — four sources, one rate-limited job",
+  "legend": true,
+  "nodes": [
+    {
+      "id": "operator",
+      "kind": "actor",
+      "label": "Operator",
+      "col": 1,
+      "row": 0
+    },
+    {
+      "id": "admin",
+      "kind": "control-bus",
+      "label": "Admin API :4002",
+      "sub": "POST /v1/replays · PATCH cancels",
+      "col": 2,
+      "row": 0
+    },
+    {
+      "id": "dlq",
+      "kind": "dead-letter-channel",
+      "label": "Dead rows",
+      "sub": "rows dead before the job",
+      "tags": [
+        "kind: dlq"
+      ],
+      "col": 0,
+      "row": 0
+    },
+    {
+      "id": "archive",
+      "kind": "message-store",
+      "label": "Archive segments",
+      "sub": "kind: archive · received_at window",
+      "col": 0,
+      "row": 1
+    },
+    {
+      "id": "quarantine",
+      "kind": "invalid-message-channel",
+      "label": "Quarantine pen",
+      "sub": "re-verified before commit",
+      "tags": [
+        "kind: quarantine"
+      ],
+      "col": 0,
+      "row": 3
+    },
+    {
+      "id": "audit",
+      "kind": "message-store",
+      "label": "Audit rows",
+      "sub": "kind: lifecycle · since / until window",
+      "col": 0,
+      "row": 4
+    },
+    {
+      "id": "replayer",
+      "kind": "service",
+      "label": "Dispatch.Replayer",
+      "col": 1,
+      "row": 2
+    },
+    {
+      "id": "job",
+      "kind": "datastore",
+      "label": "Job + cursor",
+      "sub": "commits with each page · resumes after restart",
+      "col": 3,
+      "row": 1
+    },
+    {
+      "id": "store",
+      "kind": "message-store",
+      "label": "Store",
+      "sub": "due rows",
+      "col": 3,
+      "row": 2
+    },
+    {
+      "id": "dispatch",
+      "kind": "service",
+      "label": "Dispatch",
+      "col": 2,
+      "row": 3
+    },
+    {
+      "id": "states",
+      "kind": "note",
+      "label": "Job states: running · paused · done · cancelled. Default rate 1000/s. dlq, archive and quarantine jobs pause while dispatch lag exceeds max_lag_ms (2 s). Auto-pauses when replayed deliveries dead-letter or park behind an open breaker, more than they deliver; PATCH state=running resumes. Lifecycle jobs re-emit through the lifecycle publisher and ignore max_lag_ms.",
+      "col": 3,
+      "row": 4
+    }
+  ],
+  "edges": [
+    {
+      "from": "operator",
+      "to": "admin",
+      "type": "command",
+      "message": "POST /v1/replays",
+      "seq": 1
+    },
+    {
+      "from": "admin",
+      "to": "replayer",
+      "kind": "control",
+      "label": "PATCH state · rate · max_lag_ms"
+    },
+    {
+      "from": "dlq",
+      "to": "replayer",
+      "kind": "data",
+      "label": "dlq",
+      "seq": 2
+    },
+    {
+      "from": "archive",
+      "to": "replayer",
+      "kind": "data",
+      "label": "archive"
+    },
+    {
+      "from": "quarantine",
+      "to": "replayer",
+      "kind": "data",
+      "label": "quarantine"
+    },
+    {
+      "from": "audit",
+      "to": "replayer",
+      "kind": "data",
+      "label": "lifecycle"
+    },
+    {
+      "from": "replayer",
+      "to": "job",
+      "kind": "data",
+      "label": "cursor committed with each page",
+      "seq": 3
+    },
+    {
+      "from": "replayer",
+      "to": "store",
+      "kind": "data",
+      "label": "rows moved to due · up to rate",
+      "seq": 4
+    },
+    {
+      "from": "store",
+      "to": "dispatch",
+      "kind": "data",
+      "label": "due rows",
+      "seq": 5
+    },
+    {
+      "from": "dispatch",
+      "to": "replayer",
+      "message": "oldest-due lag",
+      "label": "lag > max_lag_ms: pause",
+      "route": "below"
+    }
+  ]
+}

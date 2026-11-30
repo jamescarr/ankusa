@@ -1,0 +1,165 @@
+{
+  "title": "Dispatch fairness — tenants, windows, sink keys, slots",
+  "legend": true,
+  "nodes": [
+    {
+      "id": "store",
+      "kind": "message-store",
+      "label": "Store",
+      "sub": "due rows + active-tenant markers"
+    },
+    {
+      "id": "scan",
+      "kind": "service",
+      "label": "Scan",
+      "sub": "page of dispatch.batch 128 · deficit round-robin over tenants with work due"
+    },
+    {
+      "id": "win-acme",
+      "kind": "service",
+      "label": "Tenant window · acme",
+      "sub": "max_inflight · max_inflight_bytes · concurrency (defaults 1024 · 32 MiB · 16)"
+    },
+    {
+      "id": "win-globex",
+      "kind": "service",
+      "label": "Tenant window · globex",
+      "sub": "max_inflight · max_inflight_bytes · concurrency (defaults 1024 · 32 MiB · 16)"
+    },
+    {
+      "id": "key-a",
+      "kind": "p2p-channel",
+      "label": "Sink-key queue · acme",
+      "sub": "in memory · rows stay in the store until outcome",
+      "tags": [
+        "key: {tenant, source, sink index, module}"
+      ]
+    },
+    {
+      "id": "key-b",
+      "kind": "p2p-channel",
+      "label": "Sink-key queue · acme",
+      "sub": "in memory · rows stay in the store until outcome",
+      "tags": [
+        "key: {tenant, source, sink index, module}"
+      ]
+    },
+    {
+      "id": "key-g",
+      "kind": "p2p-channel",
+      "label": "Sink-key queue · globex",
+      "sub": "in memory · rows stay in the store until outcome",
+      "tags": [
+        "key: {tenant, source, sink index, module}"
+      ]
+    },
+    {
+      "id": "slots",
+      "kind": "service",
+      "label": "Slots",
+      "sub": "dispatch.concurrency 32 · round-robin over tenants, then keys · sink_concurrency 8 per key",
+      "badges": [
+        "bulkhead"
+      ]
+    },
+    {
+      "id": "breaker",
+      "kind": "service",
+      "label": "Breaker per sink key",
+      "sub": "parks the key's rows",
+      "badges": [
+        "circuit-breaker"
+      ]
+    },
+    {
+      "id": "sink",
+      "kind": "channel-adapter",
+      "label": "Sink",
+      "sub": "deliver/3 · 30 s attempt timeout"
+    },
+    {
+      "id": "fair-note",
+      "kind": "note",
+      "label": "A tenant at its window is skipped until an outcome frees room; the global windows still apply.",
+      "attach": "scan"
+    }
+  ],
+  "edges": [
+    {
+      "from": "store",
+      "to": "scan",
+      "kind": "data",
+      "label": "due rows · page of 128"
+    },
+    {
+      "from": "scan",
+      "to": "win-acme",
+      "kind": "data",
+      "label": "claim, if room"
+    },
+    {
+      "from": "scan",
+      "to": "win-globex",
+      "kind": "data",
+      "label": "claim, if room"
+    },
+    {
+      "from": "win-acme",
+      "to": "key-a",
+      "kind": "data",
+      "label": "claimed rows"
+    },
+    {
+      "from": "win-acme",
+      "to": "key-b",
+      "kind": "data",
+      "label": "claimed rows"
+    },
+    {
+      "from": "win-globex",
+      "to": "key-g",
+      "kind": "data",
+      "label": "claimed rows"
+    },
+    {
+      "from": "key-a",
+      "to": "slots",
+      "type": "command",
+      "label": "start (acme)",
+      "route": "above"
+    },
+    {
+      "from": "key-b",
+      "to": "slots",
+      "type": "command",
+      "label": "start (acme)"
+    },
+    {
+      "from": "key-g",
+      "to": "slots",
+      "type": "command",
+      "label": "start (globex)"
+    },
+    {
+      "from": "slots",
+      "to": "sink",
+      "type": "command",
+      "message": "deliver/3",
+      "seq": 1
+    },
+    {
+      "from": "sink",
+      "to": "breaker",
+      "message": "outcome",
+      "label": "permanent errors not counted",
+      "seq": 2
+    },
+    {
+      "from": "breaker",
+      "to": "store",
+      "kind": "data",
+      "label": "park rows, attempts unchanged",
+      "route": "above"
+    }
+  ]
+}

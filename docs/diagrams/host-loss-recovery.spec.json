@@ -1,0 +1,28 @@
+{
+  "title": "Host loss — a replacement node rebuilds from the backup and the intake log",
+  "legend": true,
+  "nodes": [
+    {"id": "lost", "kind": "service", "label": "Lost node", "sub": "store + volume gone", "col": 0, "row": 1},
+    {"id": "replacement", "kind": "service", "label": "Replacement node", "sub": "empty volume · same intake.node_id", "col": 1, "row": 1},
+    {"id": "primary", "kind": "message-store", "label": "Primary backup bucket", "col": 2, "row": 0},
+    {"id": "restore", "kind": "service", "label": "Boot restore", "col": 2, "row": 1},
+    {"id": "secondary", "kind": "message-store", "label": "Secondary backup bucket", "col": 2, "row": 2},
+    {"id": "listener", "kind": "service", "label": "Edge listener", "col": 3, "row": 0},
+    {"id": "recovery", "kind": "service", "label": "Intake.Recovery", "col": 3, "row": 1},
+    {"id": "log", "kind": "pubsub-channel", "label": "ankusa.intake.<fleet>", "sub": "the node's partition · acks=all", "tags": ["key: intake.node_id"], "col": 3, "row": 2},
+    {"id": "store", "kind": "message-store", "label": "Store", "sub": "every acked hook back", "col": 4, "row": 1},
+    {"id": "dispatch", "kind": "service", "label": "Dispatch", "sub": "redelivers · consumers dedupe", "col": 5, "row": 1},
+    {"id": "recover-note", "kind": "note", "label": "Boot restore refuses a failed manifest check. recover replays offline for a stopped store. A failed replay stops the instance: no DLQ, no serving.", "col": 4, "row": 2}
+  ],
+  "edges": [
+    {"from": "lost", "to": "replacement", "label": "replaced · same intake.node_id"},
+    {"from": "replacement", "to": "restore", "label": "boots on an empty volume"},
+    {"from": "primary", "to": "restore", "kind": "data", "label": "latest backup", "seq": 1},
+    {"from": "secondary", "to": "restore", "kind": "data", "label": "if the primary fails"},
+    {"from": "restore", "to": "recovery", "type": "command", "message": "restored store", "seq": 2},
+    {"from": "log", "to": "recovery", "type": "event", "message": "records from offset + 1", "seq": 3},
+    {"from": "recovery", "to": "store", "kind": "data", "label": "each hook once · republish tail", "seq": 4},
+    {"from": "recovery", "to": "listener", "type": "event", "message": "ready", "seq": 5},
+    {"from": "store", "to": "dispatch", "kind": "data", "label": "due rows"}
+  ]
+}
