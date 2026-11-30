@@ -224,7 +224,7 @@ status mapping below is unchanged, but the `201` now waits on
 every sink's confirm instead of the store commit. A sink refusing, raising,
 throwing, exiting or missing the deadline is the `503`, and nothing is retried here.
 
-![The edge refuses a request at the cheapest point that can decide: the route guard, the header and length checks, the source lookup and the per-IP, per-node and per-source limits run before the body is read; verification, the tenant quota, dedupe and the batcher's bounds run after it, each with its own status code.](diagrams/edge-admission.png)
+![The edge refuses a request at the cheapest point that can decide: the route guard, the length check, the source lookup, the per-IP, per-node and per-source limits and the header check run before the body is read; verification, the tenant quota, dedupe and the batcher's bounds run after it, each with its own status code.](diagrams/edge-admission.png)
 
 From here, ingest is done. Two independent consumers work off the same store:
 
