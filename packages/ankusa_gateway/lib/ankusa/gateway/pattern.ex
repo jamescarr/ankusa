@@ -80,10 +80,24 @@ defmodule Ankusa.Gateway.Pattern do
   """
   @spec match(t(), :object | :prefix | :claim, String.t()) ::
           {:ok, %{optional(String.t()) => String.t()}} | :nomatch
-  def match(%__MODULE__{segments: pattern}, kind, key)
+  def match(%__MODULE__{} = pattern, kind, key)
       when kind in [:object, :prefix, :claim] and is_binary(key) do
-    match_segments(pattern, key_segments(key, kind), %{})
+    match_split(pattern, split(kind, key))
   end
+
+  @doc """
+  `key` of a resource of `kind` as the segments `match_split/2` walks: the split
+  `match/3` does, for a caller that matches one key against several patterns.
+  """
+  @spec split(:object | :prefix | :claim, String.t()) :: [String.t()]
+  def split(kind, key) when kind in [:object, :prefix, :claim] and is_binary(key),
+    do: key_segments(key, kind)
+
+  @doc "`match/3` over a key already split by `split/2`."
+  @spec match_split(t(), [String.t()]) ::
+          {:ok, %{optional(String.t()) => String.t()}} | :nomatch
+  def match_split(%__MODULE__{segments: pattern}, segments) when is_list(segments),
+    do: match_segments(pattern, segments, %{})
 
   # ── segments ────────────────────────────────────────────────────────────────
 
