@@ -145,9 +145,37 @@ defmodule Ankusa.Verifier.Hmac do
   @spec weak_hash?(keyword()) :: boolean()
   def weak_hash?(opts), do: match?(%Scheme{hash: :sha1}, opts[:scheme])
 
+  @doc """
+  `opts` with an inline `%Scheme{}` validated and its `signed` template compiled
+  once, under `:prepared`, so `verify/2` does not redo it for every hook
+  (`Ankusa.Verifier.prepare/1`, called by `Ankusa.Source.new/2`). A preset is
+  compiled already, and an option set that does not resolve is returned as is,
+  so `validate_opts/1` and `verify/2` report the same error they always did.
+  """
+  @impl true
+  @spec prepare_opts(keyword()) :: keyword()
+  def prepare_opts(opts) do
+    opts = Keyword.delete(opts, :prepared)
+
+    with %Scheme{} <- opts[:scheme],
+         {:ok, scheme, template} <- compile_scheme(opts) do
+      Keyword.put(opts, :prepared, %{scheme: scheme, template: template})
+    else
+      _ -> opts
+    end
+  end
+
   # The scheme and its `signed` template compiled: a preset's was compiled when
-  # `Ankusa.Verifier.Schemes` was built, an inline scheme's is compiled here.
+  # `Ankusa.Verifier.Schemes` was built, an inline scheme's by `prepare_opts/1`
+  # (or here, for opts that were never prepared).
   defp resolve_scheme(opts) do
+    case opts[:prepared] do
+      %{scheme: scheme, template: template} -> {:ok, scheme, template}
+      _ -> compile_scheme(opts)
+    end
+  end
+
+  defp compile_scheme(opts) do
     case opts[:scheme] do
       nil ->
         {:error, :bad_scheme}

@@ -104,7 +104,7 @@ defmodule Ankusa.Source do
     %__MODULE__{
       id: id,
       tenant_id: tenant_id,
-      verifier: Map.get(opts, :verifier, {Ankusa.Verifier.None, []}),
+      verifier: Ankusa.Verifier.prepare(Map.get(opts, :verifier, {Ankusa.Verifier.None, []})),
       on_verify_failure: Map.get(opts, :on_verify_failure, :reject),
       trust_url_tenant: trust,
       sinks: sinks,

@@ -73,7 +73,31 @@ defmodule Ankusa.Verifier do
   """
   @callback scheme_name(opts :: keyword()) :: String.t() | nil
 
-  @optional_callbacks scheme_name: 1, validate_opts: 1
+  @doc """
+  `opts` with whatever the verifier can derive from them once, for a source
+  built by `Ankusa.Source.new/2` (an inline scheme compiled, public keys decoded),
+  so `verify/2` does it per hook no more. Optional, and it must return `opts`
+  unchanged when they are not usable: `validate_opts/1` and `verify/2` report
+  that, with the errors they always did.
+  """
+  @callback prepare_opts(opts :: keyword()) :: keyword()
+
+  @optional_callbacks scheme_name: 1, validate_opts: 1, prepare_opts: 1
+
+  @doc """
+  The verifier `{mod, opts}` with `opts` run through `mod.prepare_opts/1` when
+  the module implements it, for `Ankusa.Source.new/2`. Anything that is not a
+  `{module, keyword}` pair is returned as is.
+  """
+  @spec prepare(term()) :: term()
+  def prepare({mod, opts} = verifier) when is_atom(mod) and is_list(opts) do
+    if Keyword.keyword?(opts) and Code.ensure_loaded?(mod) and
+         function_exported?(mod, :prepare_opts, 1),
+       do: {mod, mod.prepare_opts(opts)},
+       else: verifier
+  end
+
+  def prepare(other), do: other
 
   @doc """
   The widest replay window, in seconds, a verifier accepts: an hour. Beyond that
