@@ -63,14 +63,10 @@ defmodule Ankusa.UUIDv7 do
     <<ms::48, 7::4, -1::12, 2::2, -1::62>> |> encode()
   end
 
-  defp encode(<<a::32, b::16, c::16, d::16, e::48>>) do
-    [
-      Base.encode16(<<a::32>>, case: :lower),
-      Base.encode16(<<b::16>>, case: :lower),
-      Base.encode16(<<c::16>>, case: :lower),
-      Base.encode16(<<d::16>>, case: :lower),
-      Base.encode16(<<e::48>>, case: :lower)
-    ]
-    |> Enum.join("-")
+  defp encode(<<_::128>> = raw) do
+    <<a::binary-8, b::binary-4, c::binary-4, d::binary-4, e::binary-12>> =
+      Base.encode16(raw, case: :lower)
+
+    <<a::binary, ?-, b::binary, ?-, c::binary, ?-, d::binary, ?-, e::binary>>
   end
 end
