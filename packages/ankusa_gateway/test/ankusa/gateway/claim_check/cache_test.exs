@@ -163,6 +163,24 @@ defmodule Ankusa.Gateway.ClaimCheck.CacheTest do
     assert {:ok, @body, ^digest} = Cache.verified_body(ctx.inst, "t", "p", 1)
   end
 
+  test "marking a body too large to be cached caches nothing", ctx do
+    big = :crypto.strong_rand_bytes(2_000)
+    :ok = Cache.put_body(ctx.inst, "t", "p", 0, big)
+    assert Cache.verified_body(ctx.inst, "t", "p", 0) == :error
+
+    assert :ok = Cache.mark_verified(ctx.inst, "t", "p", 0, big, ClaimCheck.sha256(big))
+    assert Cache.verified_body(ctx.inst, "t", "p", 0) == :error
+    assert Cache.bytes(ctx.inst) == 0
+  end
+
+  test "a digest is only put on an entry that holds the bytes that were hashed", ctx do
+    other = :crypto.strong_rand_bytes(byte_size(@body))
+    :ok = Cache.put_body(ctx.inst, "t", "p", 1, @body)
+
+    assert :ok = Cache.mark_verified(ctx.inst, "t", "p", 1, other, ClaimCheck.sha256(other))
+    assert {:ok, @body, nil} = Cache.verified_body(ctx.inst, "t", "p", 1)
+  end
+
   test "a cache that isn't running misses, and takes nothing" do
     assert Cache.body(:nope, "t", "p", 0) == :error
     assert Cache.pack(:nope, "t", "p") == :error

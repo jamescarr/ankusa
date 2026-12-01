@@ -248,9 +248,12 @@ defmodule Ankusa.Gateway.ClaimCheck.Cache do
   @doc """
   Remember that the cached bytes of a claim hash to `sha256`, so a read that
   must check them against that digest hashes them once, not on every hit.
-  The bytes and the digest are written together, so an entry never carries a
-  digest for bytes other than its own. Does nothing when the claim is not
-  cached (or the cache isn't running).
+
+  `bin` is the body that was hashed. A generation's entry takes the digest only
+  if it holds bytes equal to `bin`, and keeps the bytes it already owns: nothing
+  is copied, so a claim too large to be cached (no entry) costs one lookup, and
+  an entry never carries a digest for bytes other than its own. Does nothing
+  when the claim is not cached (or the cache isn't running).
   """
   @spec mark_verified(
           atom(),
@@ -263,14 +266,25 @@ defmodule Ankusa.Gateway.ClaimCheck.Cache do
   def mark_verified(instance, tenant_id, pack_id, index, bin, sha256) do
     {{newer, _bytes}, older, _half} = gens(instance)
     key = {:body, tenant_id, pack_id, index}
-    value = {own(bin), sha256}
 
-    :ets.update_element(newer, key, {2, value})
-    if older, do: :ets.update_element(elem(older, 0), key, {2, value})
+    mark(newer, key, bin, sha256)
+    if older, do: mark(elem(older, 0), key, bin, sha256)
     :ok
   rescue
     # not running, or a generation dropped under us
     ArgumentError -> :ok
+  end
+
+  # An entry replaced between the lookup and the update holds the same bytes
+  # (packs are written once), so the pair stays consistent.
+  defp mark(table, key, bin, sha256) do
+    case :ets.lookup(table, key) do
+      [{^key, {stored, _verified}, _expires, _weight}] when stored == bin ->
+        :ets.update_element(table, key, {2, {stored, sha256}})
+
+      _absent_or_other_bytes ->
+        false
+    end
   end
 
   @doc false
