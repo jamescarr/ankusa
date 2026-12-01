@@ -30,6 +30,25 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
   `Ankusa.Gateway.ClaimCheck.Ref`'s. `Ankusa.SecretProvider` is
   `AnkusaGatewayServer.SecretProvider`. Core's `LocalFS` drops the object
   callbacks; the gateway's `Ankusa.Gateway.BlobStore.LocalFS` has them.
+- **Histogram samples are folded when nobody scrapes.**
+  `TelemetryMetricsPrometheus.Core` keeps one ETS row per distribution
+  observation until a scrape renders it, so a node with the admin API on and no
+  scraper held every ingest, attempt, delivery, commit and fsync sample since
+  boot. `Ankusa.Metrics.Scraper` now renders (and discards) once
+  `admin.gauge_interval_ms` passes without a scrape, and every
+  `Ankusa.Metrics.scrape/1` goes through it. A node scraped at least once per
+  interval never renders for this.
+- **Static sources are built once.** `Ankusa.config(instance).source_store`'s
+  `:sources` hold `%Ankusa.Source{}` values once the instance has started and
+  validated them (and after a `Ankusa.SourceStore.Static.publish/2` or a config
+  reload), not the keyword specs they were declared as: a request's lookup is a
+  map read instead of a `Ankusa.Source.new/2`.
+- **`Ankusa.Verifier` has an optional `prepare_opts/1` callback.**
+  `Ankusa.Source.new/2` runs a verifier's options through it
+  (`Ankusa.Verifier.prepare/1`): `Ankusa.Verifier.Hmac` compiles an inline
+  scheme and `Ankusa.Verifier.Asymmetric` also decodes its public keys once per
+  source, not per hook. A source's verifier options may carry a `:prepared`
+  key; options that do not resolve are left as they were.
 
 ### Removed
 
