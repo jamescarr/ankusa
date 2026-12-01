@@ -753,30 +753,31 @@ defmodule Ankusa.Dispatch.Replayer do
     to = Map.fetch!(job.filter, :to)
     codec = Segment.row_codec(row, state.codec)
 
-    {kept, skipped, scanned, done_all?, last_offset} =
+    {kept, _kept_n, skipped, scanned, done_all?, last_offset} =
       Enum.reduce_while(
         entries,
-        {[], 0, 0, true, offset0},
-        fn {_ms, offset, length}, {kept, skipped, scanned, done_all?, _last} ->
+        {[], 0, 0, 0, true, offset0},
+        fn {_ms, offset, length}, {kept, kept_n, skipped, scanned, done_all?, _last} ->
           cond do
             # Entries before the cursor were handled by an earlier page.
             offset < offset0 ->
-              {:cont, {kept, skipped, scanned, done_all?, offset0}}
+              {:cont, {kept, kept_n, skipped, scanned, done_all?, offset0}}
 
             # The page is full: stop here and resume at this entry next tick.
-            length(kept) >= n ->
-              {:halt, {kept, skipped, scanned, false, offset}}
+            kept_n >= n ->
+              {:halt, {kept, kept_n, skipped, scanned, false, offset}}
 
             true ->
               case decode_entry(codec, bin, offset, length, from, to, {job.filter, erased}) do
                 {:keep, entry} ->
-                  {:cont, {[entry | kept], skipped, scanned + 1, done_all?, offset + length}}
+                  {:cont,
+                   {[entry | kept], kept_n + 1, skipped, scanned + 1, done_all?, offset + length}}
 
                 :unusable ->
-                  {:cont, {kept, skipped + 1, scanned + 1, done_all?, offset + length}}
+                  {:cont, {kept, kept_n, skipped + 1, scanned + 1, done_all?, offset + length}}
 
                 :skip ->
-                  {:cont, {kept, skipped, scanned + 1, done_all?, offset + length}}
+                  {:cont, {kept, kept_n, skipped, scanned + 1, done_all?, offset + length}}
               end
           end
         end
