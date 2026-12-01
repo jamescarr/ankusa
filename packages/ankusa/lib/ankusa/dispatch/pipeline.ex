@@ -1819,7 +1819,14 @@ defmodule Ankusa.Dispatch.Pipeline do
   # more turns than one with a single key. A tenant at its `concurrency`, a key
   # at its `sink_concurrency` or half-open with its probe running is skipped; a
   # full turn that starts nothing stops the loop.
-  defp start_jobs(state), do: start_jobs(state, :queue.len(state.ring))
+  #
+  # The turn budget is the number of tenants in the ring, read as
+  # `map_size(state.rings)`: `:queue.len/1` walks the whole queue. Between
+  # `start_from_tenant/3` calls the ring holds each tenant of `rings` exactly
+  # once (`ring_in/3`, `drop_key/3` and `finish_tenant/2` keep the two in step; a
+  # tenant is out of the ring only inside `start_from_tenant/3`, which always
+  # ends in `finish_tenant/2`).
+  defp start_jobs(state), do: start_jobs(state, map_size(state.rings))
 
   defp start_jobs(state, 0), do: state
 
@@ -1838,7 +1845,7 @@ defmodule Ankusa.Dispatch.Pipeline do
             start_jobs(%{state | ring: :queue.in(ord, ring)}, budget - 1)
           else
             case start_from_tenant(state, ord, :queue.len(Map.fetch!(state.rings, ord))) do
-              {:started, state} -> start_jobs(state, :queue.len(state.ring))
+              {:started, state} -> start_jobs(state, map_size(state.rings))
               {:none, state} -> start_jobs(state, budget - 1)
             end
           end
