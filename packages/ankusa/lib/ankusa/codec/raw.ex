@@ -29,7 +29,7 @@ defmodule Ankusa.Codec.Raw do
       Enum.reduce(records, {[], [], 0}, fn %{key: key, payload: payload}, {frames, index, off} ->
         len = byte_size(payload)
         crc = :erlang.crc32(payload)
-        frame = <<len::32, crc::32, payload::binary>>
+        frame = [<<len::32, crc::32>>, payload]
         flen = @header_bytes + len
         entry = %{key: key, offset: off, length: flen}
         {[frame | frames], [entry | index], off + flen}
