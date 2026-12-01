@@ -31,6 +31,8 @@ defmodule Ankusa.Gateway.AWS.Credentials do
   @refresh_window_s 300
   @imds_endpoint "http://169.254.169.254"
   @imds_ttl_s "21600"
+  @env_vars ~w(AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+               AWS_WEB_IDENTITY_TOKEN_FILE AWS_ROLE_ARN AWS_ROLE_SESSION_NAME)
 
   @type t :: %{
           access_key_id: String.t(),
@@ -40,14 +42,19 @@ defmodule Ankusa.Gateway.AWS.Credentials do
 
   @spec get(keyword()) :: {:ok, t()} | {:error, :no_credentials | term()}
   def get(opts) do
-    env = Keyword.get_lazy(opts, :env, &System.get_env/0)
+    with :miss <- from_opts(opts) do
+      env = Keyword.get_lazy(opts, :env, &aws_env/0)
 
-    with :miss <- from_opts(opts),
-         :miss <- from_env(env),
-         :miss <- web_identity(opts, env) do
-      imds(opts)
+      with :miss <- from_env(env),
+           :miss <- web_identity(opts, env) do
+        imds(opts)
+      end
     end
   end
+
+  # Only the variables this module reads, not the whole environment: `get/1`
+  # runs once per signed request.
+  defp aws_env, do: Map.new(@env_vars, &{&1, System.get_env(&1)})
 
   defp from_opts(opts) do
     case {Keyword.get(opts, :access_key_id), Keyword.get(opts, :secret_access_key)} do
