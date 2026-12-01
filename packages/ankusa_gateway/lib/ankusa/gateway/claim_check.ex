@@ -392,18 +392,20 @@ defmodule Ankusa.Gateway.ClaimCheck do
   claim store the pack was found in, its object key there, and the claim's
   offset and length in it; and how many claims the pack holds (`nil` if its
   index does not say) and the offset where its last claim ends, when the index
-  bytes read have that row (`nil` otherwise).
+  bytes read have that row (`nil` otherwise); and the pack's digests when its
+  cached entry already held them (`nil` otherwise: `digest/3` reads them).
   """
   @type location :: %{
-          tenant_id: String.t(),
-          pack_id: String.t(),
-          index: non_neg_integer(),
-          store: non_neg_integer(),
-          key: String.t(),
-          offset: non_neg_integer(),
-          length: non_neg_integer(),
-          claims: pos_integer() | nil,
-          claims_end: non_neg_integer() | nil
+          required(:tenant_id) => String.t(),
+          required(:pack_id) => String.t(),
+          required(:index) => non_neg_integer(),
+          required(:store) => non_neg_integer(),
+          required(:key) => String.t(),
+          required(:offset) => non_neg_integer(),
+          required(:length) => non_neg_integer(),
+          required(:claims) => pos_integer() | nil,
+          required(:claims_end) => non_neg_integer() | nil,
+          optional(:digests) => binary() | nil
         }
 
   @doc """
@@ -520,7 +522,8 @@ defmodule Ankusa.Gateway.ClaimCheck do
            offset: offset,
            length: length,
            claims: claims,
-           claims_end: claims_end
+           claims_end: claims_end,
+           digests: Map.get(pack, :digests)
          }}
 
       :error ->
@@ -671,7 +674,16 @@ defmodule Ankusa.Gateway.ClaimCheck do
   `:not_found`. `opts[:deadline]` is as for `locate/4`.
   """
   @spec digest(atom(), location(), keyword()) :: {:ok, String.t()} | {:error, reason()}
-  def digest(instance, location, opts \\ []) do
+  def digest(instance, location, opts \\ [])
+
+  # The location carries its pack's digests when `locate/4` found them in the
+  # cached pack: no second read of the cache for the claim's own digest.
+  def digest(instance, %{digests: digests} = location, _opts) when is_binary(digests) do
+    Reader.emit_read(instance, :manifest, :cache, {:ok, digests}, location.store, 0)
+    digest_at(digests, location.index)
+  end
+
+  def digest(instance, location, opts) do
     %{tenant_id: tenant_id, pack_id: pack_id, index: index} = location
 
     case Cache.digests(instance, tenant_id, pack_id) do

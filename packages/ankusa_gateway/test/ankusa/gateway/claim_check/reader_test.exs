@@ -344,4 +344,22 @@ defmodule Ankusa.Gateway.ClaimCheck.ReaderTest do
     assert {:error, :integrity_mismatch} = ClaimCheck.read_verified(inst, location, wrong)
     assert {:ok, "verified"} = ClaimCheck.read_verified(inst, location, digest)
   end
+
+  test "a located claim carries the digests its pack's cached entry held", %{inst: inst} do
+    start_reader(inst)
+    [a, b] = pack(inst, ["a", "b"])
+
+    assert {:ok, first} = ClaimCheck.locate(inst, "acme", a)
+    refute first.digests
+    assert {:ok, digest} = ClaimCheck.digest(inst, first)
+    assert digest == ClaimCheck.sha256("a")
+
+    # the manifest is now in the cached pack, so the next location holds it
+    assert {:ok, second} = ClaimCheck.locate(inst, "acme", b)
+    assert is_binary(second.digests)
+    ranges()
+    assert {:ok, digest} = ClaimCheck.digest(inst, second)
+    assert digest == ClaimCheck.sha256("b")
+    assert ranges() == []
+  end
 end
