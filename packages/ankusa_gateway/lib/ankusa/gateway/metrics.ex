@@ -94,7 +94,8 @@ defmodule Ankusa.Gateway.Metrics do
   @doc """
   The child spec of `instance`'s standalone reporter: a
   `TelemetryMetricsPrometheus.Core` over `standalone/1`, named
-  `reporter_name/1`.
+  `reporter_name/1`. Start `Ankusa.Gateway.Metrics.Scraper` beside it: it
+  renders the reporter (`scrape/1`) and folds its histogram samples.
   """
   @spec reporter_child_spec(atom()) :: {module(), keyword()}
   def reporter_child_spec(instance) do
@@ -102,9 +103,12 @@ defmodule Ankusa.Gateway.Metrics do
      name: reporter_name(instance), metrics: standalone(instance), start_async: false}
   end
 
-  @doc "The Prometheus text exposition of `instance`'s standalone reporter."
+  @doc """
+  The Prometheus text exposition of `instance`'s standalone reporter. Renders
+  run one at a time, in `Ankusa.Gateway.Metrics.Scraper`.
+  """
   @spec scrape(atom()) :: String.t()
-  def scrape(instance), do: TelemetryMetricsPrometheus.Core.scrape(reporter_name(instance))
+  def scrape(instance), do: Ankusa.Gateway.Metrics.Scraper.scrape(instance)
 
   @doc """
   The gateway's own definitions, scoped to `instance`: what a host's reporter

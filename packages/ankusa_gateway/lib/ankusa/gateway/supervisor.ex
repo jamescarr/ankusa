@@ -7,7 +7,8 @@ defmodule Ankusa.Gateway.Supervisor do
        registry stops the gateway, so its parent starts it again registered
        in the new one);
     2. with `metrics.enabled`, the `:metrics` failure domain: the Prometheus
-       reporter (`Ankusa.Gateway.Metrics.reporter_child_spec/1`);
+       reporter (`Ankusa.Gateway.Metrics.reporter_child_spec/1`) and the process
+       that renders it (`Ankusa.Gateway.Metrics.Scraper`);
     3. the `:gateway` failure domain (`Ankusa.Gateway.Isolated`), in order:
        the keys server of the chain's `jwt` authenticators, the three caches
        (`Ankusa.Gateway.Cache`: `:authn`, `:authz`, `:acl`), every
@@ -72,7 +73,10 @@ defmodule Ankusa.Gateway.Supervisor do
       {Isolated,
        instance: instance,
        domain: :metrics,
-       children: [Ankusa.Gateway.Metrics.reporter_child_spec(instance)]}
+       children: [
+         Ankusa.Gateway.Metrics.reporter_child_spec(instance),
+         {Ankusa.Gateway.Metrics.Scraper, instance: instance}
+       ]}
     ]
   end
 
