@@ -59,7 +59,7 @@ defmodule Ankusa.Metrics do
   Every other label value comes from telemetry metadata the framework controls,
   but failure reasons are terms (`{:unavailable, {:status, 503, body}}`) and
   some tags are modules. Both would be an unbounded or unusable label, so every
-  tag value goes through `normalize/1`: tuples collapse to their leading atom
+  tag value goes through `normalize/2`: tuples collapse to their leading atom
   (`:unavailable`), modules become strings (`"Ankusa.Sink.Http"`), integers are
   rendered as numbers (only ever a store index or an HTTP status, both
   bounded), and anything else becomes `:other`. `:outcome` on ingest is already
@@ -777,7 +777,8 @@ defmodule Ankusa.Metrics do
         keep -> &(own.(&1) and keep.(&1))
       end
 
-    Keyword.merge(opts, keep: keep, tag_values: &normalize/1)
+    tags = Keyword.get(opts, :tags, [])
+    Keyword.merge(opts, keep: keep, tag_values: &normalize(&1, tags))
   end
 
   # The cardinality policy for one definition. A metric with no identity label
@@ -795,11 +796,11 @@ defmodule Ankusa.Metrics do
 
       is_struct(metric, Telemetry.Metrics.LastValue) ->
         keep = metric.keep
-        admitted? = &(Cardinality.admit(table, name, tags, cap, normalize(&1)) == :admitted)
+        admitted? = &(Cardinality.admit(table, name, tags, cap, normalize(&1, tags)) == :admitted)
         %{metric | keep: &(keep.(&1) and admitted?.(&1))}
 
       true ->
-        %{metric | tag_values: &Cardinality.fold(table, name, tags, cap, normalize(&1))}
+        %{metric | tag_values: &Cardinality.fold(table, name, tags, cap, normalize(&1, tags))}
     end
   end
 
@@ -808,8 +809,17 @@ defmodule Ankusa.Metrics do
   defp identity_tags(:tenant), do: [:tenant_id]
   defp identity_tags(:source), do: [:tenant_id, :source_id]
 
-  # `Telemetry.Metrics` calls this with the whole metadata map.
-  defp normalize(meta), do: Map.new(meta, fn {k, v} -> {k, normalize_value(v)} end)
+  # `Telemetry.Metrics` calls this with the whole metadata map; only the metric's
+  # own `tags` are read from what it returns, so only those are normalized. A tag
+  # the metadata lacks stays absent.
+  defp normalize(meta, tags) do
+    Enum.reduce(tags, %{}, fn tag, acc ->
+      case meta do
+        %{^tag => value} -> Map.put(acc, tag, normalize_value(value))
+        _ -> acc
+      end
+    end)
+  end
 
   defp normalize_value(v) when is_binary(v), do: v
 
