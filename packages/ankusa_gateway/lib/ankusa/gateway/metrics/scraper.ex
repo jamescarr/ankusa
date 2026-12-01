@@ -20,8 +20,9 @@ defmodule Ankusa.Gateway.Metrics.Scraper do
   A render that raises fails the caller (`scrape/1` re-raises there), not this
   process. A failed fold is logged and tried again at the next one.
 
-  This is `Ankusa.Metrics.Scraper` for a gateway that runs without a core node:
-  the gateway cannot depend on core, and has no `admin.gauge_interval_ms`.
+  A node that runs Ankusa core has its own scraper for its own reporter; this one
+  is for a gateway that runs without a core node, which has no gauge interval to
+  take the fold period from.
   """
 
   use GenServer
