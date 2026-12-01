@@ -32,6 +32,14 @@ follows [Semantic Versioning](https://semver.org/).
   `authorizers`), no longer the checks of a node it runs beside.
 - Audit records and the request context take `remote_ip` from the peer
   address (`Ankusa.Gateway.RequestContext`).
+- A `Range` `GET` of a claim whose whole body is in the read cache is cut from
+  it, with no store read, and `[:ankusa, :claim_check, :read]` reports
+  `source: :cache` for it (it was `:store`). A cached body also remembers the
+  digest it was checked against (`integrity_check: :manifest`), so a repeat read
+  does not hash it again.
+- A standalone gateway with `metrics.enabled` folds its reporter's histogram
+  samples every 15 s when nobody scrapes (`Ankusa.Gateway.Metrics.Scraper`),
+  instead of holding every sample since boot.
 
 ### Added (before ADR 0006)
 
