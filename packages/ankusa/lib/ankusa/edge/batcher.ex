@@ -129,11 +129,14 @@ defmodule Ankusa.Edge.Batcher do
     case acquire(instance, record) do
       {:ok, lease} ->
         try do
-          GenServer.call(
-            Ankusa.via(instance, {:batcher, partition}),
-            {:enqueue, record, deadline(timeout)},
-            :infinity
-          )
+          receipt =
+            GenServer.call(
+              Ankusa.via(instance, {:batcher, partition}),
+              {:enqueue, record, deadline(timeout)},
+              :infinity
+            )
+
+          Queue.stamp(record.envelope, receipt)
         after
           RateLimiter.release_queue(instance, lease)
         end
@@ -396,9 +399,11 @@ defmodule Ankusa.Edge.Batcher do
 
   # The commit runs in a Task, so a failing store has to come back as a value.
   # The task is not linked, but a value is still better than a `:DOWN`: it says
-  # why, and the batch's callers get their answer in one message.
+  # why, and the batch's callers get their answer in one message. The answer is
+  # a receipt per record (`Ankusa.Queue.enqueue_receipts/3`), not the record's
+  # envelope: each caller stamps the envelope it already holds (`commit/4`).
   defp safe_enqueue(instance, records, deadline) do
-    Queue.enqueue(instance, records, deadline)
+    Queue.enqueue_receipts(instance, records, deadline)
   rescue
     error -> {:error, error}
   catch

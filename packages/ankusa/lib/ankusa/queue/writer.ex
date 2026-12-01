@@ -724,9 +724,7 @@ defmodule Ankusa.Queue.Writer do
         committed =
           checked.fresh
           |> Enum.with_index(first_seq)
-          |> Enum.map(fn {{env, _bin, _mods, _ttl, _replay_id}, seq} ->
-            {:committed, %{env | seq: seq}}
-          end)
+          |> Enum.map(fn {_item, seq} -> {:committed, seq} end)
 
         reply = {:ok, with_refused(tagged, reassemble(checked.results, committed))}
 
@@ -790,8 +788,8 @@ defmodule Ankusa.Queue.Writer do
       {:fresh, _item} ->
         {:error, error}
 
-      {:duplicate, dup} = reply ->
-        if MapSet.member?(fresh_ids, dup.id), do: {:error, error}, else: reply
+      {:duplicate, id} = reply ->
+        if MapSet.member?(fresh_ids, id), do: {:error, error}, else: reply
 
       other ->
         other
@@ -999,9 +997,7 @@ defmodule Ankusa.Queue.Writer do
     committed =
       batch.checked.fresh
       |> Enum.with_index(batch.first_seq)
-      |> Enum.map(fn {{env, _bin, _mods, _ttl, _replay_id}, seq} ->
-        {:committed, %{env | seq: seq}}
-      end)
+      |> Enum.map(fn {_item, seq} -> {:committed, seq} end)
 
     with_refused(batch.tagged, reassemble(batch.checked.results, committed))
   end
@@ -1019,7 +1015,7 @@ defmodule Ankusa.Queue.Writer do
       |> Enum.map(fn {{env, _bin, _mods, _ttl, _replay_id}, seq} ->
         cond do
           MapSet.member?(carried, seq) -> {:error, {:half, reason, env.id}}
-          local_ok? -> {:committed, %{env | seq: seq}}
+          local_ok? -> {:committed, seq}
           true -> {:error, :store_unavailable}
         end
       end)
@@ -1029,8 +1025,8 @@ defmodule Ankusa.Queue.Writer do
 
     results =
       Enum.map(results, fn
-        {:duplicate, dup} = reply ->
-          if MapSet.member?(fresh_ids, dup.id), do: {:error, :intake_pending}, else: reply
+        {:duplicate, id} = reply ->
+          if MapSet.member?(fresh_ids, id), do: {:error, :intake_pending}, else: reply
 
         other ->
           other
@@ -1240,16 +1236,14 @@ defmodule Ankusa.Queue.Writer do
             key != nil and Map.has_key?(seen, key) ->
               original_id = Map.fetch!(seen, key)
 
-              {seen, [{:duplicate, %{env | id: original_id, seq: nil}} | results], fresh, ops, n,
-               usage, deltas}
+              {seen, [{:duplicate, original_id} | results], fresh, ops, n, usage, deltas}
 
             key != nil ->
               case Map.fetch(stored, key) do
                 {:ok, {:ok, <<expires_at::64, original_id::binary>>}} when expires_at > now ->
                   seen = Map.put(seen, key, original_id)
 
-                  {seen, [{:duplicate, %{env | id: original_id, seq: nil}} | results], fresh, ops,
-                   n, usage, deltas}
+                  {seen, [{:duplicate, original_id} | results], fresh, ops, n, usage, deltas}
 
                 {:ok, {:ok, <<old_at::64, _original_id::binary>>}} ->
                   # An expired key is replaced in place: the live count is unchanged.
@@ -1416,7 +1410,7 @@ defmodule Ankusa.Queue.Writer do
   defp read_stored(instance, keys), do: Store.multi_get(instance, :index, keys)
 
   # `results` holds `:duplicate` replies and `:fresh` markers in item order;
-  # `committed` holds the stamped envelopes of the fresh items in the same
+  # `committed` holds the receipts (`{:committed, seq}`) of the fresh items in the same
   # order, so the markers are replaced in place.
   defp reassemble(results, committed) do
     {reassembled, []} =
