@@ -269,11 +269,21 @@ defmodule Ankusa.Gateway.Metrics do
         keep -> &(own.(&1) and keep.(&1))
       end
 
-    Keyword.merge(opts, keep: keep, tag_values: &normalize/1)
+    tags = Keyword.get(opts, :tags, [])
+    Keyword.merge(opts, keep: keep, tag_values: &normalize(&1, tags))
   end
 
-  # `Telemetry.Metrics` calls this with the whole metadata map.
-  defp normalize(meta), do: Map.new(meta, fn {k, v} -> {k, normalize_value(v)} end)
+  # `Telemetry.Metrics` calls this with the whole metadata map; only the metric's
+  # own `tags` are read from what it returns, so only those are normalized. A tag
+  # the metadata lacks stays absent.
+  defp normalize(meta, tags) do
+    Enum.reduce(tags, %{}, fn tag, acc ->
+      case meta do
+        %{^tag => value} -> Map.put(acc, tag, normalize_value(value))
+        _ -> acc
+      end
+    end)
+  end
 
   defp normalize_value(v) when is_binary(v), do: v
 
