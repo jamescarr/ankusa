@@ -304,9 +304,15 @@ defmodule Ankusa.Gateway.Authz.Table do
 
   defp identity_verdict(tid, identity, spaces, actions, prefixes, has_deny?, found) do
     Enum.reduce_while(spaces, found, fn space, found ->
-      case space_verdict(tid, identity, space, actions, prefixes, has_deny?, found) do
-        {:halt, _verdict} = stop -> {:halt, stop}
-        found -> {:cont, found}
+      # An identity with no row in this space is one lookup, not one per action
+      # and prefix (`Ankusa.Gateway.Authz.Table.Snapshot` leaves the marker).
+      if :ets.member(tid, {identity, space}) do
+        case space_verdict(tid, identity, space, actions, prefixes, has_deny?, found) do
+          {:halt, _verdict} = stop -> {:halt, stop}
+          found -> {:cont, found}
+        end
+      else
+        {:cont, found}
       end
     end)
   end

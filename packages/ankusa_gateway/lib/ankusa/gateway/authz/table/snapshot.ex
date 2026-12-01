@@ -106,7 +106,8 @@ defmodule Ankusa.Gateway.Authz.Table.Snapshot do
     write_ready(state, false, started_ms)
     send(self(), :load)
 
-    {:ok, %{state: state, started_ms: started_ms, last_version: :unknown, published: nil}}
+    {:ok,
+     %{state: state, started_ms: started_ms, last_version: :unknown, published: nil, markers: 0}}
   end
 
   @impl true
@@ -186,7 +187,7 @@ defmodule Ankusa.Gateway.Authz.Table.Snapshot do
   defp build(snapshot, ctx, started_ms, version) do
     state = snapshot.state
     tid = :ets.new(:ankusa_gateway_table, [:set, :protected, read_concurrency: true])
-    acc = %{rows: 0, bad: 0, has_deny?: false, aborted: nil}
+    acc = %{rows: 0, markers: 0, bad: 0, has_deny?: false, aborted: nil}
 
     result =
       try do
@@ -239,14 +240,25 @@ defmodule Ankusa.Gateway.Authz.Table.Snapshot do
 
   defp table_row(_row, _columns), do: :bad
 
-  defp put_row(tid, key, :deny, acc) do
+  # Besides its row, each row leaves a `{principal, space}` marker, once: a
+  # decision asks `identity_verdict/7` of `Ankusa.Gateway.Authz.Table` for an
+  # identity only when the marker says it has a row in the space, instead of
+  # probing every action and prefix for identities that have none. A marker key
+  # is a 2-tuple, a row's a 4-tuple: they never collide.
+  defp put_row(tid, {principal, space, _action, _prefix} = key, :deny, acc) do
     :ets.insert(tid, {key, :deny})
-    %{acc | rows: acc.rows + 1, has_deny?: true}
+    mark(tid, principal, space, %{acc | rows: acc.rows + 1, has_deny?: true})
   end
 
-  defp put_row(tid, key, :allow, acc) do
+  defp put_row(tid, {principal, space, _action, _prefix} = key, :allow, acc) do
     :ets.insert_new(tid, {key, :allow})
-    %{acc | rows: acc.rows + 1}
+    mark(tid, principal, space, %{acc | rows: acc.rows + 1})
+  end
+
+  defp mark(tid, principal, space, acc) do
+    if :ets.insert_new(tid, {{principal, space}, true}),
+      do: %{acc | markers: acc.markers + 1},
+      else: acc
   end
 
   defp cap(acc, state, tid) do
@@ -297,7 +309,12 @@ defmodule Ankusa.Gateway.Authz.Table.Snapshot do
           Process.send_after(self(), {:drop, elem(snapshot.published, 1)}, @drop_delay_ms)
         end
 
-        %{snapshot | last_version: version, published: {generation, tid}}
+        %{
+          snapshot
+          | last_version: version,
+            published: {generation, tid},
+            markers: acc.markers
+        }
     end
   end
 
@@ -368,10 +385,17 @@ defmodule Ankusa.Gateway.Authz.Table.Snapshot do
     )
   end
 
+  # Rows only: the `{principal, space}` markers `put_row/4` adds are not rows.
   defp published_rows(snapshot) do
     case snapshot.published do
-      nil -> 0
-      {_generation, tid} -> :ets.info(tid, :size) || 0
+      nil ->
+        0
+
+      {_generation, tid} ->
+        case :ets.info(tid, :size) do
+          size when is_integer(size) -> size - snapshot.markers
+          _gone -> 0
+        end
     end
   end
 
