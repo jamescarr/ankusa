@@ -296,4 +296,30 @@ defmodule Ankusa.Gateway.ClaimCheck.ReaderTest do
 
     refute_received {:telemetry, _event, _measurements, _meta}
   end
+
+  test "a range of a claim whose whole body is cached is cut from it, with no store read", %{
+    inst: inst
+  } do
+    start_reader(inst)
+    [id] = pack(inst, ["0123456789"])
+
+    assert {:ok, location} = ClaimCheck.locate(inst, "acme", id)
+    assert {:ok, "0123456789"} = ClaimCheck.read_bytes(inst, location, 0, location.length)
+    # the index, then the whole body
+    assert ranges() == [0, 0]
+
+    attach(inst, [[:ankusa, :claim_check, :read]])
+    assert {:ok, "123"} = ClaimCheck.read_bytes(inst, location, 1, 3)
+    assert {:ok, "9"} = ClaimCheck.read_bytes(inst, location, 9, 1)
+
+    assert ranges() == []
+
+    assert_received {:telemetry, [:ankusa, :claim_check, :read], _,
+                     %{kind: :bytes, source: :cache}}
+
+    assert_received {:telemetry, [:ankusa, :claim_check, :read], _,
+                     %{kind: :bytes, source: :cache}}
+
+    refute_received {:telemetry, _event, _measurements, _meta}
+  end
 end

@@ -544,12 +544,12 @@ defmodule Ankusa.Gateway.ClaimCheck do
   end
 
   @doc """
-  `length` bytes of a located claim, starting `first` bytes into it: the
-  whole claim from `Ankusa.Gateway.ClaimCheck.Cache` when it is there, else one ranged
-  read, through `Ankusa.Gateway.ClaimCheck.Reader` on a gateway node (see
-  `locate/4` for `opts[:deadline]`). A whole claim of at most
-  `claim_check.read_cache_max_entry_bytes` is cached; a range never is. The
-  caller keeps the range inside the claim's `length`; a pack that ends before
+  `length` bytes of a located claim, starting `first` bytes into it: from the
+  whole claim in `Ankusa.Gateway.ClaimCheck.Cache` when it is there (a range of
+  it too), else one ranged read, through `Ankusa.Gateway.ClaimCheck.Reader` on a
+  gateway node (see `locate/4` for `opts[:deadline]`). A whole claim of at most
+  `claim_check.read_cache_max_entry_bytes` is cached; a range is never inserted.
+  The caller keeps the range inside the claim's `length`; a pack that ends before
   the range does is `:not_found`, and forgets the cached pack (it was swept).
   """
   @spec read_bytes(atom(), location(), non_neg_integer(), non_neg_integer(), keyword()) ::
@@ -562,10 +562,14 @@ defmodule Ankusa.Gateway.ClaimCheck do
     %{tenant_id: tenant_id, pack_id: pack_id, index: index} = location
     whole? = first == 0 and length == location.length
 
-    case if(whole?, do: Cache.body(instance, tenant_id, pack_id, index), else: :error) do
+    # A cached body is the whole claim (`fetch_bytes/6` inserts only when it
+    # holds `location.length` bytes) and the caller keeps the range inside
+    # `location.length`, so a range of it needs no store read.
+    case Cache.body(instance, tenant_id, pack_id, index) do
       {:ok, bin} ->
-        Reader.emit_read(instance, :bytes, :cache, {:ok, bin}, location.store, 0)
-        {:ok, bin}
+        part = if whole?, do: bin, else: binary_part(bin, first, length)
+        Reader.emit_read(instance, :bytes, :cache, {:ok, part}, location.store, 0)
+        {:ok, part}
 
       :error ->
         fetch_bytes(instance, location, first, length, whole?, opts)
