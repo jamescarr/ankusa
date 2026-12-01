@@ -58,6 +58,39 @@ defmodule Ankusa.MetricsTest do
     refute scrape =~ "source_id="
   end
 
+  test "histogram samples are folded into buckets without anyone scraping, and none is lost" do
+    config = start_instance(admin: %{enabled: true, port: 0, gauge_interval_ms: 50})
+    inst = config.instance
+    samples = :"#{Ankusa.Metrics.reporter_name(inst)}_dist"
+
+    for n <- 1..5 do
+      assert {:ok, _env} =
+               Ankusa.Edge.Ingest.ingest(inst, request("demo", ~s({"id":"evt_#{n}"})))
+    end
+
+    assert eventually(fn -> :ets.info(samples, :size) == 0 end)
+
+    count =
+      inst
+      |> Ankusa.Metrics.scrape()
+      |> String.split("\n")
+      |> Enum.filter(&String.starts_with?(&1, "ankusa_ingest_duration_seconds_count"))
+      |> Enum.map(fn line ->
+        line |> String.split(" ") |> List.last() |> Float.parse() |> elem(0)
+      end)
+      |> Enum.sum()
+
+    assert count == 5
+  end
+
+  defp eventually(fun, tries \\ 40) do
+    cond do
+      fun.() -> true
+      tries == 0 -> false
+      true -> Process.sleep(50) && eventually(fun, tries - 1)
+    end
+  end
+
   defmodule ExtraMetrics do
     @moduledoc false
     import Telemetry.Metrics

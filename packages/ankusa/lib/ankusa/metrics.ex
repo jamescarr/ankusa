@@ -93,11 +93,12 @@ defmodule Ankusa.Metrics do
 
   @doc """
   Child spec for this instance's metrics: a supervisor over the cardinality
-  policy's table (`Ankusa.Metrics.Cardinality`) and the reporter.
+  policy's table (`Ankusa.Metrics.Cardinality`), the reporter and the process
+  that renders it (`Ankusa.Metrics.Scraper`).
 
   `start_async: false` registers the metrics before the reporter's
   `start_link/1` returns, and `Ankusa.Instance` starts this child before any
-  other, so no sibling's events are missed. The two children restart together:
+  other, so no sibling's events are missed. The three children restart together:
   the reporter keeps every series it has seen, and the policy must keep the
   record of which it admitted.
   """
@@ -114,7 +115,8 @@ defmodule Ankusa.Metrics do
       [
         {Cardinality, instance: instance},
         {TelemetryMetricsPrometheus.Core,
-         name: reporter_name(instance), metrics: metrics(instance), start_async: false}
+         name: reporter_name(instance), metrics: metrics(instance), start_async: false},
+        {Ankusa.Metrics.Scraper, instance: instance}
       ],
       strategy: :one_for_all
     )
@@ -126,9 +128,12 @@ defmodule Ankusa.Metrics do
   # sobelow_skip ["DOS.BinToAtom"]
   def reporter_name(instance), do: :"ankusa_metrics_#{instance}"
 
-  @doc "Render the current metrics in Prometheus text exposition format."
+  @doc """
+  Render the current metrics in Prometheus text exposition format. Renders run
+  one at a time, in `Ankusa.Metrics.Scraper`.
+  """
   @spec scrape(atom()) :: String.t()
-  def scrape(instance), do: TelemetryMetricsPrometheus.Core.scrape(reporter_name(instance))
+  def scrape(instance), do: Ankusa.Metrics.Scraper.scrape(instance)
 
   @doc """
   The metric definitions for `instance`'s reporter. Each keeps only events whose
