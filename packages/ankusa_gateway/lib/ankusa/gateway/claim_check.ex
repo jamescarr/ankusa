@@ -357,11 +357,12 @@ defmodule Ankusa.Gateway.ClaimCheck do
 
   def redeem(instance, %Ref{} = ref, sha256) do
     started = System.monotonic_time()
+    opts = [deadline: deadline(instance)]
 
     result =
       with :ok <- verify_ref(instance, ref),
-           {:ok, bin} <- read(instance, ref.tenant_id, ref.claim_id) do
-        if sha256(bin) == sha256, do: {:ok, bin}, else: {:error, :integrity_mismatch}
+           {:ok, location} <- locate(instance, ref.tenant_id, ref.claim_id, opts) do
+        read_verified(instance, location, sha256, opts)
       end
 
     size =
@@ -573,6 +574,36 @@ defmodule Ankusa.Gateway.ClaimCheck do
 
       :error ->
         fetch_bytes(instance, location, first, length, whole?, opts)
+    end
+  end
+
+  @doc """
+  A located claim's whole bytes, checked against `sha256` (the lowercase hex
+  digest the pack's manifest records, `digest/3`): `{:error, :integrity_mismatch}`
+  when they hash to anything else. Bytes the cache holds that were already
+  checked against this very digest are returned without hashing them again
+  (`Ankusa.Gateway.ClaimCheck.Cache.mark_verified/6`); the memo is of one digest
+  and never vouches for another. `opts` are `read_bytes/5`'s.
+  """
+  @spec read_verified(atom(), location(), String.t(), keyword()) ::
+          {:ok, binary()} | {:error, reason()}
+  def read_verified(instance, location, sha256, opts \\ []) do
+    %{tenant_id: tenant_id, pack_id: pack_id, index: index} = location
+
+    case Cache.verified_body(instance, tenant_id, pack_id, index) do
+      {:ok, bin, ^sha256} ->
+        Reader.emit_read(instance, :bytes, :cache, {:ok, bin}, location.store, 0)
+        {:ok, bin}
+
+      _unverified_or_miss ->
+        with {:ok, bin} <- read_bytes(instance, location, 0, location.length, opts) do
+          if sha256(bin) == sha256 do
+            Cache.mark_verified(instance, tenant_id, pack_id, index, bin, sha256)
+            {:ok, bin}
+          else
+            {:error, :integrity_mismatch}
+          end
+        end
     end
   end
 

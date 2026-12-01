@@ -175,8 +175,7 @@ defmodule Ankusa.Gateway.Claims do
     with {:ok, location} <- ClaimCheck.locate(instance, tenant_id, claim_id, deadline: deadline),
          {:ok, digest} <- digest(instance, gateway, location, deadline),
          range = conn |> Range.parse() |> Range.resolve(location.length),
-         {:ok, bin} <- read_range(instance, location, range, deadline),
-         :ok <- verify(range, bin, digest) do
+         {:ok, bin} <- read_range(instance, location, range, digest, deadline) do
       conn |> put_digest(range, digest) |> send_range(range, bin, location.length)
     else
       {:error, reason} -> error_response(conn, reason, tenant_id, claim_id)
@@ -189,26 +188,24 @@ defmodule Ankusa.Gateway.Claims do
   defp digest(instance, _gateway, location, deadline),
     do: ClaimCheck.digest(instance, location, deadline: deadline)
 
-  # Only a whole claim is checked here; a range's digest is the whole claim's,
-  # sent in the header for whoever reassembles them.
-  defp verify(:all, bin, digest) when is_binary(digest) do
-    if ClaimCheck.sha256(bin) == digest, do: :ok, else: {:error, :integrity_mismatch}
-  end
-
-  defp verify(_range, _bin, _digest), do: :ok
-
   defp put_digest(conn, :unsatisfiable, _digest), do: conn
   defp put_digest(conn, _range, nil), do: conn
 
   defp put_digest(conn, _range, digest),
     do: Plug.Conn.put_resp_header(conn, "x-ankusa-sha256", digest)
 
-  defp read_range(instance, location, :all, deadline),
+  # Only a whole claim is checked here; a range's digest is the whole claim's,
+  # sent in the header for whoever reassembles them. A body the cache has
+  # already checked against this digest is not hashed again.
+  defp read_range(instance, location, :all, digest, deadline) when is_binary(digest),
+    do: ClaimCheck.read_verified(instance, location, digest, deadline: deadline)
+
+  defp read_range(instance, location, :all, nil, deadline),
     do: ClaimCheck.read_bytes(instance, location, 0, location.length, deadline: deadline)
 
-  defp read_range(_instance, _location, :unsatisfiable, _deadline), do: {:ok, <<>>}
+  defp read_range(_instance, _location, :unsatisfiable, _digest, _deadline), do: {:ok, <<>>}
 
-  defp read_range(instance, location, {first, last}, deadline),
+  defp read_range(instance, location, {first, last}, _digest, deadline),
     do: ClaimCheck.read_bytes(instance, location, first, last - first + 1, deadline: deadline)
 
   # The body is served as application/octet-stream (claim_headers/1), never HTML.

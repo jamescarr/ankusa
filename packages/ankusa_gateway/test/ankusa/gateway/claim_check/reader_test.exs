@@ -322,4 +322,26 @@ defmodule Ankusa.Gateway.ClaimCheck.ReaderTest do
 
     refute_received {:telemetry, _event, _measurements, _meta}
   end
+
+  test "a cached claim remembers the digest it was verified against, and vouches for no other",
+       %{inst: inst} do
+    start_reader(inst)
+    [id] = pack(inst, ["verified"])
+    digest = ClaimCheck.sha256("verified")
+    wrong = ClaimCheck.sha256("something else")
+
+    assert {:ok, location} = ClaimCheck.locate(inst, "acme", id)
+    pack_id = location.pack_id
+
+    # a wrong digest fails, and marks nothing
+    assert {:error, :integrity_mismatch} = ClaimCheck.read_verified(inst, location, wrong)
+    assert {:ok, "verified", nil} = Cache.verified_body(inst, "acme", pack_id, 0)
+
+    assert {:ok, "verified"} = ClaimCheck.read_verified(inst, location, digest)
+    assert {:ok, "verified", ^digest} = Cache.verified_body(inst, "acme", pack_id, 0)
+
+    # the memo is of one digest: another still fails
+    assert {:error, :integrity_mismatch} = ClaimCheck.read_verified(inst, location, wrong)
+    assert {:ok, "verified"} = ClaimCheck.read_verified(inst, location, digest)
+  end
 end

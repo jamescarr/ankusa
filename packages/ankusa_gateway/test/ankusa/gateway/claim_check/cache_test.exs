@@ -137,11 +137,39 @@ defmodule Ankusa.Gateway.ClaimCheck.CacheTest do
     assert Cache.pack(ctx.inst, "t", "new") == :error
   end
 
+  test "a body remembers the digest it was marked verified against", ctx do
+    digest = ClaimCheck.sha256(@body)
+    :ok = Cache.put_body(ctx.inst, "t", "p", 1, @body)
+    assert {:ok, @body, nil} = Cache.verified_body(ctx.inst, "t", "p", 1)
+
+    assert :ok = Cache.mark_verified(ctx.inst, "t", "p", 1, @body, digest)
+    assert {:ok, @body, ^digest} = Cache.verified_body(ctx.inst, "t", "p", 1)
+    assert {:ok, @body} = Cache.body(ctx.inst, "t", "p", 1)
+
+    # Nothing is cached for 2: marking it caches nothing.
+    assert :ok = Cache.mark_verified(ctx.inst, "t", "p", 2, @body, digest)
+    assert Cache.verified_body(ctx.inst, "t", "p", 2) == :error
+  end
+
+  test "marking reaches a body in the older generation, and its promoted copy keeps the mark",
+       ctx do
+    digest = ClaimCheck.sha256(@body)
+    put(ctx.inst, ctx.pid, 1..4)
+    put(ctx.inst, ctx.pid, [5])
+
+    assert :ok = Cache.mark_verified(ctx.inst, "t", "p", 1, @body, digest)
+    assert {:ok, @body, ^digest} = Cache.verified_body(ctx.inst, "t", "p", 1)
+    # promoted into the newer generation, and still marked there
+    assert {:ok, @body, ^digest} = Cache.verified_body(ctx.inst, "t", "p", 1)
+  end
+
   test "a cache that isn't running misses, and takes nothing" do
     assert Cache.body(:nope, "t", "p", 0) == :error
     assert Cache.pack(:nope, "t", "p") == :error
     assert Cache.put_body(:nope, "t", "p", 0, "x") == :ok
     assert Cache.forget_pack(:nope, "t", "p") == :ok
     assert Cache.bytes(:nope) == 0
+    assert Cache.verified_body(:nope, "t", "p", 0) == :error
+    assert Cache.mark_verified(:nope, "t", "p", 0, "x", "d") == :ok
   end
 end
