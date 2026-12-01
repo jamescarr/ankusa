@@ -3881,7 +3881,7 @@ defmodule AnkusaServer.ConfigTest do
 
     config = Config.load!(path: path, env: %{}).config
 
-    assert source_from(config, "custom").verifier ==
+    assert declared(source_from(config, "custom").verifier) ==
              {Ankusa.Verifier.Hmac,
               [
                 scheme: %Ankusa.Verifier.Hmac.Scheme{
@@ -3957,6 +3957,11 @@ defmodule AnkusaServer.ConfigTest do
     source_from(config, "x").verifier
   end
 
+  # The options the config declares: `Ankusa.Source.new/2` adds what a verifier
+  # derives from them once (`Ankusa.Verifier.prepare/1`, under `:prepared`).
+  defp declared({mod, opts}),
+    do: {mod, Keyword.take(opts, [:scheme, :secret, :public_key, :tolerance])}
+
   defp verify_error(verify, env \\ %{}, extra \\ "") do
     error =
       assert_raise ConfigError, fn ->
@@ -3967,21 +3972,27 @@ defmodule AnkusaServer.ConfigTest do
   end
 
   test "type standard_webhooks_asym takes a public key or a rotation list, and names a bad one" do
-    assert verifier_of(
-             ~s({type: standard_webhooks_asym, public_key: "#{@asym_pub}", tolerance_seconds: 60})
+    assert declared(
+             verifier_of(
+               ~s({type: standard_webhooks_asym, public_key: "#{@asym_pub}", tolerance_seconds: 60})
+             )
            ) ==
              {Ankusa.Verifier.Asymmetric,
               [scheme: :standard_webhooks_asym, public_key: @asym_pub, tolerance: 60]}
 
-    assert verifier_of(
-             ~s({type: standard_webhooks_asym, public_key: ["#{@asym_pub}", "#{@asym_other_pub}"]})
+    assert declared(
+             verifier_of(
+               ~s({type: standard_webhooks_asym, public_key: ["#{@asym_pub}", "#{@asym_other_pub}"]})
+             )
            ) ==
              {Ankusa.Verifier.Asymmetric,
               [scheme: :standard_webhooks_asym, public_key: [@asym_pub, @asym_other_pub]]}
 
-    assert verifier_of(~s({type: standard_webhooks_asym, public_key: "${PUB}"}), %{
-             "PUB" => @asym_pub
-           }) ==
+    assert declared(
+             verifier_of(~s({type: standard_webhooks_asym, public_key: "${PUB}"}), %{
+               "PUB" => @asym_pub
+             })
+           ) ==
              {Ankusa.Verifier.Asymmetric,
               [scheme: :standard_webhooks_asym, public_key: @asym_pub]}
 
