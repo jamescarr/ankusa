@@ -11,7 +11,7 @@
     {"id": "queue", "kind": "p2p-channel", "label": "ankusa-example-worker", "sub": "no DLX: a permanent failure is dropped", "tags": ["durable", "bind ankusa.#", "prefetch 10"], "group": "rmq", "col": 3, "row": 1},
     {"id": "bucket", "kind": "message-store", "label": "S3 bucket (floci)", "sub": "segments · claims/ packs", "col": 3, "row": 0},
     {"id": "worker", "kind": "service", "label": "TypeScript worker", "sub": "no dedupe: the handler only prints", "col": 4, "row": 1},
-    {"id": "gateway", "kind": "service", "label": "Claim check :4001", "sub": "ANKUSA_ROLES=claim_check", "badges": ["gateway"], "col": 4, "row": 2}
+    {"id": "gateway", "kind": "service", "label": "Claim check :4001", "sub": "ANKUSA_ROLES=claim_check", "badges": ["gateway"], "col": 4, "row": 3}
   ],
   "edges": [
     {"from": "provider", "to": "ingest", "kind": "rpc", "message": "POST /webhooks/demo", "label": "201 after fsync", "seq": 1},

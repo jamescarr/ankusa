@@ -1,22 +1,27 @@
 {
   "title": "Handing hooks to a job framework — HTTP handoff and queue handoff",
   "legend": true,
-  "lanes": ["Ankusa", "Oban via HTTP", "Celery via HTTP", "Queue handoff"],
+  "groups": [
+    {"id": "lane-ankusa", "label": "Ankusa", "kind": "context"},
+    {"id": "lane-oban-via-http", "label": "Oban via HTTP", "kind": "context"},
+    {"id": "lane-celery-via-http", "label": "Celery via HTTP", "kind": "context"},
+    {"id": "lane-queue-handoff", "label": "Queue handoff", "kind": "context"}
+  ],
   "nodes": [
-    {"id": "provider", "kind": "external-system", "label": "Provider", "lane": "Ankusa", "col": 0},
-    {"id": "ankusa", "kind": "service", "label": "Ankusa", "sub": "store, then dispatch", "badges": ["retry"], "lane": "Ankusa", "col": 0},
-    {"id": "http", "kind": "channel-adapter", "label": "Sink.Http", "sub": "signed · 2xx = delivered", "lane": "Ankusa", "col": 0},
-    {"id": "queue-sink", "kind": "channel-adapter", "label": "Sink.Kafka / RabbitMQ / NATS / SQS", "lane": "Ankusa", "col": 2},
-    {"id": "deliveries", "kind": "service", "label": "Your POST /deliveries", "sub": "202 only after the commit", "badges": ["gateway", "idempotent"], "lane": "Oban via HTTP", "col": 1},
-    {"id": "processed", "kind": "datastore", "label": "processed_webhooks", "sub": "PK = idempotency key", "lane": "Oban via HTTP", "col": 2},
-    {"id": "oban", "kind": "p2p-channel", "label": "Oban queue :webhooks", "sub": "Oban owns retries · exhausted → discarded", "tags": ["max_attempts 10", "same transaction"], "lane": "Oban via HTTP", "col": 0},
-    {"id": "worker", "kind": "service", "label": "WebhookWorker", "sub": "row FOR UPDATE → effect → processed_at", "badges": ["idempotent", "activator"], "lane": "Oban via HTTP", "col": 2},
-    {"id": "flask", "kind": "service", "label": "Flask POST /deliveries", "sub": "503 if the broker is down", "badges": ["gateway"], "lane": "Celery via HTTP", "col": 0},
-    {"id": "celery", "kind": "p2p-channel", "label": "Celery broker", "sub": "acks_late redelivers on a crash", "tags": ["confirm_publish"], "lane": "Celery via HTTP", "col": 0},
-    {"id": "task", "kind": "service", "label": "process_webhook", "sub": "upserts on the idempotency key", "badges": ["idempotent"], "lane": "Celery via HTTP", "col": 0},
-    {"id": "topic", "kind": "p2p-channel", "label": "Your queue or topic", "sub": "your broker's DLQ holds poison messages", "tags": ["key=tenant/source"], "lane": "Queue handoff", "col": 2},
-    {"id": "sdk", "kind": "service", "label": "Worker + Ankusa SDK", "sub": "decode → idempotency key → handler", "badges": ["idempotent", "competing:3"], "lane": "Queue handoff", "col": 2},
-    {"id": "status-note", "kind": "note", "label": "400 401 403 404 410 413 422 dead-letter at once; any other non-2xx or a timeout is retried, then dead-lettered.", "attach": "deliveries"}
+    {"id": "provider", "kind": "external-system", "label": "Provider", "group": "lane-ankusa", "col": 0, "row": 0},
+    {"id": "ankusa", "kind": "service", "label": "Ankusa", "sub": "store, then dispatch", "badges": ["retry"], "group": "lane-ankusa", "col": 0, "row": 2},
+    {"id": "http", "kind": "channel-adapter", "label": "Sink.Http", "sub": "signed · 2xx = delivered", "group": "lane-ankusa", "col": 0, "row": 4},
+    {"id": "queue-sink", "kind": "channel-adapter", "label": "Sink.Kafka / RabbitMQ / NATS / SQS", "group": "lane-ankusa", "col": 1, "row": 2},
+    {"id": "deliveries", "kind": "service", "label": "Your POST /deliveries", "sub": "202 only after the commit", "badges": ["gateway", "idempotent"], "group": "lane-oban-via-http", "col": 1, "row": 6},
+    {"id": "processed", "kind": "datastore", "label": "processed_webhooks", "sub": "PK = idempotency key", "group": "lane-oban-via-http", "col": 2, "row": 6},
+    {"id": "oban", "kind": "p2p-channel", "label": "Oban queue :webhooks", "sub": "Oban owns retries · exhausted → discarded", "tags": ["max_attempts 10", "same transaction"], "group": "lane-oban-via-http", "col": 0, "row": 9},
+    {"id": "worker", "kind": "service", "label": "WebhookWorker", "sub": "row FOR UPDATE → effect → processed_at", "badges": ["idempotent", "activator"], "group": "lane-oban-via-http", "col": 2, "row": 9},
+    {"id": "flask", "kind": "service", "label": "Flask POST /deliveries", "sub": "503 if the broker is down", "badges": ["gateway"], "group": "lane-celery-via-http", "col": 0, "row": 12},
+    {"id": "celery", "kind": "p2p-channel", "label": "Celery broker", "sub": "acks_late redelivers on a crash", "tags": ["confirm_publish"], "group": "lane-celery-via-http", "col": 0, "row": 15},
+    {"id": "task", "kind": "service", "label": "process_webhook", "sub": "upserts on the idempotency key", "badges": ["idempotent"], "group": "lane-celery-via-http", "col": 0, "row": 18},
+    {"id": "topic", "kind": "p2p-channel", "label": "Your queue or topic", "sub": "your broker's DLQ holds poison messages", "tags": ["key=tenant/source"], "group": "lane-queue-handoff", "col": 1, "row": 21},
+    {"id": "sdk", "kind": "service", "label": "Worker + Ankusa SDK", "sub": "decode → idempotency key → handler", "badges": ["idempotent", "competing:3"], "group": "lane-queue-handoff", "col": 2, "row": 23},
+    {"id": "status-note", "kind": "note", "label": "400 401 403 404 410 413 422 dead-letter at once; any other non-2xx or a timeout is retried, then dead-lettered.", "group": "lane-oban-via-http", "attach": "deliveries"}
   ],
   "edges": [
     {"from": "provider", "to": "ankusa", "kind": "rpc", "message": "POST /webhooks/<source>", "label": "201 after fsync", "seq": 1},

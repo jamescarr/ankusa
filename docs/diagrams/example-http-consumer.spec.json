@@ -17,6 +17,6 @@
     {"from": "ankusa", "to": "worker", "type": "event", "message": "POST /hooks", "label": "raw body + x-ankusa-*", "seq": 2},
     {"from": "ankusa", "to": "dlq", "kind": "dlq", "label": "non-2xx or timeout × 6"},
     {"from": "you", "to": "admin", "kind": "control", "message": "GET /v1/dlq · POST /v1/replays"},
-    {"from": "admin", "to": "dlq", "kind": "control", "label": "replay"}
+    {"from": "admin", "to": "dlq", "kind": "control", "label": "replay", "route": "ortho"}
   ]
 }

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-#MISE description="Rebuild docs/diagrams/<id>.png from <id>.spec.json with the excalidraw-architecture skill (needs node >= 22, Chrome and network)"
+#MISE description="Rebuild docs/diagrams/<id>.png from <id>.spec.json with the excalidraw-architecture skill (needs node >= 22, Chrome and network); a scene with overlapping text is refused"
 #USAGE arg "[ids]" var=#true help="diagram ids (default: every docs/diagrams/*.spec.json)"
+#USAGE flag "--check" help="lay out and audit only: writes no PNG, needs neither Chrome nor network"
 set -euo pipefail
 source "$MISE_PROJECT_ROOT/.mise/lib/pkg.sh"
 cd "$ROOT"
@@ -23,9 +24,19 @@ for id in "${ids[@]}"; do
   spec="docs/diagrams/$id.spec.json"
   [ -f "$spec" ] || fail "no $spec"
   echo "==> $id"
+  scene="$scratch/$id.excalidraw"
+  # Lay out before exporting, so a scene that fails never replaces a PNG: the
+  # generator's --strict reports arrows and labels over node boxes, and
+  # diagram_audit.mjs the text over text and arrows through text it does not.
+  if ! node "$gen" build "$spec" -o "$scene" --no-svg --strict ||
+    ! node scripts/docs/diagram_audit.mjs "$scene"; then
+    failed+=("$id")
+    continue
+  fi
+  if [ "${usage_check:-false}" = true ]; then continue; fi
   # One retry: the esm.sh import behind --png occasionally fails to fetch.
-  node "$gen" build "$spec" -o "$scratch/$id.excalidraw" --no-svg --png "docs/diagrams/$id.png" --strict ||
-    node "$gen" build "$spec" -o "$scratch/$id.excalidraw" --no-svg --png "docs/diagrams/$id.png" --strict ||
+  node "$gen" build "$spec" -o "$scene" --no-svg --png "docs/diagrams/$id.png" --strict ||
+    node "$gen" build "$spec" -o "$scene" --no-svg --png "docs/diagrams/$id.png" --strict ||
     failed+=("$id")
 done
-[ ${#failed[@]} -eq 0 ] || fail "layout warnings or export errors in: ${failed[*]}"
+[ ${#failed[@]} -eq 0 ] || fail "layout warnings, overlapping text or export errors in: ${failed[*]}"
