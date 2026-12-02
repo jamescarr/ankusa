@@ -93,7 +93,7 @@ defmodule Ankusa.Gateway.Authz.Rules do
   @impl true
   @spec decide(Request.t(), map(), map()) :: {:ok, :allow | :deny | :abstain, map()}
   def decide(%Request{} = request, %{rules: rules}, _ctx) do
-    case Enum.find_value(rules, &match_rule(&1, request)) do
+    case first_match(rules, request, nil) do
       nil -> {:ok, :abstain, %{}}
       effect -> {:ok, effect, %{}}
     end
@@ -296,12 +296,23 @@ defmodule Ankusa.Gateway.Authz.Rules do
 
   # ── matching ────────────────────────────────────────────────────────────────
 
-  defp match_rule(rule, request) do
+  # The first rule that matches, in order. The resource's key is split once, by
+  # the first rule that passes its action and space: a decision that no rule
+  # reaches splits nothing, and one that reaches several splits once.
+  defp first_match([], _request, _segments), do: nil
+
+  defp first_match([rule | rest], request, segments) do
     if action?(rule.actions, request.action) and space?(rule.spaces, request.resource.space) do
-      case key(rule.keys, request) do
-        {:ok, vars} -> if predicates?(rule.predicates, request, vars), do: rule.effect
-        :nomatch -> nil
+      segments = segments || Pattern.split(request.resource.kind, request.resource.key)
+
+      with {:ok, vars} <- key(rule.keys, segments),
+           true <- predicates?(rule.predicates, request, vars) do
+        rule.effect
+      else
+        _no_match -> first_match(rest, request, segments)
       end
+    else
+      first_match(rest, request, segments)
     end
   end
 
@@ -311,9 +322,9 @@ defmodule Ankusa.Gateway.Authz.Rules do
   defp space?(:all, _space), do: true
   defp space?(spaces, space), do: space in spaces
 
-  defp key(patterns, %{resource: %{kind: kind, key: key}}) do
+  defp key(patterns, segments) do
     Enum.find_value(patterns, :nomatch, fn pattern ->
-      case Pattern.match(pattern, kind, key) do
+      case Pattern.match_split(pattern, segments) do
         {:ok, captures} -> {:ok, captures}
         :nomatch -> nil
       end

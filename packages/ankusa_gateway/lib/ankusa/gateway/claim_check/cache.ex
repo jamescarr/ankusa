@@ -16,7 +16,10 @@ defmodule Ankusa.Gateway.ClaimCheck.Cache do
       read. Kept 10 minutes.
     * a claim's whole bytes, when they are at most
       `claim_check.read_cache_max_entry_bytes`; larger claims are served and
-      never inserted, and ranged reads are never cached. Kept 2 minutes.
+      never inserted, and a range of a cached claim is cut from its bytes
+      (ranges are never inserted themselves). Once the gateway has checked the
+      bytes against the pack's digest, the entry remembers which, so a repeat
+      read hashes nothing. Kept 2 minutes.
 
   Packs and claims are written once and never rewritten, so an entry is never
   wrong while its pack exists. The only staleness is a pack swept by
@@ -212,8 +215,25 @@ defmodule Ankusa.Gateway.ClaimCheck.Cache do
 
   @doc "The cached whole bytes of the claim at `index` of pack `pack_id`, if any."
   @spec body(atom(), String.t(), String.t(), non_neg_integer()) :: {:ok, binary()} | :error
-  def body(instance, tenant_id, pack_id, index),
-    do: get(instance, {:body, tenant_id, pack_id, index})
+  def body(instance, tenant_id, pack_id, index) do
+    case get(instance, {:body, tenant_id, pack_id, index}) do
+      {:ok, {bin, _verified}} -> {:ok, bin}
+      :error -> :error
+    end
+  end
+
+  @doc """
+  `body/4`, with the sha256 (lowercase hex) the bytes were last checked against
+  (`mark_verified/6`), or `nil` when they have not been.
+  """
+  @spec verified_body(atom(), String.t(), String.t(), non_neg_integer()) ::
+          {:ok, binary(), String.t() | nil} | :error
+  def verified_body(instance, tenant_id, pack_id, index) do
+    case get(instance, {:body, tenant_id, pack_id, index}) do
+      {:ok, {bin, verified}} -> {:ok, bin, verified}
+      :error -> :error
+    end
+  end
 
   @doc """
   Cache a claim's whole bytes, or do nothing if the cache isn't running. The
@@ -222,7 +242,49 @@ defmodule Ankusa.Gateway.ClaimCheck.Cache do
   @spec put_body(atom(), String.t(), String.t(), non_neg_integer(), binary()) :: :ok
   def put_body(instance, tenant_id, pack_id, index, bin) do
     bin = own(bin)
-    put(instance, {:body, tenant_id, pack_id, index}, bin, byte_size(bin), @body_ttl)
+    put(instance, {:body, tenant_id, pack_id, index}, {bin, nil}, byte_size(bin), @body_ttl)
+  end
+
+  @doc """
+  Remember that the cached bytes of a claim hash to `sha256`, so a read that
+  must check them against that digest hashes them once, not on every hit.
+
+  `bin` is the body that was hashed. A generation's entry takes the digest only
+  if it holds bytes equal to `bin`, and keeps the bytes it already owns: nothing
+  is copied, so a claim too large to be cached (no entry) costs one lookup, and
+  an entry never carries a digest for bytes other than its own. Does nothing
+  when the claim is not cached (or the cache isn't running).
+  """
+  @spec mark_verified(
+          atom(),
+          String.t(),
+          String.t(),
+          non_neg_integer(),
+          binary(),
+          String.t()
+        ) :: :ok
+  def mark_verified(instance, tenant_id, pack_id, index, bin, sha256) do
+    {{newer, _bytes}, older, _half} = gens(instance)
+    key = {:body, tenant_id, pack_id, index}
+
+    mark(newer, key, bin, sha256)
+    if older, do: mark(elem(older, 0), key, bin, sha256)
+    :ok
+  rescue
+    # not running, or a generation dropped under us
+    ArgumentError -> :ok
+  end
+
+  # An entry replaced between the lookup and the update holds the same bytes
+  # (packs are written once), so the pair stays consistent.
+  defp mark(table, key, bin, sha256) do
+    case :ets.lookup(table, key) do
+      [{^key, {stored, _verified}, _expires, _weight}] when stored == bin ->
+        :ets.update_element(table, key, {2, {stored, sha256}})
+
+      _absent_or_other_bytes ->
+        false
+    end
   end
 
   @doc false

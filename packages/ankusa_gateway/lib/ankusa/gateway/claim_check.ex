@@ -357,11 +357,12 @@ defmodule Ankusa.Gateway.ClaimCheck do
 
   def redeem(instance, %Ref{} = ref, sha256) do
     started = System.monotonic_time()
+    opts = [deadline: deadline(instance)]
 
     result =
       with :ok <- verify_ref(instance, ref),
-           {:ok, bin} <- read(instance, ref.tenant_id, ref.claim_id) do
-        if sha256(bin) == sha256, do: {:ok, bin}, else: {:error, :integrity_mismatch}
+           {:ok, location} <- locate(instance, ref.tenant_id, ref.claim_id, opts) do
+        read_verified(instance, location, sha256, opts)
       end
 
     size =
@@ -391,18 +392,20 @@ defmodule Ankusa.Gateway.ClaimCheck do
   claim store the pack was found in, its object key there, and the claim's
   offset and length in it; and how many claims the pack holds (`nil` if its
   index does not say) and the offset where its last claim ends, when the index
-  bytes read have that row (`nil` otherwise).
+  bytes read have that row (`nil` otherwise); and the pack's digests when its
+  cached entry already held them (`nil` otherwise: `digest/3` reads them).
   """
   @type location :: %{
-          tenant_id: String.t(),
-          pack_id: String.t(),
-          index: non_neg_integer(),
-          store: non_neg_integer(),
-          key: String.t(),
-          offset: non_neg_integer(),
-          length: non_neg_integer(),
-          claims: pos_integer() | nil,
-          claims_end: non_neg_integer() | nil
+          required(:tenant_id) => String.t(),
+          required(:pack_id) => String.t(),
+          required(:index) => non_neg_integer(),
+          required(:store) => non_neg_integer(),
+          required(:key) => String.t(),
+          required(:offset) => non_neg_integer(),
+          required(:length) => non_neg_integer(),
+          required(:claims) => pos_integer() | nil,
+          required(:claims_end) => non_neg_integer() | nil,
+          optional(:digests) => binary() | nil
         }
 
   @doc """
@@ -519,7 +522,8 @@ defmodule Ankusa.Gateway.ClaimCheck do
            offset: offset,
            length: length,
            claims: claims,
-           claims_end: claims_end
+           claims_end: claims_end,
+           digests: Map.get(pack, :digests)
          }}
 
       :error ->
@@ -544,12 +548,12 @@ defmodule Ankusa.Gateway.ClaimCheck do
   end
 
   @doc """
-  `length` bytes of a located claim, starting `first` bytes into it: the
-  whole claim from `Ankusa.Gateway.ClaimCheck.Cache` when it is there, else one ranged
-  read, through `Ankusa.Gateway.ClaimCheck.Reader` on a gateway node (see
-  `locate/4` for `opts[:deadline]`). A whole claim of at most
-  `claim_check.read_cache_max_entry_bytes` is cached; a range never is. The
-  caller keeps the range inside the claim's `length`; a pack that ends before
+  `length` bytes of a located claim, starting `first` bytes into it: from the
+  whole claim in `Ankusa.Gateway.ClaimCheck.Cache` when it is there (a range of
+  it too), else one ranged read, through `Ankusa.Gateway.ClaimCheck.Reader` on a
+  gateway node (see `locate/4` for `opts[:deadline]`). A whole claim of at most
+  `claim_check.read_cache_max_entry_bytes` is cached; a range is never inserted.
+  The caller keeps the range inside the claim's `length`; a pack that ends before
   the range does is `:not_found`, and forgets the cached pack (it was swept).
   """
   @spec read_bytes(atom(), location(), non_neg_integer(), non_neg_integer(), keyword()) ::
@@ -562,13 +566,47 @@ defmodule Ankusa.Gateway.ClaimCheck do
     %{tenant_id: tenant_id, pack_id: pack_id, index: index} = location
     whole? = first == 0 and length == location.length
 
-    case if(whole?, do: Cache.body(instance, tenant_id, pack_id, index), else: :error) do
+    # A cached body is the whole claim (`fetch_bytes/6` inserts only when it
+    # holds `location.length` bytes) and the caller keeps the range inside
+    # `location.length`, so a range of it needs no store read.
+    case Cache.body(instance, tenant_id, pack_id, index) do
       {:ok, bin} ->
-        Reader.emit_read(instance, :bytes, :cache, {:ok, bin}, location.store, 0)
-        {:ok, bin}
+        part = if whole?, do: bin, else: binary_part(bin, first, length)
+        Reader.emit_read(instance, :bytes, :cache, {:ok, part}, location.store, 0)
+        {:ok, part}
 
       :error ->
         fetch_bytes(instance, location, first, length, whole?, opts)
+    end
+  end
+
+  @doc """
+  A located claim's whole bytes, checked against `sha256` (the lowercase hex
+  digest the pack's manifest records, `digest/3`): `{:error, :integrity_mismatch}`
+  when they hash to anything else. Bytes the cache holds that were already
+  checked against this very digest are returned without hashing them again
+  (`Ankusa.Gateway.ClaimCheck.Cache.mark_verified/6`); the memo is of one digest
+  and never vouches for another. `opts` are `read_bytes/5`'s.
+  """
+  @spec read_verified(atom(), location(), String.t(), keyword()) ::
+          {:ok, binary()} | {:error, reason()}
+  def read_verified(instance, location, sha256, opts \\ []) do
+    %{tenant_id: tenant_id, pack_id: pack_id, index: index} = location
+
+    case Cache.verified_body(instance, tenant_id, pack_id, index) do
+      {:ok, bin, ^sha256} ->
+        Reader.emit_read(instance, :bytes, :cache, {:ok, bin}, location.store, 0)
+        {:ok, bin}
+
+      _unverified_or_miss ->
+        with {:ok, bin} <- read_bytes(instance, location, 0, location.length, opts) do
+          if sha256(bin) == sha256 do
+            Cache.mark_verified(instance, tenant_id, pack_id, index, bin, sha256)
+            {:ok, bin}
+          else
+            {:error, :integrity_mismatch}
+          end
+        end
     end
   end
 
@@ -636,7 +674,16 @@ defmodule Ankusa.Gateway.ClaimCheck do
   `:not_found`. `opts[:deadline]` is as for `locate/4`.
   """
   @spec digest(atom(), location(), keyword()) :: {:ok, String.t()} | {:error, reason()}
-  def digest(instance, location, opts \\ []) do
+  def digest(instance, location, opts \\ [])
+
+  # The location carries its pack's digests when `locate/4` found them in the
+  # cached pack: no second read of the cache for the claim's own digest.
+  def digest(instance, %{digests: digests} = location, _opts) when is_binary(digests) do
+    Reader.emit_read(instance, :manifest, :cache, {:ok, digests}, location.store, 0)
+    digest_at(digests, location.index)
+  end
+
+  def digest(instance, location, opts) do
     %{tenant_id: tenant_id, pack_id: pack_id, index: index} = location
 
     case Cache.digests(instance, tenant_id, pack_id) do

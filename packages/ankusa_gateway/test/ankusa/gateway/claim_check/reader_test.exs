@@ -296,4 +296,70 @@ defmodule Ankusa.Gateway.ClaimCheck.ReaderTest do
 
     refute_received {:telemetry, _event, _measurements, _meta}
   end
+
+  test "a range of a claim whose whole body is cached is cut from it, with no store read", %{
+    inst: inst
+  } do
+    start_reader(inst)
+    [id] = pack(inst, ["0123456789"])
+
+    assert {:ok, location} = ClaimCheck.locate(inst, "acme", id)
+    assert {:ok, "0123456789"} = ClaimCheck.read_bytes(inst, location, 0, location.length)
+    # the index, then the whole body
+    assert ranges() == [0, 0]
+
+    attach(inst, [[:ankusa, :claim_check, :read]])
+    assert {:ok, "123"} = ClaimCheck.read_bytes(inst, location, 1, 3)
+    assert {:ok, "9"} = ClaimCheck.read_bytes(inst, location, 9, 1)
+
+    assert ranges() == []
+
+    assert_received {:telemetry, [:ankusa, :claim_check, :read], _,
+                     %{kind: :bytes, source: :cache}}
+
+    assert_received {:telemetry, [:ankusa, :claim_check, :read], _,
+                     %{kind: :bytes, source: :cache}}
+
+    refute_received {:telemetry, _event, _measurements, _meta}
+  end
+
+  test "a cached claim remembers the digest it was verified against, and vouches for no other",
+       %{inst: inst} do
+    start_reader(inst)
+    [id] = pack(inst, ["verified"])
+    digest = ClaimCheck.sha256("verified")
+    wrong = ClaimCheck.sha256("something else")
+
+    assert {:ok, location} = ClaimCheck.locate(inst, "acme", id)
+    pack_id = location.pack_id
+
+    # a wrong digest fails, and marks nothing
+    assert {:error, :integrity_mismatch} = ClaimCheck.read_verified(inst, location, wrong)
+    assert {:ok, "verified", nil} = Cache.verified_body(inst, "acme", pack_id, 0)
+
+    assert {:ok, "verified"} = ClaimCheck.read_verified(inst, location, digest)
+    assert {:ok, "verified", ^digest} = Cache.verified_body(inst, "acme", pack_id, 0)
+
+    # the memo is of one digest: another still fails
+    assert {:error, :integrity_mismatch} = ClaimCheck.read_verified(inst, location, wrong)
+    assert {:ok, "verified"} = ClaimCheck.read_verified(inst, location, digest)
+  end
+
+  test "a located claim carries the digests its pack's cached entry held", %{inst: inst} do
+    start_reader(inst)
+    [a, b] = pack(inst, ["a", "b"])
+
+    assert {:ok, first} = ClaimCheck.locate(inst, "acme", a)
+    refute first.digests
+    assert {:ok, digest} = ClaimCheck.digest(inst, first)
+    assert digest == ClaimCheck.sha256("a")
+
+    # the manifest is now in the cached pack, so the next location holds it
+    assert {:ok, second} = ClaimCheck.locate(inst, "acme", b)
+    assert is_binary(second.digests)
+    ranges()
+    assert {:ok, digest} = ClaimCheck.digest(inst, second)
+    assert digest == ClaimCheck.sha256("b")
+    assert ranges() == []
+  end
 end
