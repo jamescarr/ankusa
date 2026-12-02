@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Fail when a generated Excalidraw scene draws text over text, or an arrow
-// through text that is not its own: the two defects the generator's --strict
-// does not report (it checks arrows and labels against node boxes only).
+// Fail when a generated Excalidraw scene draws text over text, an arrow through
+// text that is not its own, or text that sticks out of its frame (Excalidraw clips
+// it in the PNG): the defects the generator's --strict does not report (it checks
+// arrows and labels against node boxes only).
 //
 //     node scripts/docs/diagram_audit.mjs <scene.excalidraw>...
 //
@@ -58,6 +59,15 @@ function audit(scene) {
         );
       }
     }
+  }
+  // Excalidraw clips a frame's members to the frame when it exports, so text that sticks out of its
+  // own frame is cut off in the PNG
+  const frames = new Map(els.filter((e) => e.type === "frame").map((e) => [e.id, e]));
+  for (const t of texts) {
+    const f = frames.get(t.frameId);
+    if (!f) continue;
+    const out = Math.max(f.x - t.x, t.x + t.width - (f.x + f.width), f.y - t.y, t.y + t.height - (f.y + f.height));
+    if (out > 1) findings.push(`text cut off by its frame: ${t.id} ${quote(t)} sticks out of ${f.id} by ${Math.round(out)} px`);
   }
   // spec edges are `e:<index>`; glyph arrows inside a node are `n:<id>:i<k>`
   for (const arrow of els.filter((e) => e.type === "arrow" && /^e:\d+$/.test(e.id))) {

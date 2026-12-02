@@ -18,8 +18,8 @@
     {"id": "dispatch", "kind": "service", "label": "Dispatch", "sub": "retries, then dead-letters", "badges": ["retry"], "group": "lane-ankusa-library", "col": 0, "row": 13},
     {"id": "queue-api", "kind": "service", "label": "Ankusa.Queue · Replay", "sub": "enqueue/2 · dead/2 · Replay.start/2", "group": "lane-ankusa-library", "col": 1, "row": 6},
     {"id": "oban", "kind": "p2p-channel", "label": "Oban queue :webhooks", "sub": "after :ok Oban owns retries", "tags": ["unique: idempotency_key"], "group": "lane-jobs", "col": 2, "row": 10},
-    {"id": "worker", "kind": "service", "label": "MyApp.WebhookWorker", "sub": "max_attempts 10", "badges": ["idempotent", "activator"], "group": "lane-jobs", "col": 2, "row": 11},
-    {"id": "postgres", "kind": "datastore", "label": "Postgres", "sub": "oban_jobs + your rows", "group": "lane-jobs", "col": 2, "row": 13},
+    {"id": "worker", "kind": "service", "label": "MyApp.WebhookWorker", "sub": "max_attempts 10", "badges": ["idempotent", "activator"], "group": "lane-jobs", "col": 3, "row": 10},
+    {"id": "postgres", "kind": "datastore", "label": "Postgres", "sub": "oban_jobs + your rows", "group": "lane-jobs", "col": 3, "row": 13},
     {"id": "roles-note", "kind": "note", "label": "edge, dispatch and storage share one RocksDB, so they run in the same BEAM node; claim_check is stateless and can run anywhere.", "group": "lane-ankusa-library", "attach": "instance"}
   ],
   "edges": [
@@ -30,7 +30,7 @@
     {"from": "store", "to": "dispatch", "kind": "data", "label": "due rows", "seq": 4},
     {"from": "dispatch", "to": "obansink", "type": "command", "message": "deliver/3", "label": ":ok only once enqueued", "seq": 5, "route": "ortho"},
     {"from": "obansink", "to": "oban", "type": "command", "message": "Oban.insert", "label": "unique on idempotency_key", "seq": 6},
-    {"from": "oban", "to": "worker", "type": "command", "message": "perform/1", "seq": 7, "route": "ortho"},
+    {"from": "oban", "to": "worker", "type": "command", "message": "perform/1", "seq": 7},
     {"from": "worker", "to": "postgres", "kind": "data", "label": "effect + processed_at"},
     {"from": "queue-api", "to": "store", "kind": "data", "label": "enqueue · dead · replay"}
   ]
