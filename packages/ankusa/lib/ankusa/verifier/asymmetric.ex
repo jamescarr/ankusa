@@ -141,9 +141,37 @@ defmodule Ankusa.Verifier.Asymmetric do
     end
   end
 
+  @doc """
+  `opts` with the scheme resolved, an inline scheme's `signed` template compiled
+  and every public key decoded once, under `:prepared`, so `verify/2` does not
+  redo it for every hook (`Ankusa.Verifier.prepare/1`, called by
+  `Ankusa.Source.new/2`). An option set that does not resolve is returned as is,
+  so `validate_opts/1` and `verify/2` report the same error they always did.
+  """
+  @impl true
+  @spec prepare_opts(keyword()) :: keyword()
+  def prepare_opts(opts) do
+    opts = Keyword.delete(opts, :prepared)
+
+    with {:ok, scheme, template} <- compile_scheme(opts),
+         {:ok, keys} <- decode_keys(opts, scheme) do
+      Keyword.put(opts, :prepared, %{scheme: scheme, template: template, keys: keys})
+    else
+      _ -> opts
+    end
+  end
+
   # The scheme and its `signed` template compiled: a preset's was compiled when
-  # `Ankusa.Verifier.Schemes` was built, an inline scheme's is compiled here.
+  # `Ankusa.Verifier.Schemes` was built, an inline scheme's by `prepare_opts/1`
+  # (or here, for opts that were never prepared).
   defp resolve_scheme(opts) do
+    case opts[:prepared] do
+      %{scheme: scheme, template: template} -> {:ok, scheme, template}
+      _ -> compile_scheme(opts)
+    end
+  end
+
+  defp compile_scheme(opts) do
     case opts[:scheme] do
       atom when is_atom(atom) and not is_nil(atom) ->
         case Ankusa.Verifier.Schemes.fetch_asymmetric_compiled(atom) do
@@ -164,9 +192,16 @@ defmodule Ankusa.Verifier.Asymmetric do
     end
   end
 
+  defp public_keys(opts, %Scheme{} = scheme) do
+    case opts[:prepared] do
+      %{keys: keys} -> {:ok, keys}
+      _ -> decode_keys(opts, scheme)
+    end
+  end
+
   # An unusable key is `:bad_key` for every hook, never a narrower rotation
   # list: one bad element in the list is a config mistake.
-  defp public_keys(opts, %Scheme{algorithm: algorithm}) do
+  defp decode_keys(opts, %Scheme{algorithm: algorithm}) do
     keys = opts |> Keyword.get(:public_key) |> List.wrap()
 
     decoded =

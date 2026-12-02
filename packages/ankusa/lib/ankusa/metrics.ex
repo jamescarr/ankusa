@@ -59,7 +59,7 @@ defmodule Ankusa.Metrics do
   Every other label value comes from telemetry metadata the framework controls,
   but failure reasons are terms (`{:unavailable, {:status, 503, body}}`) and
   some tags are modules. Both would be an unbounded or unusable label, so every
-  tag value goes through `normalize/1`: tuples collapse to their leading atom
+  tag value goes through `normalize/2`: tuples collapse to their leading atom
   (`:unavailable`), modules become strings (`"Ankusa.Sink.Http"`), integers are
   rendered as numbers (only ever a store index or an HTTP status, both
   bounded), and anything else becomes `:other`. `:outcome` on ingest is already
@@ -93,11 +93,12 @@ defmodule Ankusa.Metrics do
 
   @doc """
   Child spec for this instance's metrics: a supervisor over the cardinality
-  policy's table (`Ankusa.Metrics.Cardinality`) and the reporter.
+  policy's table (`Ankusa.Metrics.Cardinality`), the reporter and the process
+  that renders it (`Ankusa.Metrics.Scraper`).
 
   `start_async: false` registers the metrics before the reporter's
   `start_link/1` returns, and `Ankusa.Instance` starts this child before any
-  other, so no sibling's events are missed. The two children restart together:
+  other, so no sibling's events are missed. The three children restart together:
   the reporter keeps every series it has seen, and the policy must keep the
   record of which it admitted.
   """
@@ -114,7 +115,8 @@ defmodule Ankusa.Metrics do
       [
         {Cardinality, instance: instance},
         {TelemetryMetricsPrometheus.Core,
-         name: reporter_name(instance), metrics: metrics(instance), start_async: false}
+         name: reporter_name(instance), metrics: metrics(instance), start_async: false},
+        {Ankusa.Metrics.Scraper, instance: instance}
       ],
       strategy: :one_for_all
     )
@@ -126,9 +128,12 @@ defmodule Ankusa.Metrics do
   # sobelow_skip ["DOS.BinToAtom"]
   def reporter_name(instance), do: :"ankusa_metrics_#{instance}"
 
-  @doc "Render the current metrics in Prometheus text exposition format."
+  @doc """
+  Render the current metrics in Prometheus text exposition format. Renders run
+  one at a time, in `Ankusa.Metrics.Scraper`.
+  """
   @spec scrape(atom()) :: String.t()
-  def scrape(instance), do: TelemetryMetricsPrometheus.Core.scrape(reporter_name(instance))
+  def scrape(instance), do: Ankusa.Metrics.Scraper.scrape(instance)
 
   @doc """
   The metric definitions for `instance`'s reporter. Each keeps only events whose
@@ -772,7 +777,8 @@ defmodule Ankusa.Metrics do
         keep -> &(own.(&1) and keep.(&1))
       end
 
-    Keyword.merge(opts, keep: keep, tag_values: &normalize/1)
+    tags = Keyword.get(opts, :tags, [])
+    Keyword.merge(opts, keep: keep, tag_values: &normalize(&1, tags))
   end
 
   # The cardinality policy for one definition. A metric with no identity label
@@ -790,11 +796,11 @@ defmodule Ankusa.Metrics do
 
       is_struct(metric, Telemetry.Metrics.LastValue) ->
         keep = metric.keep
-        admitted? = &(Cardinality.admit(table, name, tags, cap, normalize(&1)) == :admitted)
+        admitted? = &(Cardinality.admit(table, name, tags, cap, normalize(&1, tags)) == :admitted)
         %{metric | keep: &(keep.(&1) and admitted?.(&1))}
 
       true ->
-        %{metric | tag_values: &Cardinality.fold(table, name, tags, cap, normalize(&1))}
+        %{metric | tag_values: &Cardinality.fold(table, name, tags, cap, normalize(&1, tags))}
     end
   end
 
@@ -803,8 +809,17 @@ defmodule Ankusa.Metrics do
   defp identity_tags(:tenant), do: [:tenant_id]
   defp identity_tags(:source), do: [:tenant_id, :source_id]
 
-  # `Telemetry.Metrics` calls this with the whole metadata map.
-  defp normalize(meta), do: Map.new(meta, fn {k, v} -> {k, normalize_value(v)} end)
+  # `Telemetry.Metrics` calls this with the whole metadata map; only the metric's
+  # own `tags` are read from what it returns, so only those are normalized. A tag
+  # the metadata lacks stays absent.
+  defp normalize(meta, tags) do
+    Enum.reduce(tags, %{}, fn tag, acc ->
+      case meta do
+        %{^tag => value} -> Map.put(acc, tag, normalize_value(value))
+        _ -> acc
+      end
+    end)
+  end
 
   defp normalize_value(v) when is_binary(v), do: v
 

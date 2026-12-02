@@ -24,6 +24,22 @@ defmodule Ankusa.SourceStoreStaticTest do
     opts[:secret]
   end
 
+  describe "built sources" do
+    test "a source is built once at boot, and stays built through a publish" do
+      instance = start_static(%{"rotating" => github("old")})
+
+      {SourceStore.Static, opts} = Ankusa.config(instance).source_store
+      assert %Source{} = opts[:sources]["rotating"]
+
+      assert {:ok, ["rotating"]} =
+               SourceStore.Static.publish(instance, %{"rotating" => github("new")})
+
+      {SourceStore.Static, opts} = Ankusa.config(instance).source_store
+      assert %Source{} = opts[:sources]["rotating"]
+      assert secret_of(instance, "rotating") == "new"
+    end
+  end
+
   describe "publish/2" do
     test "a running instance serves the republished spec and names what changed" do
       instance =

@@ -54,7 +54,6 @@ defmodule Ankusa.ClaimCheck.Ref do
   @prefix "urn:ankusa:claim:v1:"
   @prefix_v2 "urn:ankusa:claim:v2:"
   @claims_prefix "claims/"
-  @tenant_regex ~r/\A[A-Za-z0-9_-]{1,64}\z/
 
   @doc "The fixed storage prefix every claim object lives under."
   @spec claims_prefix() :: String.t()
@@ -103,13 +102,19 @@ defmodule Ankusa.ClaimCheck.Ref do
     end
   end
 
-  @doc "`:ok` if `tenant_id` is a valid tenant name."
+  @doc "`:ok` if `tenant_id` is a valid tenant name: `[A-Za-z0-9_-]{1,64}`."
   @spec validate_tenant(term()) :: :ok | {:error, :invalid_tenant}
-  def validate_tenant(tenant_id) when is_binary(tenant_id) do
-    if Regex.match?(@tenant_regex, tenant_id), do: :ok, else: {:error, :invalid_tenant}
-  end
+  def validate_tenant(tenant_id) when is_binary(tenant_id) and byte_size(tenant_id) in 1..64,
+    do: if(tenant_bytes?(tenant_id), do: :ok, else: {:error, :invalid_tenant})
 
   def validate_tenant(_), do: {:error, :invalid_tenant}
+
+  defp tenant_bytes?(<<c, rest::binary>>)
+       when c in ?a..?z or c in ?A..?Z or c in ?0..?9 or c == ?_ or c == ?-,
+       do: tenant_bytes?(rest)
+
+  defp tenant_bytes?(<<>>), do: true
+  defp tenant_bytes?(_), do: false
 
   @doc "Is `tenant_id` a valid tenant name?"
   @spec valid_tenant?(term()) :: boolean()

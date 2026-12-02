@@ -376,6 +376,19 @@ defmodule Ankusa.SourceStore.Static do
   @impl true
   def list(instance), do: Map.keys(sources(instance))
 
+  @doc false
+  # `config` with its static sources built (`Ankusa.Source.new/2`) once, so a
+  # request's `fetch/2` is a map read. `Ankusa.Instance` calls it after the
+  # boot validators have accepted the raw specs; a store that is not static is
+  # returned as is.
+  @spec build(Config.t()) :: Config.t()
+  def build(%Config{source_store: {__MODULE__, opts}} = config) do
+    sources = config |> Ankusa.Queue.static_sources() |> Map.new()
+    %Config{config | source_store: {__MODULE__, Keyword.put(opts, :sources, sources)}}
+  end
+
+  def build(%Config{} = config), do: config
+
   defp sources(instance) do
     %Config{source_store: {_mod, opts}} = Ankusa.config(instance)
     Keyword.get(opts, :sources, %{})
@@ -444,6 +457,6 @@ defmodule Ankusa.SourceStore.Static do
       |> Enum.filter(&(Map.get(old, &1) != Map.get(new, &1)))
       |> Enum.sort()
 
-    {updated, changed}
+    {%Config{updated | source_store: {__MODULE__, Keyword.put(opts, :sources, new)}}, changed}
   end
 end

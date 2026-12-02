@@ -36,6 +36,9 @@ defmodule Ankusa.Queue do
           optional(:selected) => :all | [non_neg_integer()]
         }
 
+  @typedoc "The writer's answer for one entry: its seq, or the id of the hook it duplicates."
+  @type receipt :: {:committed, pos_integer()} | {:duplicate, String.t()} | {:error, term()}
+
   @doc """
   Commits `entries` durably to the store (one synced batch), assigning each a
   fresh seq, and returns the committed envelopes. The batch is atomic: it is
@@ -77,6 +80,19 @@ defmodule Ankusa.Queue do
            ]}
           | {:error, term()}
   def enqueue(instance, entries, deadline \\ :infinity) do
+    with {:ok, receipts} <- enqueue_receipts(instance, entries, deadline),
+         do: {:ok, stamp_all(entries, receipts)}
+  end
+
+  @doc false
+  # `enqueue/3` as the writer answers it: a `t:receipt/0` per entry, in order,
+  # not the entry's envelope. The envelope (headers, verification, trace) stays
+  # with the caller, which already holds it and `stamp/2`s it, instead of being
+  # copied through the writer, its syncer and back. `Ankusa.Edge.Batcher` commits
+  # through this.
+  @spec enqueue_receipts(atom(), [entry()], integer() | :infinity) ::
+          {:ok, [receipt()]} | {:error, term()}
+  def enqueue_receipts(instance, entries, deadline \\ :infinity) do
     with {:ok, prepared} <- prepare(instance, entries, true) do
       GenServer.call(
         Ankusa.via(instance, :queue_writer),
@@ -85,6 +101,19 @@ defmodule Ankusa.Queue do
       )
     end
   end
+
+  @doc false
+  # An entry's envelope and the writer's receipt for it, as `enqueue/3` returns
+  # them: a committed envelope carries its seq, a duplicate the id of the hook it
+  # duplicates and no seq.
+  @spec stamp(Envelope.t(), receipt()) ::
+          {:committed, Envelope.t()} | {:duplicate, Envelope.t()} | {:error, term()}
+  def stamp(env, {:committed, seq}) when is_integer(seq), do: {:committed, %{env | seq: seq}}
+  def stamp(env, {:duplicate, id}) when is_binary(id), do: {:duplicate, %{env | id: id, seq: nil}}
+  def stamp(_env, {:error, _reason} = error), do: error
+
+  defp stamp_all(entries, receipts),
+    do: Enum.zip_with(entries, receipts, fn %{envelope: env}, receipt -> stamp(env, receipt) end)
 
   @doc """
   Commit hooks released from the quarantine pen: `enqueue/3` semantics (dedupe,
@@ -102,20 +131,24 @@ defmodule Ankusa.Queue do
   def release(instance, entries, extra_ops) do
     {:ok, prepared} = prepare(instance, entries, false)
 
-    GenServer.call(
-      Ankusa.via(instance, :queue_writer),
-      {:enqueue, prepared, :infinity, extra_ops},
-      :infinity
-    )
+    with {:ok, receipts} <-
+           GenServer.call(
+             Ankusa.via(instance, :queue_writer),
+             {:enqueue, prepared, :infinity, extra_ops},
+             :infinity
+           ),
+         do: {:ok, stamp_all(entries, receipts)}
   end
 
-  # What the writer is handed: the items (`{envelope, binary, rows, dedupe ttl,
-  # replay id}`, `rows` being, for each sink, `{encoded delivery row, lane or
-  # nil}`, or `nil` for a sink the entry's filter did not select, stamped with
-  # the time the hook was received), their count and body bytes, and, with
-  # `prefetch?`, the stored value of every dedupe key read at `read_at` (a
-  # `System.monotonic_time(:millisecond)` taken before the read, which is what
-  # tells the writer whether a write it made since could be missing from it).
+  # What the writer is handed: the items (`{receipt fields, binary, rows, dedupe
+  # ttl, replay id}`, the receipt fields being the four the writer reads off the
+  # envelope, `id`, `tenant_id`, `source_id` and `dedupe_key`, and `rows` being,
+  # for each sink, `{encoded delivery row, lane or nil}`, or `nil` for a sink the
+  # entry's filter did not select, stamped with the time the hook was received),
+  # their count and body bytes, and, with `prefetch?`, the stored value of every
+  # dedupe key read at `read_at` (a `System.monotonic_time(:millisecond)` taken
+  # before the read, which is what tells the writer whether a write it made since
+  # could be missing from it).
   defp prepare(instance, entries, prefetch?) do
     read_at = System.monotonic_time(:millisecond)
     at = System.system_time(:millisecond)
@@ -141,7 +174,14 @@ defmodule Ankusa.Queue do
             end
           end)
 
-        {env, bin, rows, Map.get(entry, :dedupe_ttl_ms), replay_id}
+        receipt_fields = %{
+          id: env.id,
+          tenant_id: env.tenant_id,
+          source_id: env.source_id,
+          dedupe_key: env.dedupe_key
+        }
+
+        {receipt_fields, bin, rows, Map.get(entry, :dedupe_ttl_ms), replay_id}
       end)
 
     with {:ok, prefetch} <- if(prefetch?, do: prefetch(instance, items), else: {:ok, %{}}) do

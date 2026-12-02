@@ -108,13 +108,30 @@ defmodule Ankusa.Routes do
   """
   @spec capture(atom(), String.t(), [String.t()], String.t(), Net.ip()) ::
           {{:ok, Route.t()} | {:reject, :no_route | :method | :ip_denied}, boolean()}
-  def capture(instance, method, path_info, request_path, ip) do
+  def capture(instance, method, path_info, request_path, ip),
+    do: capture(instance, meta(instance), method, path_info, request_path, ip)
+
+  @doc """
+  `capture/5` against a route table the caller already read (`meta/1`), so the
+  guard, which needs the table's trusted proxies to find the client address, does
+  not copy it out of ETS a second time.
+  """
+  @spec capture(
+          atom(),
+          Snapshot.meta() | nil,
+          String.t(),
+          [String.t()],
+          String.t(),
+          Net.ip()
+        ) ::
+          {{:ok, Route.t()} | {:reject, :no_route | :method | :ip_denied}, boolean()}
+  def capture(instance, table, method, path_info, request_path, ip) do
     case Matcher.normalize(path_info, request_path) do
       :error ->
         {{:reject, :no_route}, false}
 
       {:ok, segments} ->
-        case evaluate(instance, method, segments, ip) do
+        case evaluate_table(instance, table, method, segments, ip, true) do
           %{decision: {:ok, _id}, route: %Route{} = route, cached: cached} ->
             {{:ok, route}, cached}
 
@@ -465,55 +482,56 @@ defmodule Ankusa.Routes do
   # IP question (the dry run's "which rule" answer), and the matched route's id
   # even when its own rules rejected the sender — that is the case an operator
   # most needs named.
-  defp evaluate(instance, method, segments, ip, cache? \\ true) do
-    case meta(instance) do
-      # No route table loaded: routes are on with nothing to match, so nothing
-      # is allowed. The guard logs a warning and rejects the same way.
-      nil ->
-        %{decision: {:reject, :no_route}, cached: false, ip_rule: nil, route_id: nil, route: nil}
+  defp evaluate(instance, method, segments, ip, cache? \\ true),
+    do: evaluate_table(instance, meta(instance), method, segments, ip, cache?)
 
-      table ->
-        case first_rule(table.ip_rules, ip) do
-          {:deny, rule} ->
-            # Global deny wins outright, and it is decided before any route
-            # lookup: a blocked sender costs one bitmask scan.
+  # No route table loaded: routes are on with nothing to match, so nothing is
+  # allowed. The guard logs a warning and rejects the same way.
+  defp evaluate_table(_instance, nil, _method, _segments, _ip, _cache?) do
+    %{decision: {:reject, :no_route}, cached: false, ip_rule: nil, route_id: nil, route: nil}
+  end
+
+  defp evaluate_table(instance, table, method, segments, ip, cache?) do
+    case first_rule(table.ip_rules, ip) do
+      {:deny, rule} ->
+        # Global deny wins outright, and it is decided before any route
+        # lookup: a blocked sender costs one bitmask scan.
+        %{
+          decision: {:reject, :ip_denied},
+          cached: false,
+          ip_rule: ip_rule(rule, "global"),
+          route_id: nil,
+          route: nil
+        }
+
+      {:allow, _rule} ->
+        cache_config = Ankusa.config(instance).routes.cache
+        {match, cached} = route_match(instance, table, cache_config, method, segments, cache?)
+
+        case match do
+          {:reject, reason} ->
             %{
-              decision: {:reject, :ip_denied},
-              cached: false,
-              ip_rule: ip_rule(rule, "global"),
+              decision: {:reject, reason},
+              cached: cached,
+              ip_rule: nil,
               route_id: nil,
               route: nil
             }
 
-          {:allow, _rule} ->
-            cache_config = Ankusa.config(instance).routes.cache
-            {match, cached} = route_match(instance, table, cache_config, method, segments, cache?)
+          {:match, id} ->
+            case Snapshot.fetch(instance, table, id) do
+              {:ok, route} ->
+                route_ip(route, cached, ip)
 
-            case match do
-              {:reject, reason} ->
+              # Deleted between the match and this read.
+              :error ->
                 %{
-                  decision: {:reject, reason},
+                  decision: {:reject, :no_route},
                   cached: cached,
                   ip_rule: nil,
                   route_id: nil,
                   route: nil
                 }
-
-              {:match, id} ->
-                case Snapshot.fetch(instance, table, id) do
-                  {:ok, route} ->
-                    route_ip(route, cached, ip)
-
-                  # Deleted between the match and this read.
-                  :error ->
-                    %{
-                      decision: {:reject, :no_route},
-                      cached: cached,
-                      ip_rule: nil,
-                      route_id: nil,
-                      route: nil
-                    }
-                end
             end
         end
     end

@@ -481,9 +481,17 @@ defmodule Ankusa.Sink.Http do
         trace_headers(env.trace) ++
         signature
 
+    # A forwarded name that collides with a header the sink sets, or with one the
+    # operator configured in `opts[:headers]`, is dropped (compared lowercased).
     forwarded =
-      Message.forwarded_headers(env, ctx)
-      |> Enum.reject(fn {name, _value} -> owned?(name, own) or owned?(name, opts_headers) end)
+      case Message.forwarded_headers(env, ctx) do
+        headers when map_size(headers) == 0 ->
+          []
+
+        headers ->
+          owned = MapSet.new(own ++ opts_headers, fn {k, _v} -> String.downcase(to_string(k)) end)
+          Enum.reject(headers, fn {name, _value} -> MapSet.member?(owned, name) end)
+      end
 
     headers = forwarded ++ own ++ pin_headers(pinned, opts_headers) ++ opts_headers
 
@@ -595,8 +603,8 @@ defmodule Ankusa.Sink.Http do
     end
   end
 
-  # A forwarded name that collides with a header the sink sets, or with one the
-  # operator configured in `opts[:headers]`, is dropped (compared lowercased).
+  # Does the operator's `opts[:headers]` already carry `name` (lowercased)? Only
+  # `pin_headers/2` asks, of the one or two headers a pin adds.
   defp owned?(name, headers) do
     Enum.any?(headers, fn {k, _v} -> String.downcase(to_string(k)) == name end)
   end

@@ -133,7 +133,7 @@ defmodule AnkusaServer.ReloadTest do
     assert :sys.get_state(Ankusa.via(inst, :dispatch)).config.dispatch.concurrency == 8
 
     {Ankusa.SourceStore.Static, opts} = Ankusa.config(inst).source_store
-    assert %{verifier: {_hmac, verifier}} = Ankusa.Source.new("gh", opts[:sources]["gh"])
+    assert %{verifier: {_hmac, verifier}} = opts[:sources]["gh"]
     assert verifier[:secret] == "s2"
 
     # one audit row, by the caller, naming what changed

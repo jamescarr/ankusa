@@ -114,7 +114,7 @@ defmodule Ankusa.Edge.RouteGuard do
       table ->
         case client_ip(conn, table) do
           {:ok, ip} ->
-            decide(conn, instance, config, ip)
+            decide(conn, instance, config, table, ip)
 
           :error ->
             # No peer address, or a header chain we do not believe: either way
@@ -124,9 +124,9 @@ defmodule Ankusa.Edge.RouteGuard do
     end
   end
 
-  defp decide(conn, instance, config, ip) do
+  defp decide(conn, instance, config, table, ip) do
     {decision, cached} =
-      Routes.capture(instance, conn.method, conn.path_info, conn.request_path, ip)
+      Routes.capture(instance, table, conn.method, conn.path_info, conn.request_path, ip)
 
     case decision do
       {:ok, %Route{id: route_id} = route} ->
