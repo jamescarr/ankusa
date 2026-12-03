@@ -25,7 +25,7 @@
     {"from": "routes", "to": "rstore", "kind": "data", "label": "one Lua script", "seq": 3},
     {"from": "rstore", "to": "nudge", "type": "event", "message": "PUBLISH version", "seq": 4},
     {"from": "nudge", "to": "snap", "type": "event", "message": "reload", "label": "only if the version differs", "seq": 5},
-    {"from": "ets", "to": "snap", "kind": "data", "label": "next request sees it", "route": "straight"},
+    {"from": "ets", "to": "snap", "kind": "data", "label": "next request sees it"},
     {"from": "provider", "to": "router", "kind": "rpc", "message": "POST <any path>", "seq": 6},
     {"from": "router", "to": "guard", "kind": "rpc", "message": "decide", "label": "method · path · client IP", "seq": 7},
     {"from": "guard", "to": "cache", "kind": "data", "label": "IP rules never cached", "seq": 8},
