@@ -12,11 +12,11 @@
     {"id": "batcher", "kind": "service", "label": "Batcher", "sub": "batcher", "col": 2, "row": 4},
     {"id": "store", "kind": "message-store", "label": "Local store", "sub": "wal · queue · audit", "col": 2, "row": 5},
     {"id": "intake", "kind": "service", "label": "Intake log + backup", "sub": "intake · backup", "col": 3, "row": 4},
-    {"id": "dispatch", "kind": "service", "label": "Dispatch", "sub": "dispatch · tenants", "col": 2, "row": 6},
-    {"id": "sinks", "kind": "external-system", "label": "Sinks", "sub": "sources.<id>.sinks · egress", "col": 3, "row": 6},
-    {"id": "claims", "kind": "claim-check", "label": "Claim check", "sub": "claim_check", "col": 2, "row": 7},
-    {"id": "compactor", "kind": "service", "label": "Compactor", "sub": "storage · archive", "col": 3, "row": 7},
-    {"id": "blob", "kind": "message-store", "label": "Blob store", "sub": "storage.type · sse", "col": 3, "row": 8},
+    {"id": "dispatch", "kind": "service", "label": "Dispatch", "sub": "dispatch · tenants", "col": 2, "row": 7},
+    {"id": "sinks", "kind": "external-system", "label": "Sinks", "sub": "sources.<id>.sinks · egress", "col": 3, "row": 7},
+    {"id": "claims", "kind": "claim-check", "label": "Claim check", "sub": "claim_check", "col": 2, "row": 8},
+    {"id": "compactor", "kind": "service", "label": "Compactor", "sub": "storage · archive", "col": 3, "row": 8},
+    {"id": "blob", "kind": "message-store", "label": "Blob store", "sub": "storage.type · sse", "col": 3, "row": 9},
     {"id": "sections-note", "kind": "note", "label": "Sections with no stage of their own: log, metrics, tracing, secrets, lifecycle, health. Arrows are the hook's path; each sub names the sections that configure that stage.", "attach": "edge"}
   ],
   "edges": [

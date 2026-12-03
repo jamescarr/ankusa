@@ -13,7 +13,7 @@
     {"id": "dispatch", "kind": "service", "label": "Dispatch", "sub": "per-tenant in-flight window", "badges": ["retry"], "col": 2, "row": 4},
     {"id": "sink", "kind": "channel-adapter", "label": "Sink", "sub": "url · headers · secret per tenant", "col": 3, "row": 4},
     {"id": "acme", "kind": "external-system", "label": "Acme's receiver", "col": 3, "row": 3},
-    {"id": "globex", "kind": "external-system", "label": "Globex's receiver", "col": 3, "row": 5},
+    {"id": "globex", "kind": "external-system", "label": "Globex's receiver", "col": 3, "row": 7},
     {"id": "erase", "kind": "service", "label": "Tenant erase job", "sub": "close → delete rows + claims → tombstone", "col": 1, "row": 2},
     {"id": "ops", "kind": "actor", "label": "Operator", "sub": "tenants:write", "col": 0, "row": 2},
     {"id": "binding-note", "kind": "note", "label": "A route bound to another tenant or source is the same 404. A shared source trusts the URL tenant only with a verifier or trust_url_tenant: true.", "attach": "router"}

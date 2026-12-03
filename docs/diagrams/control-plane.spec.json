@@ -5,7 +5,7 @@
     {"id": "ops", "kind": "actor", "label": "Operator / CI", "sub": "token · JWT · client cert", "col": 0, "row": 3},
     {"id": "admin", "kind": "control-bus", "label": "Admin API :4002", "sub": "scope per route · loopback by default", "tags": ["/health /ready", "/v1/dlq /v1/replays", "/v1/config/reload /v1/log-level"]},
     {"id": "routes-api", "kind": "service", "label": "Routes API :4003", "sub": "edge role only", "badges": ["gateway"], "col": 1, "row": 1},
-    {"id": "metrics", "kind": "service", "label": "Metrics listener :4004", "sub": "/metrics /health /ready only"},
+    {"id": "metrics", "kind": "service", "label": "Metrics listener :4004", "sub": "/metrics /health /ready only", "row": 2},
     {"id": "health", "kind": "service", "label": "Health checks", "sub": "store · intake · sinks · disk · backlog · backup"},
     {"id": "store", "kind": "datastore", "label": "Node store", "sub": "DLQ · quarantine · overrides"},
     {"id": "audit", "kind": "message-store", "label": "Audit trail", "sub": "GET /v1/audit · one row per change"},

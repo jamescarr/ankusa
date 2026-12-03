@@ -7,13 +7,13 @@
   "nodes": [
     {"id": "dispatch", "kind": "service", "label": "Dispatch attempt", "sub": "retry policy → DLQ", "badges": ["retry", "circuit-breaker"], "col": 1, "row": 0},
     {"id": "encode", "kind": "envelope-wrapper", "label": "Sink.Message v1", "sub": "data + attributes (+ orderingKey)", "col": 1, "row": 1},
-    {"id": "batcher", "kind": "service", "label": "Sink.Batcher", "sub": "1000 msgs · 7.5 MB · 20 ms linger", "badges": ["bulkhead"], "col": 1, "row": 2},
+    {"id": "batcher", "kind": "service", "label": "Sink.Batcher", "sub": "1000 msgs · 7.5 MB · 20 ms linger", "badges": ["bulkhead"], "col": 1, "row": 3},
     {"id": "token", "kind": "service", "label": "token_provider", "sub": "{mod, fun, args} → bearer token", "col": 0, "row": 2},
-    {"id": "bisect", "kind": "splitter", "label": "Bisect on INVALID_ARGUMENT", "sub": "isolates the one bad message", "col": 1, "row": 3},
-    {"id": "topic", "kind": "pubsub-channel", "label": "Topic", "sub": "never created · no subscription = dropped", "tags": ["attributes ankusa_*", "orderingKey optional"], "group": "pubsub", "col": 1, "row": 4},
-    {"id": "subscription", "kind": "p2p-channel", "label": "Subscription", "sub": "ack deadline · ordering set by ops", "tags": ["at-least-once"], "group": "pubsub", "col": 1, "row": 5},
-    {"id": "consumer", "kind": "service", "label": "Pull / push worker", "sub": "dedupes on idempotency_key", "badges": ["idempotent"], "col": 1, "row": 6},
-    {"id": "dlq", "kind": "dead-letter-channel", "label": "Dead delivery rows", "sub": "NOT_FOUND · PERMISSION_DENIED · invalid", "tags": ["node-local"], "col": 0, "row": 3},
+    {"id": "bisect", "kind": "splitter", "label": "Bisect on INVALID_ARGUMENT", "sub": "isolates the one bad message", "col": 1, "row": 5},
+    {"id": "topic", "kind": "pubsub-channel", "label": "Topic", "sub": "never created · no subscription = dropped", "tags": ["attributes ankusa_*", "orderingKey optional"], "group": "pubsub", "col": 1, "row": 8},
+    {"id": "subscription", "kind": "p2p-channel", "label": "Subscription", "sub": "ack deadline · ordering set by ops", "tags": ["at-least-once"], "group": "pubsub", "col": 1, "row": 10},
+    {"id": "consumer", "kind": "service", "label": "Pull / push worker", "sub": "dedupes on idempotency_key", "badges": ["idempotent"], "col": 1, "row": 12},
+    {"id": "dlq", "kind": "dead-letter-channel", "label": "Dead delivery rows", "sub": "NOT_FOUND · PERMISSION_DENIED · invalid", "tags": ["node-local"], "col": 0, "row": 4},
     {"id": "dedupe-note", "kind": "note", "label": "No publish-side dedupe: consumers dedupe on ankusa_idempotency_key. An orderingKey orders only on a subscription with ordering enabled.", "attach": "consumer"}
   ],
   "edges": [

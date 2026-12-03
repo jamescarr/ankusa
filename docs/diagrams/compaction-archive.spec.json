@@ -5,8 +5,8 @@
     {"id": "bucket", "label": "Blob store bucket (archive/v1/)", "kind": "deployment"}
   ],
   "nodes": [
-    {"id": "store", "kind": "message-store", "label": "Store", "sub": "archive obligations"},
-    {"id": "compactor", "kind": "service", "label": "Compactor", "sub": "tick 1 s · roll 16 MiB or 30 s", "badges": ["polling"], "col": 0, "row": 1},
+    {"id": "store", "kind": "message-store", "label": "Store", "sub": "archive obligations", "col": 0, "row": 0},
+    {"id": "compactor", "kind": "service", "label": "Compactor", "sub": "tick 1 s · roll 16 MiB or 30 s", "badges": ["polling"], "col": 0, "row": 2},
     {"id": "blob", "kind": "channel-adapter", "label": "BlobStore", "sub": "LocalFS · S3 · GCS · Azure · OCI"},
     {"id": "segment", "kind": "message-store", "label": "Segment (.seg)", "sub": "frames + sha256 trailer", "group": "bucket"},
     {"id": "idx", "kind": "datastore", "label": "Index (.idx)", "sub": "id → offset, length, seq", "group": "bucket"},
@@ -23,7 +23,7 @@
     {"from": "blob", "to": "idx", "kind": "data", "label": "PUT .idx", "seq": 3},
     {"from": "blob", "to": "manifest", "kind": "data", "label": "rewrite", "seq": 3},
     {"from": "compactor", "to": "catalogue", "kind": "data", "label": "one row per segment", "seq": 4},
-    {"from": "compactor", "to": "store", "kind": "data", "label": "clear obligations", "seq": 5, "route": "above"},
+    {"from": "compactor", "to": "store", "kind": "data", "label": "clear obligations", "seq": 5, "route": "ortho"},
     {"from": "retention", "to": "catalogue", "kind": "control", "label": "rows past the cutoff"},
     {"from": "retention", "to": "blob", "kind": "control", "label": "DELETE .seg + .idx"},
     {"from": "catalogue", "to": "replay", "kind": "data", "label": "which segment holds the id", "route": "below"},

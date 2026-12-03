@@ -6,14 +6,14 @@
   ],
   "nodes": [
     {"id": "panel", "kind": "service", "label": "Control panel", "sub": "sender · flow · tail · chaos", "col": 0, "row": 0},
-    {"id": "gateway", "kind": "content-based-router", "label": "Istio ingress gateway", "sub": "routes by path · retries 0", "col": 0, "row": 1},
-    {"id": "direct", "kind": "service", "label": "ankusa ×2–6", "sub": "wal: none · HPA on CPU 50 %", "badges": ["gateway"], "col": 0, "row": 2},
-    {"id": "durable", "kind": "service", "label": "ankusa-durable ×3", "sub": "wal: disk · 1 Gi PVC each", "badges": ["retry", "circuit-breaker"], "col": 1, "row": 2},
-    {"id": "stream", "kind": "pubsub-channel", "label": "ANKUSA stream", "sub": "workqueue · discard new · 640 MiB", "tags": ["R3", "ankusa.demo + ankusa.durable"], "group": "nats", "col": 1, "row": 4},
-    {"id": "dlq", "kind": "dead-letter-channel", "label": "ANKUSA_DLQ", "sub": "subject dlq.ankusa · 24 h", "tags": ["R3"], "group": "nats", "col": 2, "row": 4},
-    {"id": "consumer", "kind": "service", "label": "consumer ×1–8", "sub": "KEDA on lag 50 · ack wait 30 s", "badges": ["idempotent", "competing:8"], "col": 1, "row": 5},
-    {"id": "claim", "kind": "service", "label": "Claim check :4001", "badges": ["gateway"], "col": 2, "row": 5},
-    {"id": "floci", "kind": "message-store", "label": "floci S3", "sub": "claims expire after 5 min", "col": 2, "row": 6},
+    {"id": "gateway", "kind": "content-based-router", "label": "Istio ingress gateway", "sub": "routes by path · retries 0", "col": 0, "row": 2},
+    {"id": "direct", "kind": "service", "label": "ankusa ×2–6", "sub": "wal: none · HPA on CPU 50 %", "badges": ["gateway"], "col": 0, "row": 4},
+    {"id": "durable", "kind": "service", "label": "ankusa-durable ×3", "sub": "wal: disk · 1 Gi PVC each", "badges": ["retry", "circuit-breaker"], "col": 1, "row": 4},
+    {"id": "stream", "kind": "pubsub-channel", "label": "ANKUSA stream", "sub": "workqueue · discard new · 640 MiB", "tags": ["R3", "ankusa.demo + ankusa.durable"], "group": "nats", "col": 1, "row": 7},
+    {"id": "dlq", "kind": "dead-letter-channel", "label": "ANKUSA_DLQ", "sub": "subject dlq.ankusa · 24 h", "tags": ["R3"], "group": "nats", "col": 2, "row": 7},
+    {"id": "consumer", "kind": "service", "label": "consumer ×1–8", "sub": "KEDA on lag 50 · ack wait 30 s", "badges": ["idempotent", "competing:8"], "col": 1, "row": 9},
+    {"id": "claim", "kind": "service", "label": "Claim check :4001", "badges": ["gateway"], "col": 2, "row": 9},
+    {"id": "floci", "kind": "message-store", "label": "floci S3", "sub": "claims expire after 5 min", "col": 2, "row": 10},
     {"id": "owner-note", "kind": "note", "label": "The consumer creates ANKUSA and ANKUSA_DLQ on boot; Ankusa never creates a stream.", "attach": "consumer"}
   ],
   "edges": [

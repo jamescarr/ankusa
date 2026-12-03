@@ -9,12 +9,12 @@
     {"id": "admin", "kind": "service", "label": "Admin + routes APIs", "badges": ["gateway"], "col": 1, "row": 0},
     {"id": "changes", "kind": "service", "label": "SourceStore · Routes · tenant erase", "sub": "every write is audited", "col": 1, "row": 1},
     {"id": "outbox", "kind": "outbox", "label": "Audit row (outbox)", "sub": "publish: true · same synced batch", "col": 1, "row": 2},
-    {"id": "publisher", "kind": "service", "label": "Lifecycle.Publisher", "sub": "cursor · seq order · batch 200", "badges": ["polling"], "col": 1, "row": 3},
+    {"id": "publisher", "kind": "service", "label": "Lifecycle.Publisher", "sub": "cursor · seq order · batch 200", "badges": ["polling"], "col": 1, "row": 4},
     {"id": "envelope", "kind": "envelope-wrapper", "label": "Sink.Message.encode/3", "sub": "CloudEvents 1.0 in body_base64", "col": 2, "row": 2},
-    {"id": "topic", "kind": "pubsub-channel", "label": "ankusa.lifecycle", "sub": "no DLQ: dropped after retries · replay re-emits", "tags": ["ordered by audit seq", "at-least-once"], "group": "kafka", "col": 2, "row": 4},
-    {"id": "consumer", "kind": "service", "label": "Your consumer", "sub": "dedupes on event id · revision guard", "badges": ["idempotent", "event-driven"], "col": 2, "row": 5},
+    {"id": "topic", "kind": "pubsub-channel", "label": "ankusa.lifecycle", "sub": "no DLQ: dropped after retries · replay re-emits", "tags": ["ordered by audit seq", "at-least-once"], "group": "kafka", "col": 2, "row": 5},
+    {"id": "consumer", "kind": "service", "label": "Your consumer", "sub": "dedupes on event id · revision guard", "badges": ["idempotent", "event-driven"], "col": 2, "row": 7},
     {"id": "replay", "kind": "service", "label": "Replay job (kind: lifecycle)", "sub": "since · until · tenant", "col": 0, "row": 2},
-    {"id": "asyncapi", "kind": "schema-registry", "label": "AsyncAPI document", "sub": "GET /asyncapi.json · LifecycleEventV1", "col": 0, "row": 3}
+    {"id": "asyncapi", "kind": "schema-registry", "label": "AsyncAPI document", "sub": "GET /asyncapi.json · LifecycleEventV1", "col": 0, "row": 4}
   ],
   "edges": [
     {"from": "ops", "to": "admin", "kind": "control", "message": "POST /v1/tenants/<t>/sources", "label": "or a route change", "seq": 1, "route": "ortho"},

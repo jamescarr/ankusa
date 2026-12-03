@@ -10,10 +10,10 @@
     {"id": "ingest", "kind": "service", "label": "Ankusa ingest", "sub": "edge + dispatch + storage", "badges": ["retry"], "col": 0, "row": 1},
     {"id": "bucket", "kind": "message-store", "label": "S3 bucket (floci)", "sub": "segments · claim packs", "col": 0, "row": 2},
     {"id": "topic", "kind": "pubsub-channel", "label": "ankusa.events", "sub": "no topic DLQ: retries → /v1/dlq", "tags": ["6 partitions", "key=tenant/source", "acks=all"], "group": "redpanda", "col": 1, "row": 1},
-    {"id": "bridge", "kind": "messaging-bridge", "label": "Redpanda Connect", "sub": "group ankusa-sqs-bridge · offset after send", "group": "redpanda", "col": 1, "row": 2},
-    {"id": "sqs", "kind": "p2p-channel", "label": "ankusa-worker.fifo", "sub": "redrive after 5 receives", "tags": ["group = Kafka key", "dedup = ankusa_id", "visibility 30 s"], "group": "floci", "col": 1, "row": 3},
+    {"id": "bridge", "kind": "messaging-bridge", "label": "Redpanda Connect", "sub": "group ankusa-sqs-bridge · offset after send", "group": "redpanda", "col": 1, "row": 3},
+    {"id": "sqs", "kind": "p2p-channel", "label": "ankusa-worker.fifo", "sub": "redrive after 5 receives", "tags": ["group = Kafka key", "dedup = ankusa_id", "visibility 30 s"], "group": "floci", "col": 1, "row": 7},
     {"id": "dlq", "kind": "dead-letter-channel", "label": "ankusa-worker-dlq.fifo", "sub": "maxReceiveCount 5 · or sent by the worker", "tags": ["FIFO"], "shadow": "sqs", "group": "floci"},
-    {"id": "worker", "kind": "service", "label": "TypeScript worker", "sub": "batch 10 · 20 s long poll", "badges": ["idempotent", "polling"], "col": 0, "row": 4},
+    {"id": "worker", "kind": "service", "label": "TypeScript worker", "sub": "batch 10 · 20 s long poll", "badges": ["idempotent", "polling"], "col": 0, "row": 8},
     {"id": "gateway", "kind": "service", "label": "Claim check :4001", "badges": ["gateway"], "col": 0, "row": 3},
     {"id": "failure-note", "kind": "note", "label": "Permanent failures (bad JSON, wrong version, claim without sha256) are sent to the DLQ, then deleted; transient ones double the visibility timeout and block their group.", "attach": "worker"}
   ],

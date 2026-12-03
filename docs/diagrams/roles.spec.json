@@ -14,7 +14,7 @@
     {"id": "worker", "kind": "service", "label": "Your worker", "badges": ["idempotent"], "col": 3, "row": 1},
     {"id": "archive", "kind": "message-store", "label": "S3 / GCS", "sub": "archive segments", "col": 4, "row": 2},
     {"id": "claim", "kind": "service", "label": "claim_check", "sub": ":4001 · read-only · no store", "badges": ["gateway"], "group": "gw", "col": 5, "row": 3},
-    {"id": "claims", "kind": "message-store", "label": "Claim bucket", "sub": "shared by every node", "group": "gw", "col": 5, "row": 4},
+    {"id": "claims", "kind": "message-store", "label": "Claim bucket", "sub": "shared by every node", "group": "gw", "col": 5, "row": 5},
     {"id": "split-note", "kind": "note", "label": "edge, dispatch and storage share one store, so they run in one BEAM node; splitting them across hosts is not supported. Default roles: edge, dispatch, storage.", "attach": "archive"},
     {"id": "none-note", "kind": "note", "label": "wal.type: none drops dispatch and storage: edge alone is a complete node.", "attach": "worker"}
   ],

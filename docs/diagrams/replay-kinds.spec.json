@@ -44,23 +44,23 @@
       "tags": [
         "kind: quarantine"
       ],
-      "col": 0,
-      "row": 3
+      "col": 1,
+      "row": 5
     },
     {
       "id": "audit",
       "kind": "message-store",
       "label": "Audit rows",
       "sub": "kind: lifecycle · since / until window",
-      "col": 0,
-      "row": 4
+      "col": 1,
+      "row": 1
     },
     {
       "id": "replayer",
       "kind": "service",
       "label": "Dispatch.Replayer",
       "col": 1,
-      "row": 2
+      "row": 3
     },
     {
       "id": "job",
@@ -83,7 +83,7 @@
       "kind": "service",
       "label": "Dispatch",
       "col": 2,
-      "row": 3
+      "row": 4
     },
     {
       "id": "states",
@@ -157,8 +157,7 @@
       "from": "dispatch",
       "to": "replayer",
       "message": "oldest-due lag",
-      "label": "lag > max_lag_ms: pause",
-      "route": "below"
+      "label": "lag > max_lag_ms: pause"
     }
   ]
 }
