@@ -21,6 +21,11 @@ All notable changes to the Ankusa gateway image are documented here. It is the
   image's and the gateway library's versions. Secret providers implement
   `AnkusaGatewayServer.SecretProvider`.
 
+- The image ships `yaml_elixir 2.13.0` (2.12.2 and older are affected by
+  EEF-CVE-2026-140436, Medium: aliases of nested anchors expanded
+  exponentially while a document was read, exhausting memory). The image reads
+  YAML only from its own config file.
+
 ### Added
 
 - **`type: table` authorizers in `gateway.authz.authorizers`**, with a

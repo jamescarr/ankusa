@@ -137,6 +137,11 @@ own ([`docs/releasing.md`](../../docs/releasing.md)).
   a store and a backup checkpoint this release wrote, so a rollback needs no
   migration.
 
+- The image ships `yaml_elixir 2.13.0` (was `2.12.2`, affected by
+  EEF-CVE-2026-140436, Medium: aliases of nested anchors expanded
+  exponentially while a document was read, exhausting memory). The image reads
+  YAML only from its own config file; `mix hex.audit` fails on 2.12.2.
+
 ## [0.7.0] - 2026-10-28
 
 ### Added
