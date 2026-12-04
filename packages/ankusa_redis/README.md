@@ -20,8 +20,8 @@ Redis pub/sub channel.
 ```elixir
 def deps do
   [
-    {:ankusa, "~> 0.7"},
-    {:ankusa_redis, "~> 0.7"}
+    {:ankusa, "~> 0.8"},
+    {:ankusa_redis, "~> 0.8"}
   ]
 end
 ```

@@ -85,11 +85,12 @@ defmodule AnkusaKafka.MixProject do
         {:ankusa_gateway, path: "../ankusa_gateway", override: true}
       ]
     else
-      # `~> 0.7`, not older: the sink is built on `Ankusa.Sink.Messaging` and
+      # `~> 0.8`, not older: the sink is built on `Ankusa.Sink.Messaging` and
       # its brod clients on `Ankusa.Sink.Connections`, and `Ankusa.Intake.Kafka`
       # implements `Ankusa.Intake`; core ships all three from 0.7.0, so Hex must
       # never pair this with an older core. Publish core first.
-      [{:ankusa, "~> 0.7"}]
+      # 0.8 because the Elixir family shares its major.minor (docs/releasing.md).
+      [{:ankusa, "~> 0.8"}]
     end
   end
 end

@@ -16,6 +16,9 @@ follows [Semantic Versioning](https://semver.org/).
   published; add `{:ankusa_gateway, "~> 0.1"}` to keep them. This package
   itself does not depend on it.
 
+- Requires `ankusa ~> 0.8` (was `~> 0.7`): the Elixir family shares its
+  major.minor.
+
 ## [0.7.0] - 2026-10-30
 
 ### Changed

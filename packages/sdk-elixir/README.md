@@ -26,7 +26,7 @@ module, so an app may load both.
 # mix.exs
 def deps do
   [
-    {:ankusa_sdk, "~> 0.6"}
+    {:ankusa_sdk, "~> 0.7"}
   ]
 end
 ```

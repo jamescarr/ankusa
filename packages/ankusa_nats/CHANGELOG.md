@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   delivery with `{:claim_check, {:unavailable, :no_engine}}`; add
   `{:ankusa_gateway, "~> 0.1"}` to keep them.
 
+- Requires `ankusa ~> 0.8` (was `~> 0.7`): the Elixir family shares its
+  major.minor.
+
 ## [0.7.0] - 2026-10-28
 
 ### Added

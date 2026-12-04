@@ -11,8 +11,8 @@ deployments that opt into a NATS sink need this package.
 ```elixir
 def deps do
   [
-    {:ankusa, "~> 0.7"},
-    {:ankusa_nats, "~> 0.7"}
+    {:ankusa, "~> 0.8"},
+    {:ankusa_nats, "~> 0.8"}
   ]
 end
 ```

@@ -11,8 +11,8 @@ need this package.
 ```elixir
 def deps do
   [
-    {:ankusa, "~> 0.7"},
-    {:ankusa_kafka, "~> 0.7"}
+    {:ankusa, "~> 0.8"},
+    {:ankusa_kafka, "~> 0.8"}
   ]
 end
 ```
