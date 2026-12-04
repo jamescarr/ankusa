@@ -1,7 +1,7 @@
 defmodule AnkusaGateway.MixProject do
   use Mix.Project
 
-  @version "0.0.0"
+  @version "0.1.0"
   @source_url "https://github.com/jamescarr/ankusa"
 
   # Its own package (ADRs 0005 and 0006): an object storage gateway that stands

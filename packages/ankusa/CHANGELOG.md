@@ -11,6 +11,8 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-04
+
 ### Changed
 
 - **The claim engine and the cloud object stores moved to `ankusa_gateway`,
@@ -2586,7 +2588,8 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
   defaults to `false`, so depending on `ankusa` never binds a port as a side
   effect.
 
-[Unreleased]: https://github.com/jamescarr/ankusa/compare/ankusa-v0.7.0...HEAD
+[Unreleased]: https://github.com/jamescarr/ankusa/compare/ankusa-v0.8.0...HEAD
+[0.8.0]: https://github.com/jamescarr/ankusa/compare/ankusa-v0.7.0...ankusa-v0.8.0
 [0.7.0]: https://github.com/jamescarr/ankusa/compare/ankusa-v0.6.0...ankusa-v0.7.0
 [0.6.0]: https://github.com/jamescarr/ankusa/compare/ankusa-v0.4.0...ankusa-v0.6.0
 [0.4.0]: https://github.com/jamescarr/ankusa/compare/ankusa-v0.3.0...ankusa-v0.4.0

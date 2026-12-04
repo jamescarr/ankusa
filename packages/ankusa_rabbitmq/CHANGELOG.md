@@ -6,6 +6,8 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-04
+
 ### Added
 
 - The `ankusa_event_type` AMQP header, when the hook carries an event type
@@ -177,7 +179,8 @@ No code changes. Released as 0.3.0 in step with `ankusa` 0.3.0 and the other pac
 - The message is built by `Ankusa.Sink.Message` (in `ankusa`), shared
   with `ankusa_kafka`, so both sinks publish byte-identical messages.
 
-[Unreleased]: https://github.com/jamescarr/ankusa/compare/ankusa_rabbitmq-v0.7.0...HEAD
+[Unreleased]: https://github.com/jamescarr/ankusa/compare/ankusa_rabbitmq-v0.8.0...HEAD
+[0.8.0]: https://github.com/jamescarr/ankusa/compare/ankusa_rabbitmq-v0.7.0...ankusa_rabbitmq-v0.8.0
 [0.7.0]: https://github.com/jamescarr/ankusa/compare/ankusa_rabbitmq-v0.6.0...ankusa_rabbitmq-v0.7.0
 [0.6.0]: https://github.com/jamescarr/ankusa/compare/ankusa_rabbitmq-v0.4.0...ankusa_rabbitmq-v0.6.0
 [0.4.0]: https://github.com/jamescarr/ankusa/compare/ankusa_rabbitmq-v0.3.0...ankusa_rabbitmq-v0.4.0

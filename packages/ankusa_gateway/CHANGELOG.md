@@ -6,6 +6,8 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-04
+
 ### Added
 
 - **The gateway stands alone (ADR 0006).** `ankusa_gateway` depends on no
@@ -201,3 +203,6 @@ follows [Semantic Versioning](https://semver.org/).
   literal origin, `groups_path`/`claims_path`). Per-enricher result cache
   (`ttl_ms`) through its own `Caller`; `only`, `on_unavailable: :fail | :skip`,
   `timeout_ms`.
+
+[Unreleased]: https://github.com/jamescarr/ankusa/compare/ankusa_gateway-v0.1.0...HEAD
+[0.1.0]: https://github.com/jamescarr/ankusa/releases/tag/ankusa_gateway-v0.1.0

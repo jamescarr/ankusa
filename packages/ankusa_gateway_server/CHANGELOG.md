@@ -6,6 +6,8 @@ All notable changes to the Ankusa gateway image are documented here. It is the
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-04
+
 ### Changed
 
 - **The image runs the gateway alone (ADR 0006).** No core instance starts
@@ -82,3 +84,6 @@ All notable changes to the Ankusa gateway image are documented here. It is the
   `on_unavailable`, `ttl_ms` and `timeout_ms`). The secrets — a client secret,
   an Okta API token, an enricher's header value — are `[REDACTED]` in
   `print-config`.
+
+[Unreleased]: https://github.com/jamescarr/ankusa/compare/ankusa_gateway_server-v0.1.0...HEAD
+[0.1.0]: https://github.com/jamescarr/ankusa/releases/tag/ankusa_gateway_server-v0.1.0
