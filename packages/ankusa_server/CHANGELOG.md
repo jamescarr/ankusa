@@ -7,6 +7,8 @@ own ([`docs/releasing.md`](../../docs/releasing.md)).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-04
+
 ### Changed
 
 - **The gateway moved below core (ADR 0006).** The S3 and GCS adapters and the
@@ -134,6 +136,11 @@ own ([`docs/releasing.md`](../../docs/releasing.md)).
   is unchanged (block-based `format_version` 7 in both): the 0.7.0 image reads
   a store and a backup checkpoint this release wrote, so a rollback needs no
   migration.
+
+- The image ships `yaml_elixir 2.13.0` (was `2.12.2`, affected by
+  EEF-CVE-2026-140436, Medium: aliases of nested anchors expanded
+  exponentially while a document was read, exhausting memory). The image reads
+  YAML only from its own config file; `mix hex.audit` fails on 2.12.2.
 
 ## [0.7.0] - 2026-10-28
 
@@ -941,7 +948,8 @@ own ([`docs/releasing.md`](../../docs/releasing.md)).
   fleet (Postgres + S3), Kafka/RabbitMQ fan-out, and multi-tenant examples.
 - Compose files for a single node and for a fleet behind nginx basic auth.
 
-[Unreleased]: https://github.com/jamescarr/ankusa/compare/ankusa_server-v0.7.0...HEAD
+[Unreleased]: https://github.com/jamescarr/ankusa/compare/ankusa_server-v0.8.0...HEAD
+[0.8.0]: https://github.com/jamescarr/ankusa/compare/ankusa_server-v0.7.0...ankusa_server-v0.8.0
 [0.7.0]: https://github.com/jamescarr/ankusa/compare/ankusa_server-v0.6.0...ankusa_server-v0.7.0
 [0.6.0]: https://github.com/jamescarr/ankusa/compare/ankusa_server-v0.4.0...ankusa_server-v0.6.0
 [0.4.0]: https://github.com/jamescarr/ankusa/compare/ankusa_server-v0.3.0...ankusa_server-v0.4.0

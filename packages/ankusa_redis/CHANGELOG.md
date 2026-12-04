@@ -6,6 +6,8 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-04
+
 ### Changed
 
 - Claim checks need core's optional `:ankusa_gateway` dependency (ADR 0006).
@@ -13,6 +15,9 @@ follows [Semantic Versioning](https://semver.org/).
   delivery with `{:claim_check, {:unavailable, :no_engine}}` and nothing is
   published; add `{:ankusa_gateway, "~> 0.1"}` to keep them. This package
   itself does not depend on it.
+
+- Requires `ankusa ~> 0.8` (was `~> 0.7`): the Elixir family shares its
+  major.minor.
 
 ## [0.7.0] - 2026-10-30
 
@@ -223,7 +228,8 @@ follows [Semantic Versioning](https://semver.org/).
 - Depends on `ankusa` `~> 0.2`, which introduced `Ankusa.Routes.Store` and
   `Ankusa.Routes.Snapshot`.
 
-[Unreleased]: https://github.com/jamescarr/ankusa/compare/ankusa_redis-v0.7.0...HEAD
+[Unreleased]: https://github.com/jamescarr/ankusa/compare/ankusa_redis-v0.8.0...HEAD
+[0.8.0]: https://github.com/jamescarr/ankusa/compare/ankusa_redis-v0.7.0...ankusa_redis-v0.8.0
 [0.7.0]: https://github.com/jamescarr/ankusa/compare/ankusa_redis-v0.6.0...ankusa_redis-v0.7.0
 [0.6.0]: https://github.com/jamescarr/ankusa/compare/ankusa_redis-v0.5.0...ankusa_redis-v0.6.0
 [0.5.0]: https://github.com/jamescarr/ankusa/compare/ankusa_redis-v0.4.0...ankusa_redis-v0.5.0

@@ -4,7 +4,7 @@ defmodule AnkusaGatewayServer.MixProject do
   # Read by the release tooling: `sed -n 's/^  @version "\(.*\)"$/\1/p'`.
   # Its own artifact (the `jamescarr/ankusa-gateway` Docker image), tagged
   # `ankusa_gateway_server-vX.Y.Z`, never published to Hex.
-  @version "0.0.0"
+  @version "0.1.0"
 
   def project do
     [

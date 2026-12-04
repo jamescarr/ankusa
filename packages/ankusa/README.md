@@ -10,7 +10,7 @@ pluggable verification/storage/delivery, multi-tenant catch-URL routing.
 ```elixir
 def deps do
   [
-    {:ankusa, "~> 0.7"}
+    {:ankusa, "~> 0.8"}
   ]
 end
 ```

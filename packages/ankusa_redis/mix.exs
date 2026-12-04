@@ -1,7 +1,7 @@
 defmodule AnkusaRedis.MixProject do
   use Mix.Project
 
-  @version "0.7.0"
+  @version "0.8.0"
   @source_url "https://github.com/jamescarr/ankusa"
 
   # Forced split: `ankusa` core stays free of `:redix`, and every deployment
@@ -91,13 +91,14 @@ defmodule AnkusaRedis.MixProject do
         # proof that core runs without its optional dependency (ADR 0006).
       ]
     else
-      # `~> 0.7`, not older: the sink is built on `Ankusa.Sink.Messaging` and
+      # `~> 0.8`, not older: the sink is built on `Ankusa.Sink.Messaging` and
       # its connections on `Ankusa.Sink.Connections`, which core ships from
       # 0.7.0, beside what the stores need from 0.6.0 (the ETS
       # `Ankusa.Routes.Snapshot`'s `publish/1,2`, `mutate/3` and
       # `drop_generation/2`, and core's internal `Ankusa.SourceStore.Table`).
       # Publish core first.
-      [{:ankusa, "~> 0.7"}]
+      # 0.8 because the Elixir family shares its major.minor (docs/releasing.md).
+      [{:ankusa, "~> 0.8"}]
     end
   end
 end

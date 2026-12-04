@@ -5,7 +5,7 @@ type: application
 version: 0.2.0
 # The jamescarr/ankusa image tag the chart runs unless `image.tag` says otherwise:
 # keep it equal to the ankusa_server version (packages/ankusa_server/mix.exs).
-appVersion: "0.7.0"
+appVersion: "0.8.0"
 home: https://github.com/jamescarr/ankusa
 sources:
   - https://github.com/jamescarr/ankusa

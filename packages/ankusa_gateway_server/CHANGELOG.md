@@ -6,6 +6,8 @@ All notable changes to the Ankusa gateway image are documented here. It is the
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-04
+
 ### Changed
 
 - **The image runs the gateway alone (ADR 0006).** No core instance starts
@@ -18,6 +20,11 @@ All notable changes to the Ankusa gateway image are documented here. It is the
   `print-config` prints `{"gateway": …}` alone, and `version` prints the
   image's and the gateway library's versions. Secret providers implement
   `AnkusaGatewayServer.SecretProvider`.
+
+- The image ships `yaml_elixir 2.13.0` (2.12.2 and older are affected by
+  EEF-CVE-2026-140436, Medium: aliases of nested anchors expanded
+  exponentially while a document was read, exhausting memory). The image reads
+  YAML only from its own config file.
 
 ### Added
 
@@ -82,3 +89,6 @@ All notable changes to the Ankusa gateway image are documented here. It is the
   `on_unavailable`, `ttl_ms` and `timeout_ms`). The secrets — a client secret,
   an Okta API token, an enricher's header value — are `[REDACTED]` in
   `print-config`.
+
+[Unreleased]: https://github.com/jamescarr/ankusa/compare/ankusa_gateway_server-v0.1.0...HEAD
+[0.1.0]: https://github.com/jamescarr/ankusa/releases/tag/ankusa_gateway_server-v0.1.0
