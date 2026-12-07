@@ -1795,9 +1795,13 @@ at `RATE` (200) req/s for `DURATION` (3600) seconds. Every `SAMPLE_INTERVAL`
 (60) seconds it saves `/metrics` and the container's total RSS, then waits for
 the queue to drain and fails when `missing > 0` (accepted hooks minus
 `ankusa_dispatch_deliveries_total{result="ok"}`) or when RSS grew by more than
-5 %: the lowest sample in the last sixth of the run against the lowest in the
-second sixth (the container's RSS is a sawtooth that climbs about 10 % and
-drops back every few minutes; the floor is the live set a leak would raise).
+5 %: the mean of the samples in the last sixth of the run against the mean of
+the fourth sixth. The first half of the run is warm-up: at the nightly rate the
+container's RSS climbs for about half an hour before it holds, while the VM's
+own `ankusa_vm_memory_bytes` is flat from the first sample. The RSS is also a
+sawtooth that climbs about 10 % and drops back every few minutes, and the mean
+of a window moves about half as much from run to run as its lowest sample; a
+leak raises both.
 It also fails when the largest `/metrics` scrape of the run holds more than
 `MAX_SERIES` (10 000) lines (`soak.json`'s `metrics_lines`): the per-node series
 budget of the [cardinality policy](configuration.md#metric-cardinality).
@@ -1812,13 +1816,14 @@ hooks a day, each with a claim pack and a lease, then one retention tick; the
 DLQ, hooks, leases, claim packs and segments left must equal those of a three-day
 outage, whatever the outage length. The rate is scaled down: the drill proves the
 footprint is bounded by retention, not the throughput of 6 h at 10 k/s.
-A run shorter than about ten minutes is still in warm-up and fails this check;
-`MAX_RSS_GROWTH=1` turns it off for a quick smoke of the script. Samples,
+A run much shorter than an hour has both windows in warm-up and can fail the RSS
+check; `MAX_RSS_GROWTH=1` turns it off. Samples,
 scrapes, the loadgen report and `soak.json` land in
 `soak-out/`. The nightly
 [`soak.yml`](https://github.com/jamescarr/ankusa/blob/main/.github/workflows/soak.yml)
 runs it (and `workflow_dispatch` takes a shorter `duration`); locally,
-`DURATION=600 mise run bench:soak` is a ten-minute check, and
+`DURATION=600 MAX_RSS_GROWTH=1 mise run bench:soak` is a ten-minute check of
+everything but the RSS, and
 `DURATION=120 MAX_RSS_GROWTH=1 mise run bench:soak` a smoke of the script.
 
 ## Monitoring rules: `mise run check:monitoring`

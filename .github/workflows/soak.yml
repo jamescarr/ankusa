@@ -2,9 +2,9 @@ name: Soak
 
 # Nightly: the built image under a steady load for an hour, /metrics and the
 # container's RSS sampled every 60 s. Fails on `missing > 0` (an accepted hook
-# no sink delivered) or an RSS growth above 5 % between the early and late
-# part of the run. `mise run bench:soak` runs the same thing locally; see
-# packages/ankusa_server/scripts/soak.sh for the knobs.
+# no sink delivered) or an RSS growth above 5 % from the middle of the run to
+# its end (the first half is warm-up). `mise run bench:soak` runs the same
+# thing locally; see packages/ankusa_server/scripts/soak.sh for the knobs.
 
 on:
   schedule:

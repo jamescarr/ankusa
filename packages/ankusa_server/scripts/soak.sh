@@ -4,7 +4,7 @@
 # tools/loadgen, sample /metrics and the container's resident memory every
 # SAMPLE_INTERVAL seconds, let the queue drain, and fail when an accepted hook
 # never reached the sink (`missing > 0`), the container's RSS grew by more
-# than MAX_RSS_GROWTH (5 %) between the early and the late part of the run,
+# than MAX_RSS_GROWTH (5 %) between the middle and the end of the run,
 # `ankusa_dlq_rows` or `ankusa_claim_leases` was higher late in the run than
 # early (the DLQ and the leases must be flat once retention has settled), or a
 # /metrics scrape held more than MAX_SERIES (10 000) lines.
@@ -32,12 +32,15 @@
 #                         (default: <repo>/soak-out)
 #   SOAK_HTTP_PORT=4000, SOAK_ADMIN_PORT=4002   host ports
 #
-# RSS growth compares the lowest sample in the last sixth of the run with the
-# lowest in the second sixth (the first sixth is warm-up: the BEAM's allocators
-# and the store's memtables are still growing to their working size). The
-# floor, not a median or mean: the container's RSS is a sawtooth (it climbs
-# ~10 % and drops back every few minutes), and a window floor is the live set
-# the sawtooth returns to, which is what a leak raises.
+# RSS growth compares the mean of the samples in the last sixth of the run with
+# the mean of the fourth sixth. The first half is warm-up: at the nightly rate
+# on a GitHub runner the container's RSS climbs for about half an hour, while
+# the allocators and the store's memtables grow to their working size, and then
+# holds (the VM's own `ankusa_vm_memory_bytes` is flat from the first sample).
+# A window's mean, not its lowest sample: the RSS is a sawtooth (it climbs
+# ~10 % and drops back every few minutes) sampled once a minute, so the lowest
+# of ten samples moves about twice as much from run to run as their mean, and
+# a leak raises both alike.
 set -euo pipefail
 
 IMAGE="${1:?usage: soak.sh IMAGE}"
@@ -89,9 +92,9 @@ container_rss_kb() {
   docker exec "$NAME" sh -c "awk '/^VmRSS:/ { s += \$2 } END { print s }' /proc/[0-9]*/status"
 }
 
-# Smallest of the integers, one per line, on stdin.
-floor() {
-  awk 'NR == 1 || $1 < m { m = $1 } END { print m }'
+# Mean of the integers, one per line, on stdin, rounded.
+mean() {
+  awk '{ s += $1 } END { printf "%.0f\n", s / NR }'
 }
 
 docker rm -f "$NAME" >/dev/null 2>&1 || true
@@ -171,12 +174,13 @@ samples=$(($(wc -l <"$OUT/samples.csv") - 1))
 [ "$samples" -ge 3 ] || fail "only $samples RSS samples (need 3+): raise DURATION or lower SAMPLE_INTERVAL"
 w=$((samples / 6))
 [ "$w" -ge 1 ] || w=1
+half=$((samples / 2))
 # samples.csv has a header, so sample k is line k + 1.
-early=$(sed -n "$((w + 2)),$((2 * w + 1))p" "$OUT/samples.csv" | cut -d, -f2 | floor)
-late=$(sed -n "$((samples - w + 2)),$((samples + 1))p" "$OUT/samples.csv" | cut -d, -f2 | floor)
+early=$(sed -n "$((half + 2)),$((half + w + 1))p" "$OUT/samples.csv" | cut -d, -f2 | mean)
+late=$(sed -n "$((samples - w + 2)),$((samples + 1))p" "$OUT/samples.csv" | cut -d, -f2 | mean)
 growth=$(awk -v e="$early" -v l="$late" 'BEGIN { printf "%.4f", (e > 0 ? l / e - 1 : 0) }')
 
-# The DLQ and the claim leases must be flat once the run is past warm-up: the
+# The DLQ and the claim leases must be flat once retention has settled: the
 # highest sample of the last sixth may not exceed the highest of the second.
 ceiling() { awk 'NR == 1 || $1 > m { m = $1 } END { print m }'; }
 window() { # COLUMN FIRST LAST
@@ -198,8 +202,8 @@ echo "accepted     $accepted (shed $shed, errors $errors)"
 echo "delivered    $delivered"
 echo "missing      $missing"
 echo "dead         $dead"
-echo "rss early    $early kB (lowest of samples $((w + 1))-$((2 * w)))"
-echo "rss late     $late kB (lowest of samples $((samples - w + 1))-$samples)"
+echo "rss early    $early kB (mean of samples $((half + 1))-$((half + w)))"
+echo "rss late     $late kB (mean of samples $((samples - w + 1))-$samples)"
 echo "rss growth   $growth (limit $MAX_RSS_GROWTH)"
 echo "dlq rows     $dlq_early early, $dlq_late late (late may not exceed early)"
 echo "claim leases $leases_early early, $leases_late late (late may not exceed early)"
