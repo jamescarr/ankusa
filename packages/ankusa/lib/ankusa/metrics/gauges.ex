@@ -146,8 +146,13 @@ defmodule Ankusa.Metrics.Gauges do
   end
 
   defp store(instance) do
-    with {:ok, stats} <- Queue.stats(instance) do
-      emit(instance, :store, Map.take(stats, [:hooks, :deliveries, :disk_bytes, :next_seq]))
+    with {:ok, stats} <- Queue.stats(instance),
+         {:ok, memory} <- Ankusa.Store.memory(instance) do
+      emit(
+        instance,
+        :store,
+        stats |> Map.take([:hooks, :deliveries, :disk_bytes, :next_seq]) |> Map.merge(memory)
+      )
     end
   end
 

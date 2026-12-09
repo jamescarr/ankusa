@@ -3,11 +3,13 @@
 # The soak gate: run the built image at a steady rate for DURATION seconds with
 # tools/loadgen, sample /metrics and the container's resident memory every
 # SAMPLE_INTERVAL seconds, let the queue drain, and fail when an accepted hook
-# never reached the sink (`missing > 0`), the container's RSS grew by more
-# than MAX_RSS_GROWTH (5 %) between the early and the late part of the run,
-# `ankusa_dlq_rows` or `ankusa_claim_leases` was higher late in the run than
-# early (the DLQ and the leases must be flat once retention has settled), or a
-# /metrics scrape held more than MAX_SERIES (10 000) lines.
+# never reached the sink (`missing > 0`), a /metrics scrape held more than
+# MAX_SERIES (10 000) lines, or the samples fail the memory gate
+# (scripts/soak-gate.sh, which says what it checks and why): resident memory
+# less the store's block cache and memtables grew by more than MAX_RSS_GROWTH
+# (5 %) from the middle of the run to its end, the block cache or the memtables
+# passed their ceiling, or `ankusa_dlq_rows` or `ankusa_claim_leases` was higher
+# late in the run than early.
 #
 #   packages/ankusa_server/scripts/soak.sh jamescarr/ankusa:dev
 #
@@ -24,20 +26,23 @@
 #   RATE=200              requests per second (open loop)
 #   CONCURRENCY=64        loadgen workers
 #   BODY_BYTES=1024       pad size of each body
-#   SAMPLE_INTERVAL=60    seconds between /metrics + RSS samples
+#   SAMPLE_INTERVAL=15    seconds between /metrics + RSS samples (the gauges
+#                         are sampled every `admin.gauge_interval_ms`, 15 s)
 #   DRAIN_TIMEOUT=600     seconds to wait for the queue to empty after the load
-#   MAX_RSS_GROWTH=0.05   allowed RSS growth, early window to late window
+#   MAX_RSS_GROWTH=0.05   allowed growth of resident memory less the block
+#                         cache and memtables, fourth sixth to last sixth
+#   MAX_BLOCK_CACHE_BYTES the block cache's ceiling (default: the running
+#                         node's `queue.rocksdb.block_cache_bytes`, read from
+#                         GET /v1/config)
+#   MAX_MEMTABLE_BYTES=268435456   the memtables' ceiling (the store's fixed
+#                         `db_write_buffer_size`)
 #   MAX_SERIES=10000      allowed lines in the largest /metrics scrape of the run
 #   SOAK_OUT=<dir>        where samples, metrics scrapes and soak.json go
 #                         (default: <repo>/soak-out)
 #   SOAK_HTTP_PORT=4000, SOAK_ADMIN_PORT=4002   host ports
 #
-# RSS growth compares the lowest sample in the last sixth of the run with the
-# lowest in the second sixth (the first sixth is warm-up: the BEAM's allocators
-# and the store's memtables are still growing to their working size). The
-# floor, not a median or mean: the container's RSS is a sawtooth (it climbs
-# ~10 % and drops back every few minutes), and a window floor is the live set
-# the sawtooth returns to, which is what a leak raises.
+# The first half of the run is warm-up for the memory gate, so a run shorter
+# than half an hour fails it: MAX_RSS_GROWTH=1 turns that one check off.
 set -euo pipefail
 
 IMAGE="${1:?usage: soak.sh IMAGE}"
@@ -46,13 +51,15 @@ DURATION="${DURATION:-3600}"
 RATE="${RATE:-200}"
 CONCURRENCY="${CONCURRENCY:-64}"
 BODY_BYTES="${BODY_BYTES:-1024}"
-SAMPLE_INTERVAL="${SAMPLE_INTERVAL:-60}"
+SAMPLE_INTERVAL="${SAMPLE_INTERVAL:-15}"
 DRAIN_TIMEOUT="${DRAIN_TIMEOUT:-600}"
 MAX_RSS_GROWTH="${MAX_RSS_GROWTH:-0.05}"
+MAX_MEMTABLE_BYTES="${MAX_MEMTABLE_BYTES:-268435456}"
 MAX_SERIES="${MAX_SERIES:-10000}"
 HTTP_PORT="${SOAK_HTTP_PORT:-4000}"
 ADMIN_PORT="${SOAK_ADMIN_PORT:-4002}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+GATE="$ROOT/packages/ankusa_server/scripts/soak-gate.sh"
 OUT="${SOAK_OUT:-$ROOT/soak-out}"
 ADMIN_URL=http://127.0.0.1:$ADMIN_PORT
 # Off loopback the admin API needs a credential: a throwaway token for this run.
@@ -89,11 +96,6 @@ container_rss_kb() {
   docker exec "$NAME" sh -c "awk '/^VmRSS:/ { s += \$2 } END { print s }' /proc/[0-9]*/status"
 }
 
-# Smallest of the integers, one per line, on stdin.
-floor() {
-  awk 'NR == 1 || $1 < m { m = $1 } END { print m }'
-}
-
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 
 echo "==> starting $IMAGE"
@@ -114,6 +116,15 @@ for _ in $(seq 1 30); do
 done
 [ "$ready" = "true" ] || fail "/health never returned 200 within 30s"
 
+# The block cache's ceiling is the running node's own setting, not a copy of the
+# default.
+if [ -z "${MAX_BLOCK_CACHE_BYTES:-}" ]; then
+  MAX_BLOCK_CACHE_BYTES=$(curl -s -H "Authorization: Bearer $ADMIN_TOKEN" "$ADMIN_URL/v1/config" |
+    sed -n 's/.*"block_cache_bytes":\([0-9]*\).*/\1/p') || true
+  [ -n "$MAX_BLOCK_CACHE_BYTES" ] || fail "GET /v1/config named no queue.rocksdb.block_cache_bytes"
+fi
+export MAX_RSS_GROWTH MAX_BLOCK_CACHE_BYTES MAX_MEMTABLE_BYTES
+
 echo "==> loadgen: $RATE req/s, $CONCURRENCY workers, ${BODY_BYTES}B bodies, ${DURATION}s"
 (cd "$ROOT/tools/loadgen" && mix deps.get --check-locked >/dev/null)
 (
@@ -124,7 +135,7 @@ echo "==> loadgen: $RATE req/s, $CONCURRENCY workers, ${BODY_BYTES}B bodies, ${D
 ) &
 LOADGEN_PID=$!
 
-echo "elapsed_s,rss_kb,dlq_rows,claim_leases" >"$OUT/samples.csv"
+echo "elapsed_s,rss_kb,dlq_rows,claim_leases,block_cache_bytes,memtable_bytes" >"$OUT/samples.csv"
 start=$SECONDS
 next=$((SECONDS + SAMPLE_INTERVAL))
 n=0
@@ -133,10 +144,13 @@ while kill -0 "$LOADGEN_PID" 2>/dev/null; do
   if [ "$SECONDS" -ge "$next" ]; then
     n=$((n + 1))
     next=$((next + SAMPLE_INTERVAL))
-    curl -s -H "Authorization: Bearer $ADMIN_TOKEN" "$ADMIN_URL/metrics" >"$OUT/metrics-$n.prom"
+    m="$OUT/metrics-$n.prom"
+    curl -s -H "Authorization: Bearer $ADMIN_TOKEN" "$ADMIN_URL/metrics" >"$m"
     rss=$(container_rss_kb)
-    echo "$((SECONDS - start)),$rss,$(metric_sum "$OUT/metrics-$n.prom" ankusa_dlq_rows),$(metric_sum "$OUT/metrics-$n.prom" ankusa_claim_leases)" >>"$OUT/samples.csv"
-    echo "    sample $n at $((SECONDS - start))s: rss ${rss} kB, delivered $(metric_sum "$OUT/metrics-$n.prom" ankusa_dispatch_deliveries_total 'result="ok"')"
+    cache=$(metric_sum "$m" ankusa_store_block_cache_bytes)
+    memtables=$(metric_sum "$m" ankusa_store_memtable_bytes)
+    echo "$((SECONDS - start)),$rss,$(metric_sum "$m" ankusa_dlq_rows),$(metric_sum "$m" ankusa_claim_leases),$cache,$memtables" >>"$OUT/samples.csv"
+    echo "    sample $n at $((SECONDS - start))s: rss ${rss} kB, block cache $((cache / 1024)) kB, memtables $((memtables / 1024)) kB, delivered $(metric_sum "$m" ankusa_dispatch_deliveries_total 'result="ok"')"
   fi
 done
 loadgen_rc=0
@@ -167,28 +181,14 @@ dead=$(metric_sum "$OUT/metrics-final.prom" ankusa_queue_dead)
 # budget per node, which must not grow with the load or the number of tenants.
 series=$(for f in "$OUT"/metrics-*.prom; do wc -l <"$f"; done | tr -d ' ' | sort -n | tail -1)
 
-samples=$(($(wc -l <"$OUT/samples.csv") - 1))
-[ "$samples" -ge 3 ] || fail "only $samples RSS samples (need 3+): raise DURATION or lower SAMPLE_INTERVAL"
-w=$((samples / 6))
-[ "$w" -ge 1 ] || w=1
-# samples.csv has a header, so sample k is line k + 1.
-early=$(sed -n "$((w + 2)),$((2 * w + 1))p" "$OUT/samples.csv" | cut -d, -f2 | floor)
-late=$(sed -n "$((samples - w + 2)),$((samples + 1))p" "$OUT/samples.csv" | cut -d, -f2 | floor)
-growth=$(awk -v e="$early" -v l="$late" 'BEGIN { printf "%.4f", (e > 0 ? l / e - 1 : 0) }')
+# Without the store's two memory gauges every sample would subtract nothing and
+# the gate would read the block cache filling as growth.
+grep -q '^ankusa_store_block_cache_bytes{' "$OUT/metrics-final.prom" ||
+  fail "the image exports no ankusa_store_block_cache_bytes: build it from this checkout (mise run docker:build)"
 
-# The DLQ and the claim leases must be flat once the run is past warm-up: the
-# highest sample of the last sixth may not exceed the highest of the second.
-ceiling() { awk 'NR == 1 || $1 > m { m = $1 } END { print m }'; }
-window() { # COLUMN FIRST LAST
-  sed -n "$2,$3p" "$OUT/samples.csv" | cut -d, -f"$1" | ceiling
-}
-dlq_early=$(window 3 $((w + 2)) $((2 * w + 1)))
-dlq_late=$(window 3 $((samples - w + 2)) $((samples + 1)))
-leases_early=$(window 4 $((w + 2)) $((2 * w + 1)))
-leases_late=$(window 4 $((samples - w + 2)) $((samples + 1)))
-
+gate_json=$("$GATE" --json "$OUT/samples.csv")
 cat >"$OUT/soak.json" <<EOF
-{"image":"$IMAGE","duration_s":$DURATION,"rate":$RATE,"accepted":$accepted,"shed":$shed,"errors":$errors,"delivered":$delivered,"missing":$missing,"dead":$dead,"samples":$samples,"rss_early_kb":$early,"rss_late_kb":$late,"rss_growth":$growth,"dlq_rows_early":$dlq_early,"dlq_rows_late":$dlq_late,"claim_leases_early":$leases_early,"claim_leases_late":$leases_late,"metrics_lines":$series}
+{"image":"$IMAGE","duration_s":$DURATION,"rate":$RATE,"accepted":$accepted,"shed":$shed,"errors":$errors,"delivered":$delivered,"missing":$missing,"dead":$dead,$gate_json,"metrics_lines":$series}
 EOF
 
 echo
@@ -198,17 +198,12 @@ echo "accepted     $accepted (shed $shed, errors $errors)"
 echo "delivered    $delivered"
 echo "missing      $missing"
 echo "dead         $dead"
-echo "rss early    $early kB (lowest of samples $((w + 1))-$((2 * w)))"
-echo "rss late     $late kB (lowest of samples $((samples - w + 1))-$samples)"
-echo "rss growth   $growth (limit $MAX_RSS_GROWTH)"
-echo "dlq rows     $dlq_early early, $dlq_late late (late may not exceed early)"
-echo "claim leases $leases_early early, $leases_late late (late may not exceed early)"
+gate_rc=0
+"$GATE" "$OUT/samples.csv" || gate_rc=$?
 echo "metrics      $series lines at most (limit $MAX_SERIES)"
 
 [ "$missing" -eq 0 ] || fail "missing $missing: accepted hooks that no sink delivered"
 [ "$series" -le "$MAX_SERIES" ] || fail "/metrics grew to $series lines > $MAX_SERIES"
-awk -v g="$growth" -v m="$MAX_RSS_GROWTH" 'BEGIN { exit !(g > m) }' && fail "rss grew $growth > $MAX_RSS_GROWTH"
-[ "$dlq_late" -le "$dlq_early" ] || fail "ankusa_dlq_rows grew from $dlq_early to $dlq_late: the DLQ is not flat"
-[ "$leases_late" -le "$leases_early" ] || fail "ankusa_claim_leases grew from $leases_early to $leases_late: leases are not flat"
+[ "$gate_rc" -eq 0 ] || exit 1
 
 echo "soak OK: $IMAGE"

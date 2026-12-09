@@ -1792,12 +1792,21 @@ diff under `packages/ankusa_gateway/{lib,bench}/` or
 runs the built image (the baked demo source, a `log` sink) under
 [`tools/loadgen`](https://github.com/jamescarr/ankusa/blob/main/tools/loadgen)
 at `RATE` (200) req/s for `DURATION` (3600) seconds. Every `SAMPLE_INTERVAL`
-(60) seconds it saves `/metrics` and the container's total RSS, then waits for
+(15) seconds it saves `/metrics` and the container's total RSS, then waits for
 the queue to drain and fails when `missing > 0` (accepted hooks minus
-`ankusa_dispatch_deliveries_total{result="ok"}`) or when RSS grew by more than
-5 %: the lowest sample in the last sixth of the run against the lowest in the
-second sixth (the container's RSS is a sawtooth that climbs about 10 % and
-drops back every few minutes; the floor is the live set a leak would raise).
+`ankusa_dispatch_deliveries_total{result="ok"}`) or when memory grew by more than
+5 %: the median RSS of the last sixth of the run against the fourth sixth, less
+RocksDB's block cache and memtables (`ankusa_store_block_cache_bytes` and
+`ankusa_store_memtable_bytes`). Both are native memory outside the VM with a
+fixed ceiling, and the block cache (`queue.rocksdb.block_cache_bytes`, 64 MiB)
+starts empty and fills over the first 15 to 30 minutes at 200 req/s, which read
+as a leak while the gate compared raw RSS. The gate also fails when either pool
+passes its ceiling (the node's own `block_cache_bytes`, read from
+`GET /v1/config`, and `MAX_MEMTABLE_BYTES`, 256 MiB), so what it sets aside cannot
+hide growth. The arithmetic is `scripts/soak-gate.sh`, and
+`packages/ankusa_server/test/ankusa_server/soak_gate_test.exs` runs it on a
+recorded 33-minute run: a change to the gate is checked in milliseconds, not
+overnight.
 It also fails when the largest `/metrics` scrape of the run holds more than
 `MAX_SERIES` (10 000) lines (`soak.json`'s `metrics_lines`): the per-node series
 budget of the [cardinality policy](configuration.md#metric-cardinality).
@@ -1812,13 +1821,14 @@ hooks a day, each with a claim pack and a lease, then one retention tick; the
 DLQ, hooks, leases, claim packs and segments left must equal those of a three-day
 outage, whatever the outage length. The rate is scaled down: the drill proves the
 footprint is bounded by retention, not the throughput of 6 h at 10 k/s.
-A run shorter than about ten minutes is still in warm-up and fails this check;
+The first half of the run is warm-up (the block cache, and the VM's allocators),
+so a run shorter than about half an hour fails the growth check;
 `MAX_RSS_GROWTH=1` turns it off for a quick smoke of the script. Samples,
 scrapes, the loadgen report and `soak.json` land in
 `soak-out/`. The nightly
 [`soak.yml`](https://github.com/jamescarr/ankusa/blob/main/.github/workflows/soak.yml)
 runs it (and `workflow_dispatch` takes a shorter `duration`); locally,
-`DURATION=600 mise run bench:soak` is a ten-minute check, and
+`DURATION=1800 mise run bench:soak` is a half-hour check, and
 `DURATION=120 MAX_RSS_GROWTH=1 mise run bench:soak` a smoke of the script.
 
 ## Monitoring rules: `mise run check:monitoring`

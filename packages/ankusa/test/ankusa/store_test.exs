@@ -659,6 +659,39 @@ defmodule Ankusa.StoreTest do
     end
   end
 
+  describe "memory/1" do
+    # The nightly soak's RSS growth, in a second: reads of flushed hooks fill the
+    # block cache to its capacity and it stays there; a flush empties the memtable.
+    test "memtables follow writes and flushes; the block cache fills to its capacity and no further" do
+      capacity = 1024 * 1024
+      config = start_store(queue: %{rocksdb: %{block_cache_bytes: capacity}})
+      inst = config.instance
+
+      assert {:ok, %{block_cache_bytes: cold, memtable_bytes: before}} = Store.memory(inst)
+      assert cold < div(capacity, 2)
+
+      # 4 MiB of hooks that do not compress, each under `min_blob_size`, so they
+      # sit in table blocks and not in a blob file.
+      seqs = 1..2048
+      ops = for seq <- seqs, do: {:put, :hooks, Keys.hook(seq), :crypto.strong_rand_bytes(2048)}
+      :ok = Store.write(inst, ops, sync: true)
+
+      assert {:ok, %{memtable_bytes: written}} = Store.memory(inst)
+      assert written >= before + 4 * 1024 * 1024
+
+      flush!(inst, :hooks)
+      assert {:ok, %{block_cache_bytes: unread, memtable_bytes: flushed}} = Store.memory(inst)
+      assert flushed <= written - 4 * 1024 * 1024
+      assert unread < div(capacity, 2)
+
+      # Every hook read back once from the table file: four times the capacity.
+      assert {:ok, _hooks} = Store.multi_get(inst, :hooks, Enum.map(seqs, &Keys.hook/1))
+      assert {:ok, %{block_cache_bytes: warm}} = Store.memory(inst)
+      assert warm > div(capacity, 2)
+      assert warm <= capacity
+    end
+  end
+
   # ── helpers ───────────────────────────────────────────────────────────────
 
   defp start_store(overrides) do
