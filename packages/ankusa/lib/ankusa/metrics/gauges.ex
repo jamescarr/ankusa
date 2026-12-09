@@ -7,8 +7,9 @@ defmodule Ankusa.Metrics.Gauges do
   `admin.gauge_interval_ms` (default 15 s) and emits:
 
     * `[:ankusa, :store, :state]` — `hooks`, `deliveries` (RocksDB key
-      estimates), `disk_bytes`, `next_seq` (`Ankusa.Queue.stats/1`); on a node
-      that runs the store.
+      estimates), `disk_bytes`, `next_seq` (`Ankusa.Queue.stats/1`),
+      `block_cache_bytes` and `memtable_bytes` (RocksDB's native memory outside
+      the VM, `Ankusa.Store.memory/1`); on a node that runs the store.
     * `[:ankusa, :queue, :state]` — `pending` (first-attempt rows waiting),
       `scheduled` (retry rows waiting, including one whose backoff has just
       ended and is not yet claimed), `inflight`, `dead`, `archive_pending`,
@@ -146,8 +147,13 @@ defmodule Ankusa.Metrics.Gauges do
   end
 
   defp store(instance) do
-    with {:ok, stats} <- Queue.stats(instance) do
-      emit(instance, :store, Map.take(stats, [:hooks, :deliveries, :disk_bytes, :next_seq]))
+    with {:ok, stats} <- Queue.stats(instance),
+         {:ok, memory} <- Ankusa.Store.memory(instance) do
+      emit(
+        instance,
+        :store,
+        stats |> Map.take([:hooks, :deliveries, :disk_bytes, :next_seq]) |> Map.merge(memory)
+      )
     end
   end
 

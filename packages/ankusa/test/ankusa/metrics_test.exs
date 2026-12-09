@@ -817,6 +817,12 @@ defmodule Ankusa.MetricsTest do
       assert gauge(scrape, "ankusa_queue_oldest_due_age_seconds", inst) >= 0.0
       assert gauge(scrape, "ankusa_store_hooks", inst) != nil
       assert gauge(scrape, "ankusa_store_disk_bytes", inst) != nil
+      # RocksDB's memory outside the VM: the three hooks sit in a memtable, and the
+      # block cache never holds more than its capacity.
+      assert memtables = gauge(scrape, "ankusa_store_memtable_bytes", inst)
+      assert memtables > 0.0
+      assert cache = gauge(scrape, "ankusa_store_block_cache_bytes", inst)
+      assert cache <= config.queue.rocksdb.block_cache_bytes
       assert gauge(scrape, "ankusa_quarantine_entries", inst) == 1.0
       assert gauge(scrape, "ankusa_quarantine_bytes", inst) > 0.0
       assert gauge(scrape, "ankusa_quarantine_pending", inst) == 0.0

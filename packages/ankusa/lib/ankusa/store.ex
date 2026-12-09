@@ -1204,11 +1204,15 @@ defmodule Ankusa.Store do
   @spec property(atom(), atom(), String.t()) :: {:ok, non_neg_integer()} | {:error, term()}
   def property(instance, cf, name) do
     with_handles(instance, fn handles ->
-      case :rocksdb.get_property(handles.db, Map.fetch!(handles.cfs, cf), name) do
-        {:ok, bin} when is_binary(bin) -> parse_property(bin)
-        {:error, reason} -> {:error, reason}
-      end
+      native_property(handles.db, Map.fetch!(handles.cfs, cf), name)
     end)
+  end
+
+  defp native_property(db, cf_handle, name) do
+    case :rocksdb.get_property(db, cf_handle, name) do
+      {:ok, bin} when is_binary(bin) -> parse_property(bin)
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   defp parse_property(bin) do
@@ -1216,6 +1220,39 @@ defmodule Ankusa.Store do
       {n, _} -> {:ok, n}
       :error -> {:error, {:bad_property_value, bin}}
     end
+  end
+
+  @doc """
+  The memory RocksDB holds outside the Erlang VM, from its own counters (none of
+  it is in `:erlang.memory/0`):
+
+    * `block_cache_bytes` — the blocks in the LRU cache every column family
+      shares. It starts empty, fills to `queue.rocksdb.block_cache_bytes` and
+      stays there: a block leaves only when a newer one needs its room, even
+      after the rows in it are deleted.
+    * `memtable_bytes` — the memtables of every column family, active and not
+      yet flushed (`rocksdb.size-all-mem-tables`).
+  """
+  @spec memory(atom()) ::
+          {:ok, %{block_cache_bytes: non_neg_integer(), memtable_bytes: non_neg_integer()}}
+          | {:error, term()}
+  def memory(instance) do
+    with_handles(instance, fn %{db: db, cfs: cfs} ->
+      # One cache serves every family, so any family reports it.
+      with {:ok, cache} <- native_property(db, cfs.default, "rocksdb.block-cache-usage"),
+           {:ok, memtables} <- sum_property(db, Map.values(cfs), "rocksdb.size-all-mem-tables") do
+        {:ok, %{block_cache_bytes: cache, memtable_bytes: memtables}}
+      end
+    end)
+  end
+
+  defp sum_property(db, cf_handles, name) do
+    Enum.reduce_while(cf_handles, {:ok, 0}, fn cf_handle, {:ok, sum} ->
+      case native_property(db, cf_handle, name) do
+        {:ok, n} -> {:cont, {:ok, sum + n}}
+        {:error, _reason} = error -> {:halt, error}
+      end
+    end)
   end
 
   @doc """
