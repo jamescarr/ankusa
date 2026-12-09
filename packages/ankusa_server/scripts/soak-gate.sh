@@ -35,8 +35,16 @@
 # 64 MiB, about 15 % of the container's resident memory, which read as a leak
 # for as long as the gate compared raw RSS. The memtables are a sawtooth of up
 # to 100 MiB (they fill and flush every few minutes). Less the two, resident
-# memory is level once the VM's allocators have reached their working size,
-# which takes about a quarter of an hour: the first half of the run is warm-up.
+# memory still climbs during warm-up and is level after it. On the CI runner the
+# median of RSS less the two pools was 289, 296, 310, 320, 322 and 321 MB over
+# the six sixths of an hour: up 11 % over the first 40 minutes, level from there,
+# while `ankusa_vm_memory_bytes` stayed flat at 133-137 MB, so the climb is memory
+# outside `:erlang.memory/0` and outside the two pools. What it is has not been
+# measured there (RocksDB's table readers held at most 0.12 MB in a 25-minute
+# run on a workstation, where the same load was level within 4 % from its first
+# window). That is why the baseline is the fourth sixth and not the second, and
+# the margin left is about one more sixth of warm-up (the third to fourth sixth
+# rose 3.1 %, the limit is 5 %).
 #
 # Medians, not floors or means: the two gauges are up to `admin.gauge_interval_ms`
 # (15 s) older than the RSS sample beside them, so a sample taken across a flush

@@ -1821,15 +1821,18 @@ hooks a day, each with a claim pack and a lease, then one retention tick; the
 DLQ, hooks, leases, claim packs and segments left must equal those of a three-day
 outage, whatever the outage length. The rate is scaled down: the drill proves the
 footprint is bounded by retention, not the throughput of 6 h at 10 k/s.
-The first half of the run is warm-up (the block cache, and the VM's allocators),
-so a run shorter than about half an hour fails the growth check;
-`MAX_RSS_GROWTH=1` turns it off for a quick smoke of the script. Samples,
+The first part of the run is warm-up: the block cache, and a climb in memory
+outside the VM's own accounting that has no gauge (on the CI runner RSS less the
+two pools rose 11 % over the first 40 minutes and was level after, while
+`ankusa_vm_memory_bytes` stayed flat). The baseline is the fourth sixth, so a
+run much shorter than the hour is judged inside the warm-up;
+`MAX_RSS_GROWTH=1` turns the check off for a quick smoke of the script. Samples,
 scrapes, the loadgen report and `soak.json` land in
 `soak-out/`. The nightly
 [`soak.yml`](https://github.com/jamescarr/ankusa/blob/main/.github/workflows/soak.yml)
-runs it (and `workflow_dispatch` takes a shorter `duration`); locally,
-`DURATION=1800 mise run bench:soak` is a half-hour check, and
-`DURATION=120 MAX_RSS_GROWTH=1 mise run bench:soak` a smoke of the script.
+runs it (and `workflow_dispatch` takes a shorter `duration`); locally, the full
+hour is the check, and `DURATION=120 MAX_RSS_GROWTH=1 mise run bench:soak` a
+smoke of the script.
 
 ## Monitoring rules: `mise run check:monitoring`
 
