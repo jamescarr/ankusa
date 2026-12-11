@@ -41,8 +41,9 @@
 #                         (default: <repo>/soak-out)
 #   SOAK_HTTP_PORT=4000, SOAK_ADMIN_PORT=4002   host ports
 #
-# The first half of the run is warm-up for the memory gate, so a run shorter
-# than half an hour fails it: MAX_RSS_GROWTH=1 turns that one check off.
+# The first part of the run is warm-up for the memory gate (on the CI runner it
+# lasted about 40 minutes), so a run much shorter than the hour is judged inside
+# it: MAX_RSS_GROWTH=1 turns that one check off.
 set -euo pipefail
 
 IMAGE="${1:?usage: soak.sh IMAGE}"
