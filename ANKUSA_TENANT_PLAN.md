@@ -30,7 +30,7 @@ Settled with the owner on 2026-12-08. A bullet does not reopen them.
   *Proof:* `rg -c '^## (Context|Decision|Consequences|Proof)$' docs/adr/0007-tenant-quotas-and-policy-quarantine.md` → `4`; `mise run docs:build` and `mise run check:links` exit 0.
   *Anchors:* `docs/adr/README.md`, `docs/adr/0004-ordering-lanes.md:1-10`, `.mise/tasks/check/links`.
 
-- [ ] **PEN-1 — The pen's gauge reads counters, and a purge stops stalling its writes**
+- [x] **PEN-1 — The pen's gauge reads counters, and a purge stops stalling its writes**
   *Why:* `Quarantine.held/1` folds every summary key to count `entries` (`packages/ankusa/lib/ankusa/edge/quarantine.ex:259-266`) and `Ankusa.Metrics.Gauges.quarantine/1` calls it every `admin.gauge_interval_ms` (`metrics/gauges.ex:239-243`): a gauge from a scan, against ground rule 8, O(pen) every 15 s. `purge/4` scans inside the pen process (`handle_call({:purge, …})`, `:546-561`; `purge_hits/4`, `:649-671`, has no scan budget), so a selective purge of a large pen holds every `put/3` queued behind it until the 5 s write timeout answers `503`; `docs/delivery.md` (Quarantine) records that as a known cost.
   *Change:* in `packages/ankusa/lib/ankusa/edge/quarantine.ex`:
   - the counters table gains `{:entries, n}`. `init/1` computes bytes and entries in the one fold it already does; `reserve_and_write/4` charges `:entries` with the bytes and gives it back on every refusal; purge, `prune_hits/2` and `released/3` give entries back.

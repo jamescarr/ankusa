@@ -1731,15 +1731,18 @@ write that has queued meanwhile in one synced `Store.write`. A flood therefore
 costs one fsync per group rather than one per hook, holds one of the VM's
 dirty-IO schedulers however many callers wait (the ack path's own commits keep
 theirs), and never makes another source's `put/3` or an `accept_flag` hook's
-charge wait for it. `purge/3` runs in the pen process and so holds up the
-writes queued behind it for the length of one purge call; the retention sweep
-does not (it runs in a process of its own).
+charge wait for it. A purge scans in the caller's process, at most 100 000
+entries a call, and hands the pen only what it found: the pen deletes the ones
+still there (a release may have taken one meanwhile) with the purge's audit row
+in one synced batch, so a purge holds up the writes queued behind it for that
+commit and no longer, however large the pen. The retention sweep runs in a
+process of its own.
 
 | | |
 | --- | --- |
 | Cap | 1 000 writes waiting for the pen's group commit (queued or in the group being committed), plus the per-source bucket and `max_bytes` above |
 | Sweep | a source's bucket row is deleted once it is full again (every 60 s); a write leaves the count when the pen has answered it |
-| Metric | `ankusa_quarantine_pending` (writes waiting), `ankusa_quarantine_bytes`, `ankusa_quarantine_entries` |
+| Metric | `ankusa_quarantine_pending` (writes waiting), `ankusa_quarantine_bytes`, `ankusa_quarantine_entries`: all three read from counters the pen keeps (a write, a purge, a release and the retention sweep update them), never from a scan |
 | Refusal | the 1 001st waiting write is `503 overload` with `Retry-After: 1`, and spends no token and no bytes; a write the pen does not answer within 5 s is `503 store_unavailable` (it may still land afterwards, so it keeps its token and its bytes counted) |
 
 **Inspect** with `GET /v1/quarantine` on the admin port (newest first, no
@@ -1773,14 +1776,18 @@ the pen.
 
 **Purge** what will never verify with `DELETE /v1/quarantine` — the same
 filters plus `limit` (default 1000, at most 10 000 per call), oldest first.
-It answers `{"deleted": n, "bytes": b}` and frees those bytes against the cap.
+It answers `{"deleted": n, "bytes": b, "more": false}` and frees those bytes
+against the cap. One call examines at most 100 000 entries: `"more": true` says
+it stopped there before finding `limit` matches or reaching the end of the
+range, so later entries may match; a call with a later `since` reaches them.
 
 ```elixir
 {:ok, entries} = Ankusa.Edge.Quarantine.recent(:default, 50)
 # entries: [%{id: "...", source_id: "stripe", tenant_id: "default", received_at: ...,
 #             reason: :no_match, size: 1834}, ...]
 {:ok, :created, job} = Ankusa.Replay.start(:default, kind: :quarantine)
-{:ok, %{deleted: n, bytes: b}} = Ankusa.Edge.Quarantine.purge(:default, %{source_id: "stripe"}, 1_000)
+{:ok, %{deleted: n, bytes: b, more: more?}} =
+  Ankusa.Edge.Quarantine.purge(:default, %{source_id: "stripe"}, 1_000)
 ```
 
 Under `wal.type: none` this pen, the API-managed sources and the rate-limit

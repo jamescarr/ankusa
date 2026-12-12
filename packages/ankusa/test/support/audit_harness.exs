@@ -94,6 +94,8 @@ defmodule Ankusa.AuditHarness do
     step(2, admin, :put, "/v1/tenants/acme/sources/billing", source.(@rotated))
     step(3, admin, :put, "/v1/tenants/acme/rate-limit", %{"rate" => 5, "burst" => 10})
     step(4, admin, :delete, "/v1/tenants/acme/rate-limit", nil)
+    # A purge that finds nothing changes nothing and writes no row: hold one.
+    :ok = Ankusa.Edge.Quarantine.put(@instance, held_envelope(), :bad_signature)
     step(5, admin, :delete, "/v1/quarantine", nil)
 
     job = step(6, admin, :post, "/v1/replays", %{"kind" => "dlq"})
@@ -115,6 +117,20 @@ defmodule Ankusa.AuditHarness do
     step(11, routes, :put, "/admin/ip-rules", %{"default" => "allow", "rules" => []})
     step(12, routes, :delete, "/admin/routes/stripe", nil)
     step(13, admin, :delete, "/v1/tenants/acme/sources/billing", nil)
+  end
+
+  defp held_envelope do
+    %Ankusa.Envelope{
+      id: Ankusa.UUIDv7.generate(),
+      source_id: "acme.billing",
+      tenant_id: "acme",
+      received_at: System.system_time(:millisecond),
+      method: "POST",
+      path: "/webhooks/acme.billing",
+      headers: [],
+      body: "held",
+      size: 4
+    }
   end
 
   defp step(n, router, method, path, body) do

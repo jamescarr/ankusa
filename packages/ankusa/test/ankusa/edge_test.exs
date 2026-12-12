@@ -319,11 +319,16 @@ defmodule Ankusa.EdgeTest do
     assert JSON.decode!(full.resp_body) == %{"error" => "quarantine_full"}
     assert Plug.Conn.get_resp_header(full, "retry-after") == ["60"]
     assert {:ok, [^held]} = Ankusa.Edge.Quarantine.recent(config.instance, 10)
+    # The refused hook gave back its entry with its bytes.
+    held_size = held.size
 
-    assert {:ok, %{deleted: 1, bytes: bytes}} =
+    assert {:ok, %{entries: 1, bytes: ^held_size}} =
+             Ankusa.Edge.Quarantine.held(config.instance)
+
+    assert {:ok, %{deleted: 1, bytes: ^held_size, more: false}} =
              Ankusa.Edge.Quarantine.purge(config.instance, %{}, 10)
 
-    assert bytes == held.size
+    assert {:ok, %{entries: 0, bytes: 0}} = Ankusa.Edge.Quarantine.held(config.instance)
     assert forged(config, "q", body).status == 202
   end
 
@@ -384,6 +389,7 @@ defmodule Ankusa.EdgeTest do
     assert JSON.decode!(refused.resp_body) == %{"error" => "overload"}
     assert Plug.Conn.get_resp_header(refused, "retry-after") == ["1"]
     assert :ets.lookup_element(counters, :bytes, 2) == bytes_waiting
+    assert :ets.lookup_element(counters, :entries, 2) == 1_000
     assert :ets.lookup_element(counters, :pending, 2) == 1_000
 
     :ok = :sys.resume(pen)
@@ -404,12 +410,96 @@ defmodule Ankusa.EdgeTest do
     config = start_edge(quarantining(["q"]), quarantine: %{max_bytes: 3_000})
 
     assert forged(config, "q", body).status == 202
+    assert {:ok, %{entries: 1, bytes: bytes}} = Ankusa.Edge.Quarantine.held(config.instance)
+    assert bytes > 0
 
     stop_supervised!({Ankusa.Instance, config.instance})
     start_supervised!({Ankusa.Instance, config})
 
     # The restarted pen counted the held entry back from the store.
+    assert {:ok, %{entries: 1, bytes: ^bytes, pending: 0}} =
+             Ankusa.Edge.Quarantine.held(config.instance)
+
     assert forged(config, "q", body).status == 503
+  end
+
+  # Held entries received one millisecond apart, oldest first, as the pen
+  # lists them, with their summary keys.
+  defp hold_entries(inst, n) do
+    base = System.system_time(:millisecond)
+
+    for i <- 1..n do
+      env = %Envelope{
+        id: Ankusa.UUIDv7.generate(),
+        source_id: "q",
+        tenant_id: "default",
+        received_at: base + i,
+        method: "POST",
+        path: "/webhooks/q",
+        headers: [],
+        body: "held-#{i}",
+        size: byte_size("held-#{i}")
+      }
+
+      assert :ok = Ankusa.Edge.Quarantine.put(inst, env, :bad_signature)
+    end
+
+    {:ok, entries} = Ankusa.Edge.Quarantine.recent(inst, n)
+
+    entries
+    |> Enum.reverse()
+    |> Enum.map(&{Keys.quarantine_summary(&1.received_at, &1.id), &1})
+  end
+
+  test "held/1 and a purge that finds nothing never wait for the pen" do
+    config = start_edge(quarantining(["q"]))
+    inst = config.instance
+    [{_key, entry}] = hold_entries(inst, 1)
+    size = entry.size
+
+    pen = Ankusa.whereis(inst, :quarantine)
+    :ok = :sys.suspend(pen)
+    on_exit(fn -> if Process.alive?(pen), do: :sys.resume(pen) end)
+
+    # Both used to queue behind whatever the pen was doing; with it suspended
+    # they would time out.
+    assert {:ok, %{entries: 1, bytes: ^size, pending: 0}} = Ankusa.Edge.Quarantine.held(inst)
+
+    assert {:ok, %{deleted: 0, bytes: 0, more: false}} =
+             Ankusa.Edge.Quarantine.purge(inst, %{source_id: "nope"}, 10)
+
+    :ok = :sys.resume(pen)
+    assert {:ok, %{entries: []}} = Ankusa.Audit.list(inst, action: "quarantine.purge")
+  end
+
+  test "an entry released between a purge's scan and its commit is neither deleted nor given back twice" do
+    config = start_edge(quarantining(["q"]))
+    inst = config.instance
+    [{first_key, first}, _second, _third, {_key, fourth}] = hold_entries(inst, 4)
+
+    pen = Ankusa.whereis(inst, :quarantine)
+    :ok = :sys.suspend(pen)
+    on_exit(fn -> if Process.alive?(pen), do: :sys.resume(pen) end)
+
+    # The purge scans in its own process, finds the three oldest, and waits for
+    # the pen to commit them.
+    purge = Task.async(fn -> Ankusa.Edge.Quarantine.purge(inst, %{}, 3) end)
+    eventually(fn -> Process.info(pen, :message_queue_len) == {:message_queue_len, 1} end)
+
+    # Meanwhile a release takes the oldest one out, as a replay commit does.
+    :ok = Store.write(inst, Ankusa.Edge.Quarantine.delete_ops(first_key), sync: true)
+    :ok = Ankusa.Edge.Quarantine.released(inst, first.size, 1)
+
+    :ok = :sys.resume(pen)
+    assert {:ok, %{deleted: 2, more: false}} = Task.await(purge)
+
+    fourth_size = fourth.size
+    assert {:ok, %{entries: 1, bytes: ^fourth_size}} = Ankusa.Edge.Quarantine.held(inst)
+    assert {:ok, [%{id: id}]} = Ankusa.Edge.Quarantine.recent(inst, 10)
+    assert id == fourth.id
+
+    assert {:ok, %{entries: [%{detail: %{"deleted" => 2}}]}} =
+             Ankusa.Audit.list(inst, action: "quarantine.purge")
   end
 
   test "load shed: a full batcher queue returns 503 with Retry-After" do

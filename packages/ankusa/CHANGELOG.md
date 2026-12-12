@@ -11,6 +11,33 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 
 ## [Unreleased]
 
+### Changed
+
+- **The quarantine pen's gauge reads counters, and a purge no longer holds up
+  its writes.** `Ankusa.Edge.Quarantine.held/1` (what the
+  `ankusa_quarantine_*` gauges read every `admin.gauge_interval_ms`) answers
+  from the pen's counters in the caller instead of folding every entry: the pen
+  now counts entries as it counts bytes, at every write, purge, release and
+  retention sweep, and recounts both at boot. `purge/4` scans in the caller,
+  examining at most 100 000 entries a call, and only its delete goes through the
+  pen process, which deletes the entries still there with the audit row in one
+  synced batch; a purge that finds nothing calls nothing and writes no audit row.
+  A selective purge of a large pen therefore no longer queues `put/3` behind its
+  scan (until the 5 s write timeout answered `503`).
+- `purge/4` returns `%{deleted: n, bytes: b, more: boolean}` and
+  `DELETE /v1/quarantine` answers `{"deleted", "bytes", "more"}`: `more` is
+  `true` when the 100 000-entry budget, not `limit` or the end of the range,
+  ended the scan.
+- `Quarantine.released/2` is `released/3`: it takes the entries that left the
+  pen with their bytes.
+
+### Added
+
+- `bench/quarantine_purge_bench.exs`, self-asserting: with 50 000 entries in the
+  pen, `held/1` p99 under 1 ms, and 500 `put/3` beside a purge looping over the
+  whole pen all `:ok` with p99 under 50 ms; the counts stay exact across a
+  purge and a restart.
+
 ## [0.8.0] - 2026-12-04
 
 ### Changed

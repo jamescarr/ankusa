@@ -410,6 +410,18 @@ The always-on tests cover:
   gate) paces 5 000 forged hooks/s over 500 sources for 10 s and exits 1 unless
   their p99 ack latency is under 50 ms, a clean source's p99 beside them is
   within 2× of its solo p99 (or under 25 ms), and the byte count is exact.
+  The pen's entry count is a counter like its bytes: a refused write gives both
+  back, a restart counts both back from the store, `held/1` and a purge that
+  finds nothing answer while the pen process is suspended, and an entry a
+  release deleted between a purge's scan and its commit is neither deleted nor
+  given back twice; `DELETE /v1/quarantine` says `"more": true` once its scan
+  has examined 100 000 entries without finding `limit` or the end.
+  `bench/quarantine_purge_bench.exs` (self-asserting; `MIX_ENV=test mix run
+  bench/quarantine_purge_bench.exs`) fills the pen with 50 000 entries
+  (`ENTRIES`) and exits 1 unless `held/1` answers in under 1 ms at p99 with a
+  fold's counts, 500 `put/3` at 100 a second beside a purge looping over the
+  whole pen all answer `:ok` with p99 under 50 ms, a selective purge leaves the
+  counts equal to the remaining summaries, and a restart keeps them.
   Admission (`edge_rate_limit_test.exs`): the per-address limit answers `429`
   over a real socket before a declared 1 000-byte body is read, an IPv6 address
   is its `/64`, `X-Forwarded-For` counts only behind a trusted proxy, an address
