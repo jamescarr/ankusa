@@ -746,13 +746,60 @@ defmodule Ankusa.Admin.RouterTest do
 
     conn = call(config.instance, :delete, "/v1/quarantine?source_id=strict")
     assert conn.status == 200
-    assert JSON.decode!(conn.resp_body) == %{"deleted" => 2, "bytes" => Enum.sum(strict_bytes)}
+
+    assert JSON.decode!(conn.resp_body) == %{
+             "deleted" => 2,
+             "bytes" => Enum.sum(strict_bytes),
+             "more" => false
+           }
 
     %{"entries" => [left]} = JSON.decode!(call(config.instance, :get, "/v1/quarantine").resp_body)
     assert left["source_id"] == "other"
 
     conn = call(config.instance, :delete, "/v1/quarantine?source_id=strict")
-    assert JSON.decode!(conn.resp_body) == %{"deleted" => 0, "bytes" => 0}
+    assert JSON.decode!(conn.resp_body) == %{"deleted" => 0, "bytes" => 0, "more" => false}
+  end
+
+  test "DELETE /v1/quarantine says more: true when its scan budget ran out before limit or the end" do
+    config =
+      test_config(
+        roles: [:edge],
+        admin: %{enabled: true, port: 0},
+        source_store: {Ankusa.SourceStore.Static, sources: %{}}
+      )
+
+    put_config(config)
+    start_supervised!({Ankusa.Instance, config})
+    inst = config.instance
+
+    # One more entry than a purge examines, none of which the filter matches:
+    # summaries only, received at 1..100_001 ms.
+    1..100_001
+    |> Stream.map(fn at ->
+      id = "bulk-#{at}"
+
+      summary =
+        :erlang.term_to_binary(%{
+          id: id,
+          source_id: "bulk",
+          tenant_id: "default",
+          received_at: at,
+          reason: :bad_signature,
+          size: 0
+        })
+
+      {:put, :quarantine, Keys.quarantine_summary(at, id), summary}
+    end)
+    |> Stream.chunk_every(10_000)
+    |> Enum.each(&(:ok = Store.write(inst, &1)))
+
+    conn = call(inst, :delete, "/v1/quarantine?source_id=nope")
+    assert conn.status == 200
+    assert JSON.decode!(conn.resp_body) == %{"deleted" => 0, "bytes" => 0, "more" => true}
+
+    # Past the entries it examined, the rest of the range is scanned to its end.
+    conn = call(inst, :delete, "/v1/quarantine?source_id=nope&since=100001")
+    assert JSON.decode!(conn.resp_body) == %{"deleted" => 0, "bytes" => 0, "more" => false}
   end
 
   # ── config redaction ───────────────────────────────────────────────────────

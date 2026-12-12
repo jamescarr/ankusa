@@ -498,8 +498,8 @@ defmodule Ankusa.Admin.Router do
       case Ankusa.Edge.Quarantine.purge(instance(conn), filter, limit,
              audit: Context.from_conn(conn)
            ) do
-        {:ok, %{deleted: deleted, bytes: bytes}} ->
-          send_json(conn, 200, %{deleted: deleted, bytes: bytes})
+        {:ok, %{deleted: deleted, bytes: bytes, more: more}} ->
+          send_json(conn, 200, %{deleted: deleted, bytes: bytes, more: more})
 
         {:error, :store_unavailable} ->
           send_json(conn, 503, %{error: "store_unavailable"})

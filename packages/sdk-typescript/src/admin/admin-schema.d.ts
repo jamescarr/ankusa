@@ -266,7 +266,10 @@ export interface paths {
          *     first, in one synced batch, and frees their bytes against
          *     `quarantine.max_bytes`. No filter deletes the oldest `limit` entries.
          *     Deleted hooks are gone for good — to keep the ones that now verify, run
-         *     a `quarantine` replay job first.
+         *     a `quarantine` replay job first. One call examines at most 100 000
+         *     entries, oldest first; `more: true` says it stopped there, before
+         *     finding `limit` matches and before the end of the range. Later entries
+         *     may match: a call with a later `since` reaches them.
          */
         delete: operations["purgeQuarantined"];
         options?: never;
@@ -785,6 +788,12 @@ export interface components {
             deleted: number;
             /** @description The bytes they held against `quarantine.max_bytes`. */
             bytes: number;
+            /**
+             * @description `true` when the call examined 100 000 entries without finding
+             *     `limit` matches or reaching the end of the range: later entries
+             *     may match, and a call with a later `since` reaches them.
+             */
+            more: boolean;
         };
         AuditPage: {
             entries: components["schemas"]["AuditEntry"][];

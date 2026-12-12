@@ -598,7 +598,8 @@ defmodule Ankusa.Dispatch.Replayer do
       case commit_release(instance, job, entries, ops, exhausted?) do
         {:ok, moved, duplicates} ->
           job = %{job | moved: job.moved + moved, skipped: job.skipped + duplicates}
-          Quarantine.released(instance, bytes)
+          # Two delete ops per entry that left the pen (`Quarantine.delete_ops/1`).
+          Quarantine.released(instance, bytes, div(length(ops), 2))
 
           if moved > 0 do
             Telemetry.emit([:replay, :moved], %{count: moved}, %{

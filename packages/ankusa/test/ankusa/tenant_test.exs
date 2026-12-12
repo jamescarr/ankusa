@@ -338,6 +338,10 @@ defmodule Ankusa.TenantTest do
       assert {:ok, %{pending: 0, scheduled: 0, inflight: 0, bytes: 0}} =
                Queue.pending_for_tenant(inst, "acme")
 
+      # The pen counts only the neighbour's entry now.
+      assert {:ok, [%{tenant_id: "globex", size: globex_size}]} = Quarantine.recent(inst, 10)
+      assert {:ok, %{entries: 1, bytes: ^globex_size}} = Quarantine.held(inst)
+
       # The tombstone is there, and it is the only thing that is.
       assert {:ok, at} = Tenant.erased_at(inst, "acme")
       assert {:ok, %{state: :erased, erased_at: ^at}} = Tenant.status(inst, "acme")

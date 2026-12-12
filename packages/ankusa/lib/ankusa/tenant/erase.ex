@@ -322,7 +322,7 @@ defmodule Ankusa.Tenant.Erase do
         freed = Enum.sum(for {_key, summary} <- hits, do: Map.get(summary, :size, 0))
 
         with :ok <- Store.write(instance, ops, sync: true) do
-          Quarantine.released(instance, freed)
+          Quarantine.released(instance, freed, length(hits))
 
           counts = %{
             counts

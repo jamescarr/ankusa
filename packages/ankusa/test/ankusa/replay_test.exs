@@ -766,6 +766,8 @@ defmodule Ankusa.ReplayTest do
     second_id = second.id
     assert_receive {:replayed, ^held_id, ^second_id}, 5_000
     assert {:ok, []} = Ankusa.Edge.Quarantine.recent(inst, 10)
+    # The release gave the entry and its bytes back to the pen's counts.
+    assert {:ok, %{entries: 0, bytes: 0}} = Ankusa.Edge.Quarantine.held(inst)
     assert {:ok, %{total: 0}} = Ankusa.Queue.dead(inst, limit: 10)
 
     # Nothing is left to release, and nothing is delivered twice.

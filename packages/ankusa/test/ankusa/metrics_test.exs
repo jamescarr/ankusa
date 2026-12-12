@@ -1053,13 +1053,11 @@ defmodule Ankusa.MetricsTest do
     test "a probe that fails emits nothing and the others still run" do
       config = start_instance()
       inst = config.instance
-      pen = Ankusa.whereis(inst, :quarantine)
-      :ok = :sys.suspend(pen)
-      on_exit(fn -> if Process.alive?(pen), do: :sys.resume(pen) end)
+      # The pen's gauge reads its counters table; without it (the pen is
+      # restarting) the probe fails.
+      :ets.delete(:"ankusa_quarantine_counters_#{inst}")
 
-      task = Task.async(fn -> Ankusa.Metrics.Gauges.measure(inst) end)
-      assert Task.await(task, 10_000) == :ok
-      :ok = :sys.resume(pen)
+      assert Ankusa.Metrics.Gauges.measure(inst) == :ok
 
       scrape = Ankusa.Metrics.scrape(inst)
       assert gauge(scrape, "ankusa_quarantine_entries", inst) == nil

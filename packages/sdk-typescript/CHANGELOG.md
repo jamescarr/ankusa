@@ -10,6 +10,9 @@ this project follows [Semantic Versioning](https://semver.org/).
 
 - `Message.event_type`: the provider's event name (for example `invoice.paid`)
   from the message (`null` when none); a non-string value is `invalid_field`.
+- The generated admin types: the `QuarantinePurge` result of
+  `DELETE /v1/quarantine` gains `more`, `true` when the node's scan budget
+  ended the purge before `limit` matches or the end of the range.
 
 ## [0.6.0] - 2026-10-28
 

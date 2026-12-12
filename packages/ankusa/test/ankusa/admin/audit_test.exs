@@ -100,8 +100,27 @@ defmodule Ankusa.Admin.AuditTest do
     "sinks" => [%{"type" => "log"}]
   }
 
+  # One entry in the pen, so that a purge has something to change.
+  defp hold_one(inst) do
+    env = %Ankusa.Envelope{
+      id: Ankusa.UUIDv7.generate(),
+      source_id: "acme.billing",
+      tenant_id: "acme",
+      received_at: System.system_time(:millisecond),
+      method: "POST",
+      path: "/webhooks/acme.billing",
+      headers: [],
+      body: "held",
+      size: 4
+    }
+
+    :ok = Ankusa.Edge.Quarantine.put(inst, env, :bad_signature)
+  end
+
   describe "every change leaves exactly one row" do
     test "through every mutating route, in order, with who and where", %{inst: inst} do
+      hold_one(inst)
+
       steps = [
         {&admin/4, :post, "/v1/tenants/acme/sources", Map.put(@source, "name", "billing"), 201,
          "source.create"},
@@ -165,6 +184,8 @@ defmodule Ankusa.Admin.AuditTest do
          400},
         {&admin/4, :delete, "/v1/tenants/acme/rate-limit", nil, 404},
         {&admin/4, :put, "/v1/tenants/acme/rate-limit", %{"rate" => -1}, 400},
+        # a purge that finds nothing in an empty pen
+        {&admin/4, :delete, "/v1/quarantine", nil, 200},
         # the same replay again is the job that already runs
         {&admin/4, :post, "/v1/replays", %{"kind" => "dlq"}, 200},
         {&admin/4, :patch, "/v1/replays/nope", %{"state" => "paused"}, 404},
