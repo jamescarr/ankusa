@@ -1167,8 +1167,9 @@ jobs:
             ${{ runner.temp }}/base-baseline.json
           if-no-files-found: ignore
 
-  # The tenant benches (gauges, dispatch tick, intake, routes:
-  # docs/testing.md "Perf gate") assert their own flatness and budgets and have
+  # The tenant benches (gauges, dispatch tick, intake, tenant fairness, the
+  # quarantine pen and its purge, routes: docs/testing.md "Perf gate") assert
+  # their own flatness, budgets and tenant isolation and have
   # no baseline entry, so they are not part of the base-against-branch
   # measurement — they only rode along inside `mise run bench:gate` until
   # CI-7, where they were 2:33 of the gate's 10.6 min. They are their own job
