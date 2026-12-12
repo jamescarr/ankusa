@@ -1,7 +1,7 @@
 {
   "uid": "ankusa-overview",
   "title": "Ankusa",
-  "description": "One page for an Ankusa fleet: acknowledgement, delivery, store, intake log, tenants and node health. Each section names the runbooks its alerts link to (docs/runbooks in the repository). Checked in CI: mise run check:monitoring.",
+  "description": "One page for an Ankusa fleet: acknowledgement, delivery, store, intake log, tenants, the quarantine pen and node health. Each section names the runbooks its alerts link to (docs/runbooks in the repository). Checked in CI: mise run check:monitoring.",
   "tags": [
     "ankusa",
     "webhooks"
@@ -1787,7 +1787,7 @@
     {
       "id": 31,
       "type": "row",
-      "title": "Tenants (alert: tenant-overload runbook)",
+      "title": "Tenants (alerts: tenant-overload, fleet-limiter runbooks)",
       "collapsed": false,
       "gridPos": {
         "h": 1,
@@ -1983,6 +1983,352 @@
       ]
     },
     {
+      "id": 39,
+      "type": "timeseries",
+      "title": "Tenants refused with 429 rate_limited",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 85
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "topk(10, sum by (tenant_id) (rate(ankusa_ingest_requests_total{instance=~\"$node\", outcome=\"rate_limited\"}[$__rate_interval])))",
+          "legendFormat": "{{tenant_id}}"
+        }
+      ],
+      "description": "Top 10 by their per-second limit (rate_limits). The alert fires when more than a fifth of a node's requests are refused this way for 15 minutes. Empty at metrics.detail: none."
+    },
+    {
+      "id": 40,
+      "type": "timeseries",
+      "title": "Fleet limiter degraded",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 85
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (instance, kind) (ankusa_fleet_limiter_degraded{instance=~\"$node\"})",
+          "legendFormat": "{{instance}} {{kind}}"
+        }
+      ],
+      "description": "1 = the node answers that kind (rate_limit, dedupe) alone, without fleet.store: N nodes admit N x the limit. Empty with both scopes node. The alert fires after 10 minutes."
+    },
+    {
+      "id": 41,
+      "type": "row",
+      "title": "Quarantine (alerts: quarantine-full runbook)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 93
+      },
+      "panels": []
+    },
+    {
+      "id": 42,
+      "type": "timeseries",
+      "title": "Pen fill ratio",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 94
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0.8
+              }
+            ]
+          },
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "ankusa_quarantine_bytes{instance=~\"$node\"} / ankusa_quarantine_max_bytes{instance=~\"$node\"}",
+          "legendFormat": "{{instance}}"
+        }
+      ],
+      "description": "Bytes held against quarantine.max_bytes. The warning fires above 80 % for 15 minutes; at 100 % hooks that fail verification are refused with 503 quarantine_full."
+    },
+    {
+      "id": 43,
+      "type": "timeseries",
+      "title": "Entries held and writes waiting",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 94
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "ankusa_quarantine_entries{instance=~\"$node\"}",
+          "legendFormat": "{{instance}} entries"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "ankusa_quarantine_pending{instance=~\"$node\"}",
+          "legendFormat": "{{instance}} writes waiting"
+        }
+      ],
+      "description": "Hooks held in the pen, and writes waiting for its group commit (past 1 000 the answer is 503 overload)."
+    },
+    {
+      "id": 44,
+      "type": "timeseries",
+      "title": "Refusals by kind",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 94
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (instance) (rate(ankusa_quarantine_full_total{instance=~\"$node\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} 503 quarantine_full"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (instance) (rate(ankusa_quarantine_rate_limited_total{instance=~\"$node\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} 429 quarantine_rate_limited"
+        }
+      ],
+      "description": "quarantine_full: the pen is at its cap (the critical alert fires after 5 minutes). quarantine_rate_limited: one source spent its bucket."
+    },
+    {
       "id": 35,
       "type": "row",
       "title": "Node (alerts: node-unready, memory-growth, metrics-cardinality runbooks)",
@@ -1991,7 +2337,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 85
+        "y": 102
       },
       "panels": []
     },
@@ -2007,7 +2353,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 86
+        "y": 103
       },
       "fieldConfig": {
         "defaults": {
@@ -2067,7 +2413,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 86
+        "y": 103
       },
       "fieldConfig": {
         "defaults": {
@@ -2127,7 +2473,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 86
+        "y": 103
       },
       "fieldConfig": {
         "defaults": {

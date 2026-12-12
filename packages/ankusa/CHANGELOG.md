@@ -33,6 +33,19 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 
 ### Added
 
+- **Alerts, runbooks and panels for the quarantine pen, rate-limit refusals and
+  a degraded fleet limiter.** A new gauge, `ankusa_quarantine_max_bytes` (the
+  configured `quarantine.max_bytes`, from `[:ankusa, :quarantine, :state]`,
+  whose `max_bytes` measurement `Quarantine.held/1` now returns), so the pen's
+  fill ratio is one division. `deploy/monitoring/prometheus-rules.yaml` gains
+  the group `ankusa.admission`: `AnkusaQuarantineNearFull` (over 80 % for
+  15 minutes), `AnkusaQuarantineRefusing` (`503 quarantine_full` for 5 minutes),
+  `AnkusaRateLimitedRatioHigh` (a fifth of a node's requests `429 rate_limited`
+  for 15 minutes) and `AnkusaFleetLimiterDegraded` (a node answering a fleet
+  kind alone for 10 minutes), each with a `promtool` unit test. New runbooks
+  `docs/runbooks/quarantine-full.md` and `fleet-limiter.md`; `tenant-overload.md`
+  covers the ratio. The dashboard gains a Quarantine row and two Tenants panels
+  (tenants refused with `429 rate_limited`, the fleet limiter's state).
 - `bench/quarantine_purge_bench.exs`, self-asserting: with 50 000 entries in the
   pen, `held/1` p99 under 1 ms, and 500 `put/3` beside a purge looping over the
   whole pen all `:ok` with p99 under 50 ms; the counts stay exact across a

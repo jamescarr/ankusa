@@ -153,6 +153,77 @@ groups:
             label the node runs with metrics.detail: none.
           runbook_url: https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/tenant-overload.md
 
+  # Admission: what refuses or holds a hook before the ack path, by policy rather
+  # than by failure (the quarantine pen, the tenant rate limit, the fleet limiter).
+  - name: ankusa.admission
+    rules:
+      - alert: AnkusaQuarantineNearFull
+        expr: ankusa_quarantine_bytes / ankusa_quarantine_max_bytes > 0.8
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }}'s quarantine pen is {{ $value | humanizePercentage }} full"
+          description: >-
+            The quarantine pen of Ankusa instance {{ $labels.exported_instance }} on
+            {{ $labels.instance }} has held more than 80 % of quarantine.max_bytes for 15 minutes.
+            At the cap every hook that fails verification on an on_verify_failure: quarantine
+            source is refused with 503 quarantine_full instead of being held.
+          runbook_url: https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/quarantine-full.md
+
+      - alert: AnkusaQuarantineRefusing
+        expr: |
+          sum by (job, instance, exported_instance) (
+            rate(ankusa_quarantine_full_total[5m])
+          ) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} refuses hooks with 503 quarantine_full: its quarantine pen is full"
+          description: >-
+            The quarantine pen of Ankusa instance {{ $labels.exported_instance }} on
+            {{ $labels.instance }} is at quarantine.max_bytes and has refused hooks that failed
+            verification for 5 minutes. Providers retry the 503s; a hook a bad secret rotation
+            sent is no longer kept for release once its provider gives up.
+          runbook_url: https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/quarantine-full.md
+
+      - alert: AnkusaRateLimitedRatioHigh
+        expr: |
+          sum by (job, instance, exported_instance) (
+            rate(ankusa_ingest_requests_total{outcome="rate_limited"}[5m])
+          )
+          /
+          sum by (job, instance, exported_instance) (
+            rate(ankusa_ingest_requests_total[5m])
+          )
+          > 0.2
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} refuses {{ $value | humanizePercentage }} of hooks with 429 rate_limited"
+          description: >-
+            For 15 minutes more than a fifth of the requests Ankusa instance
+            {{ $labels.exported_instance }} on {{ $labels.instance }} answered were 429 rate_limited.
+            One tenant over its limit rarely moves the node's ratio this far: a rate_limits.default
+            set too low, or a fleet limiter counting on this node alone, refuses many.
+          runbook_url: https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/tenant-overload.md
+
+      - alert: AnkusaFleetLimiterDegraded
+        expr: max by (job, instance, exported_instance, kind) (ankusa_fleet_limiter_degraded) == 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} cannot reach fleet.store for {{ $labels.kind }} and answers alone"
+          description: >-
+            For 10 minutes {{ $labels.instance }} has answered {{ $labels.kind }} from its own
+            limiter and dedupe index instead of fleet.store. No hook is refused for it, but N nodes
+            admit N times a tenant's limit, and a retry that lands on another node can be a second
+            hook.
+          runbook_url: https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/fleet-limiter.md
+
   - name: ankusa.delivery
     rules:
       - alert: AnkusaDeliveryLatencySLOBreach

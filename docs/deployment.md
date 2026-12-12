@@ -776,7 +776,7 @@ What to alert on ships in the repository, and is checked in CI
 
 | File | What |
 | --- | --- |
-| [`deploy/monitoring/prometheus-rules.yaml`](https://github.com/jamescarr/ankusa/blob/main/deploy/monitoring/prometheus-rules.yaml) | 22 alerts: one per row of the [SLO table](architecture.md#slis-and-slos), plus ack error ratio, open breakers, a growing or full DLQ, a stale backup, a low disk, store write failures, a failure domain down, intake log failures, one tenant's `429`s |
+| [`deploy/monitoring/prometheus-rules.yaml`](https://github.com/jamescarr/ankusa/blob/main/deploy/monitoring/prometheus-rules.yaml) | 26 alerts: one per row of the [SLO table](architecture.md#slis-and-slos), plus ack error ratio, open breakers, a growing or full DLQ, a stale backup, a low disk, store write failures, a failure domain down, intake log failures, one tenant's `429`s, a node's share of `429 rate_limited`, a quarantine pen filling or refusing, a fleet limiter answering alone |
 | [`deploy/monitoring/prometheus-rules.test.yaml`](https://github.com/jamescarr/ankusa/blob/main/deploy/monitoring/prometheus-rules.test.yaml) | `promtool test rules` cases: each alert fires on the failure's series and stays quiet on normal ones |
 | [`deploy/monitoring/grafana/ankusa.json`](https://github.com/jamescarr/ankusa/blob/main/deploy/monitoring/grafana/ankusa.json) | a Grafana dashboard (import it, pick the Prometheus data source, pick nodes) |
 | [`docs/runbooks/`](https://github.com/jamescarr/ankusa/tree/main/docs/runbooks) | one page per alert family: symptom, metric, action, verification; every alert's `runbook_url` |
