@@ -406,10 +406,11 @@ The always-on tests cover:
   source's bucket never pass its `burst`, and with the pen suspended 1 000
   writes wait (`pending`) and the 1 001st is `503 overload` that counts nothing,
   after which every waiting write lands and the pen's byte count is the sum of
-  its entries' sizes. `bench/quarantine_bench.exs` (self-asserting, not in the
-  gate) paces 5 000 forged hooks/s over 500 sources for 10 s and exits 1 unless
-  their p99 ack latency is under 50 ms, a clean source's p99 beside them is
-  within 2× of its solo p99 (or under 25 ms), and the byte count is exact.
+  its entries' sizes. `bench/quarantine_bench.exs` (self-asserting; run by
+  `mise run bench:tenants` and by CI's `bench-tenant` job) paces 5 000 forged
+  hooks/s over 500 sources for 10 s and exits 1 unless their p99 ack latency
+  is under 50 ms, a clean source's p99 beside them is within 2× of its solo
+  p99 (or under 25 ms), and the byte count is exact.
   The pen's entry count is a counter like its bytes: a refused write gives both
   back, a restart counts both back from the store, `held/1` and a purge that
   finds nothing answer while the pen process is suspended, and an entry a
@@ -417,8 +418,9 @@ The always-on tests cover:
   given back twice; `DELETE /v1/quarantine` says `"more": true` once its scan
   has examined 100 000 entries without finding `limit` or the end.
   `bench/quarantine_purge_bench.exs` (self-asserting; `MIX_ENV=test mix run
-  bench/quarantine_purge_bench.exs`) fills the pen with 50 000 entries
-  (`ENTRIES`) and exits 1 unless `held/1` answers in under 1 ms at p99 with a
+  bench/quarantine_purge_bench.exs`, and run by `mise run bench:tenants` and by
+  CI's `bench-tenant` job) fills the pen with 50 000 entries (`ENTRIES`) and
+  exits 1 unless `held/1` answers in under 1 ms at p99 with a
   fold's counts, 500 `put/3` at 100 a second beside a purge looping over the
   whole pen all answer `:ok` with p99 under 50 ms, a selective purge leaves the
   counts equal to the remaining summaries, and a restart keeps them.
@@ -612,9 +614,10 @@ The always-on tests cover:
   what it claims, and `ankusa_dispatch_tenant_inflight` reports it and then
   reports 0. The new keys' ranges are in `config_test.exs`.
   `bench/tenant_fairness_bench.exs`
-  (`MIX_ENV=test mix run bench/tenant_fairness_bench.exs`, not part of
-  `bench:gate`) runs the same 99:1 load through the edge and prints both
-  tenants' p99.
+  (`MIX_ENV=test mix run bench/tenant_fairness_bench.exs`; run by
+  `mise run bench:tenants` and by CI's `bench-tenant` job) runs the same 99:1
+  load through the edge, prints both tenants' p99 and exits 1 past the same
+  bounds.
 - **Tenant erase** (`tenant_test.exs`, `tenant_s3_integration_test.exs`):
   `erase leaves no trace` fills a tenant and its neighbour with sources, routes,
   an override, delivery rows in every state, held hooks, dedupe keys and claim
@@ -1674,8 +1677,9 @@ block has to be measured again, in the same PR.
 documented in the script's header.
 
 [`bench/tenant_fairness_bench.exs`](https://github.com/jamescarr/ankusa/blob/main/packages/ankusa/bench/tenant_fairness_bench.exs)
-is the fairness bench of TEN-3, run by hand: it prints a light tenant's p99
-delivery lag alone and beside a tenant at 99 times its load whose sink is slow,
+is the fairness bench of TEN-3, one of the scripts `mise run bench:tenants`
+runs (below): it prints a light tenant's p99 delivery lag alone and beside a
+tenant at 99 times its load whose sink is slow,
 and the heavy tenant's peak claimed rows and running attempts, and exits 1 if
 the light tenant's p99 is more than 2× its solo p99 (or over 25 ms) or the
 heavy tenant passes its window.
@@ -1703,10 +1707,15 @@ the full 10 000-key budget, `error_class=throttled`), and for every tenant
 index at once with it (`Ankusa.Queue.dead/2` directly, `TENANTS=8` is the
 bound), and exits 1 unless every case's p99 is under 100 ms.
 
-`mise run bench:tenants` runs four self-asserting scripts, with no
-baseline entry (the fourth, [`bench/intake_bench.exs`](https://github.com/jamescarr/ankusa/blob/main/packages/ankusa/bench/intake_bench.exs), is under [Dual commit](#dual-commit-wal-type-dual)) —
-`mise run bench:gate` runs them too, before the matrix, unless
-`BENCH_SKIP_TENANTS=1` (which only CI sets, below):
+`mise run bench:tenants` runs seven self-asserting scripts, with no baseline
+entry, in this order: gauges, dispatch tick, intake, tenant fairness,
+quarantine, quarantine purge, routes. Four are described elsewhere:
+[`bench/intake_bench.exs`](https://github.com/jamescarr/ankusa/blob/main/packages/ankusa/bench/intake_bench.exs)
+under [Dual commit](#dual-commit-wal-type-dual),
+`bench/tenant_fairness_bench.exs` above, and `bench/quarantine_bench.exs` and
+`bench/quarantine_purge_bench.exs` under the Edge item of
+[the core suite](#ankusa-core-mix-test). `mise run bench:gate` runs them too,
+before the matrix, unless `BENCH_SKIP_TENANTS=1` (which only CI sets, below):
 [`bench/gauges_bench.exs`](https://github.com/jamescarr/ankusa/blob/main/packages/ankusa/bench/gauges_bench.exs)
 times `Ankusa.Metrics.Gauges.measure/1` and
 [`bench/dispatch_tick_bench.exs`](https://github.com/jamescarr/ankusa/blob/main/packages/ankusa/bench/dispatch_tick_bench.exs)
