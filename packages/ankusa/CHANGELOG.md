@@ -37,6 +37,17 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
   pen, `held/1` p99 under 1 ms, and 500 `put/3` beside a purge looping over the
   whole pen all `:ok` with p99 under 50 ms; the counts stay exact across a
   purge and a restart.
+- `mise run bench:tenants` (CI's `bench-tenant` job) also runs
+  `bench/tenant_fairness_bench.exs`, `bench/quarantine_bench.exs` and
+  `bench/quarantine_purge_bench.exs`, so the tenant isolation they assert is
+  checked on every hot-path change.
+
+### Fixed
+
+- `bench/tenant_fairness_bench.exs` stops its two instances before the VM
+  exits; with the heavy tenant's backlog still dispatching, the exit could abort
+  in RocksDB's teardown (`pthread lock: Invalid argument`, status 134) after the
+  bench printed `PASS`.
 
 ## [0.8.0] - 2026-12-04
 
