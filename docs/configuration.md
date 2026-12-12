@@ -2106,7 +2106,9 @@ call at all for `breaker_open_ms`; then one probe call decides whether it closes
 alone, `ankusa_fleet_limiter_degraded{kind="rate_limit"|"dedupe"}` is `1` and a
 warning is logged at most once a minute. In that mode N nodes admit N × the
 limit again, and a retry on another node can be a second hook, which the consumer
-collapses on the `idempotency_key`.
+collapses on the `idempotency_key`. After 10 minutes of it the shipped
+`AnkusaFleetLimiterDegraded` alert fires
+([runbook](https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/fleet-limiter.md)).
 
 Settling the claims is bounded too: at most 50 000 outcomes wait for the next
 batch; one more is dropped (`ankusa_fleet_settle_dropped_total{reason}`), which

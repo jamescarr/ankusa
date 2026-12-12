@@ -186,6 +186,125 @@ tests:
               description: "One tenant has used its whole share of the batchers on node-a:4002 for 10 minutes. Other tenants are unaffected; this one is being refused. Without a tenant_id label the node runs with metrics.detail: none."
               runbook_url: "https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/tenant-overload.md"
 
+  - name: "quarantine: a pen over 80 % of its cap for 15 minutes, not one at half"
+    interval: 1m
+    input_series:
+      - series: "ankusa_quarantine_bytes{job=\"ankusa\",instance=\"node-a:4002\",exported_instance=\"default\"}"
+        values: "939524096x40"
+      - series: "ankusa_quarantine_max_bytes{job=\"ankusa\",instance=\"node-a:4002\",exported_instance=\"default\"}"
+        values: "1073741824x40"
+      - series: "ankusa_quarantine_bytes{job=\"ankusa\",instance=\"node-b:4002\",exported_instance=\"default\"}"
+        values: "500000000x40"
+      - series: "ankusa_quarantine_max_bytes{job=\"ankusa\",instance=\"node-b:4002\",exported_instance=\"default\"}"
+        values: "1073741824x40"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AnkusaQuarantineNearFull
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: AnkusaQuarantineNearFull
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              job: "ankusa"
+              instance: "node-a:4002"
+              exported_instance: "default"
+            exp_annotations:
+              summary: "node-a:4002's quarantine pen is 87.5% full"
+              description: "The quarantine pen of Ankusa instance default on node-a:4002 has held more than 80 % of quarantine.max_bytes for 15 minutes. At the cap every hook that fails verification on an on_verify_failure: quarantine source is refused with 503 quarantine_full instead of being held."
+              runbook_url: "https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/quarantine-full.md"
+      - eval_time: 20m
+        alertname: AnkusaQuarantineRefusing
+        exp_alerts: []
+
+  - name: "quarantine: a pen refusing hooks for 5 minutes pages; an old refusal does not"
+    interval: 1m
+    input_series:
+      - series: "ankusa_quarantine_full_total{job=\"ankusa\",instance=\"node-a:4002\",exported_instance=\"default\",source_id=\"stripe\",tenant_id=\"acme\"}"
+        values: "0+120x30"
+      - series: "ankusa_quarantine_full_total{job=\"ankusa\",instance=\"node-b:4002\",exported_instance=\"default\",source_id=\"stripe\",tenant_id=\"acme\"}"
+        values: "3x30"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: AnkusaQuarantineRefusing
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: AnkusaQuarantineRefusing
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+              job: "ankusa"
+              instance: "node-a:4002"
+              exported_instance: "default"
+            exp_annotations:
+              summary: "node-a:4002 refuses hooks with 503 quarantine_full: its quarantine pen is full"
+              description: "The quarantine pen of Ankusa instance default on node-a:4002 is at quarantine.max_bytes and has refused hooks that failed verification for 5 minutes. Providers retry the 503s; a hook a bad secret rotation sent is no longer kept for release once its provider gives up."
+              runbook_url: "https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/quarantine-full.md"
+      - eval_time: 15m
+        alertname: AnkusaQuarantineNearFull
+        exp_alerts: []
+
+  - name: "rate limit: a quarter of a node's requests refused with 429 rate_limited for 15 minutes"
+    interval: 1m
+    input_series:
+      - series: "ankusa_ingest_requests_total{job=\"ankusa\",instance=\"node-a:4002\",exported_instance=\"default\",tenant_id=\"acme\",outcome=\"committed\"}"
+        values: "0+75x40"
+      - series: "ankusa_ingest_requests_total{job=\"ankusa\",instance=\"node-a:4002\",exported_instance=\"default\",tenant_id=\"acme\",outcome=\"rate_limited\"}"
+        values: "0+15x40"
+      - series: "ankusa_ingest_requests_total{job=\"ankusa\",instance=\"node-a:4002\",exported_instance=\"default\",tenant_id=\"beta\",outcome=\"rate_limited\"}"
+        values: "0+10x40"
+      - series: "ankusa_ingest_requests_total{job=\"ankusa\",instance=\"node-b:4002\",exported_instance=\"default\",tenant_id=\"acme\",outcome=\"committed\"}"
+        values: "0+90x40"
+      - series: "ankusa_ingest_requests_total{job=\"ankusa\",instance=\"node-b:4002\",exported_instance=\"default\",tenant_id=\"acme\",outcome=\"rate_limited\"}"
+        values: "0+10x40"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AnkusaRateLimitedRatioHigh
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: AnkusaRateLimitedRatioHigh
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              job: "ankusa"
+              instance: "node-a:4002"
+              exported_instance: "default"
+            exp_annotations:
+              summary: "node-a:4002 refuses 25% of hooks with 429 rate_limited"
+              description: "For 15 minutes more than a fifth of the requests Ankusa instance default on node-a:4002 answered were 429 rate_limited. One tenant over its limit rarely moves the node's ratio this far: a rate_limits.default set too low, or a fleet limiter counting on this node alone, refuses many."
+              runbook_url: "https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/tenant-overload.md"
+      - eval_time: 30m
+        alertname: AnkusaTenantOverload
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: AnkusaAckErrorRatioHigh
+        exp_alerts: []
+
+  - name: "fleet limiter: a kind answered alone for 10 minutes, not one still shared"
+    interval: 1m
+    input_series:
+      - series: "ankusa_fleet_limiter_degraded{job=\"ankusa\",instance=\"node-a:4002\",exported_instance=\"default\",kind=\"rate_limit\"}"
+        values: "0x3 1x30"
+      - series: "ankusa_fleet_limiter_degraded{job=\"ankusa\",instance=\"node-a:4002\",exported_instance=\"default\",kind=\"dedupe\"}"
+        values: "0x33"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: AnkusaFleetLimiterDegraded
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: AnkusaFleetLimiterDegraded
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              job: "ankusa"
+              instance: "node-a:4002"
+              exported_instance: "default"
+              kind: "rate_limit"
+            exp_annotations:
+              summary: "node-a:4002 cannot reach fleet.store for rate_limit and answers alone"
+              description: "For 10 minutes node-a:4002 has answered rate_limit from its own limiter and dedupe index instead of fleet.store. No hook is refused for it, but N nodes admit N times a tenant's limit, and a retry that lands on another node can be a second hook."
+              runbook_url: "https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/fleet-limiter.md"
+
   - name: "delivery latency: p99 above 5 s for a sink that is delivering"
     interval: 1m
     input_series:

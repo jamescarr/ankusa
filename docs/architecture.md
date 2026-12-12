@@ -520,7 +520,7 @@ dispatch reports its scheduler on every housekeeping tick, so `/metrics`
 carries `ankusa_store_hooks`, `ankusa_queue_pending` / `_scheduled` /
 `_inflight` / `_dead` / `_archive_pending`, `ankusa_queue_oldest_due_age_seconds`,
 `ankusa_tenants`, `ankusa_tenant_pending{tenant}` (the 100 tenants with the
-most first attempts waiting), `ankusa_quarantine_bytes`, `ankusa_quarantine_pending`, `ankusa_disk_free_bytes`,
+most first attempts waiting), `ankusa_quarantine_bytes` against `ankusa_quarantine_max_bytes`, `ankusa_quarantine_pending`, `ankusa_disk_free_bytes`,
 `ankusa_dispatch_running` / `_claimed` / `_runnable` / `_active_tenants`,
 `ankusa_dispatch_tenant_inflight{tenant}` (the claimed rows of the 100 tenants
 holding the most, against their windows), `ankusa_sources_without_dedupe` (the
@@ -598,7 +598,9 @@ The alerts that fire on the series above ship in the repository, not as prose:
 has one alert per row of the SLO table (its `slo` annotation repeats the row),
 plus ack error ratio, an open breaker, a growing dead-letter queue, a stale
 backup, a low disk, store write failures, a failure domain going down (`ankusa_instance_subtree_down_total`),
-intake log failures and one tenant's `429 tenant_overload`. Every alert's
+intake log failures, one tenant's `429 tenant_overload`, a node's share of
+`429 rate_limited`, a quarantine pen filling or refusing with `503 quarantine_full`
+and a fleet limiter answering alone (`ankusa_fleet_limiter_degraded`). Every alert's
 `runbook_url` names a page in
 [`docs/runbooks/`](https://github.com/jamescarr/ankusa/tree/main/docs/runbooks)
 (symptom, metric, action, verification), and
