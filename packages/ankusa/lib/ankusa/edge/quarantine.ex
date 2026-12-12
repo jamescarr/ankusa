@@ -193,9 +193,9 @@ defmodule Ankusa.Edge.Quarantine do
   end
 
   @doc """
-  Tell the pen that `entries` entries holding `bytes` left it outside `purge/4`
-  and the retention sweep: a release or an erase deleted them. A no-op when the
-  pen is not running on this node.
+  Tell the pen that `entries` entries holding `bytes` left it: a purge, a
+  release, an erase or the retention sweep deleted them. A no-op when the pen is
+  not running on this node.
   """
   @spec released(atom(), non_neg_integer(), non_neg_integer()) :: :ok
   def released(_instance, 0, 0), do: :ok
@@ -211,9 +211,10 @@ defmodule Ankusa.Edge.Quarantine do
   Delete up to `limit` entries matching `filter`, oldest first, in one synced
   batch together with the purge's audit row (`quarantine.purge`, with the
   filter, the count and the bytes as its `detail`). Returns how many went, the
-  bytes they held, and `more`: `true` when the call examined #{100_000} entries
-  without finding `limit` matches or reaching the end of the range, so later
-  entries may match; a call with a later `since` reaches them.
+  bytes they held, and `more`: `true` when the call examined
+  #{@purge_max_scan} entries without finding `limit` matches or reaching the end
+  of the range, so later entries may match; a call with a later `since` reaches
+  them.
 
   The scan runs in the caller; only the delete goes through the pen
   (`purge_commit/4`), so a purge never holds up the pen's writes for longer than
