@@ -294,14 +294,20 @@ defmodule Ankusa.Edge.Quarantine do
 
   @doc """
   What the pen holds: `bytes` (the count the `max_bytes` cap is enforced
-  against), `entries` and `pending` (writes waiting for the pen's disk write).
-  Three reads of the pen's counters in the caller: no scan, no call to the pen.
-  A pen that is not running (its tables went with it) is
-  `{:error, :store_unavailable}`.
+  against), `entries` and `pending` (writes waiting for the pen's disk write),
+  beside `max_bytes`, the configured `quarantine.max_bytes` (so a gauge can
+  show how full the pen is). Three reads of the pen's counters in the caller
+  and the instance's config: no scan, no call to the pen. A pen that is not
+  running (its tables went with it) is `{:error, :store_unavailable}`.
   """
   @spec held(atom()) ::
           {:ok,
-           %{bytes: non_neg_integer(), entries: non_neg_integer(), pending: non_neg_integer()}}
+           %{
+             bytes: non_neg_integer(),
+             entries: non_neg_integer(),
+             pending: non_neg_integer(),
+             max_bytes: pos_integer()
+           }}
           | {:error, :store_unavailable}
   def held(instance) do
     counters = counters_table(instance)
@@ -310,7 +316,8 @@ defmodule Ankusa.Edge.Quarantine do
      %{
        bytes: :ets.lookup_element(counters, :bytes, 2),
        entries: :ets.lookup_element(counters, :entries, 2),
-       pending: :ets.lookup_element(counters, :pending, 2)
+       pending: :ets.lookup_element(counters, :pending, 2),
+       max_bytes: Ankusa.config(instance).quarantine.max_bytes
      }}
   rescue
     ArgumentError -> {:error, :store_unavailable}

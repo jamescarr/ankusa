@@ -1707,7 +1707,8 @@ source's tokens:
 - A cap on the pen's total bytes, `max_bytes` (default 1 GiB). A hook that
   would cross it is refused with `503 quarantine_full` and `Retry-After: 60`.
   A full pen refuses new hooks; it never evicts one it already answered `202`
-  for. It clears only when an operator releases or purges entries.
+  for. It clears only when an operator releases or purges entries
+  ([runbook](https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/quarantine-full.md)).
 
 The byte cap is shared, though. One flooding source can fill it — a burst of
 100 bodies of up to `max_body_bytes`, then 20 a second — and from then on every
@@ -1742,7 +1743,7 @@ process of its own.
 | --- | --- |
 | Cap | 1 000 writes waiting for the pen's group commit (queued or in the group being committed), plus the per-source bucket and `max_bytes` above |
 | Sweep | a source's bucket row is deleted once it is full again (every 60 s); a write leaves the count when the pen has answered it |
-| Metric | `ankusa_quarantine_pending` (writes waiting), `ankusa_quarantine_bytes`, `ankusa_quarantine_entries`: all three read from counters the pen keeps (a write, a purge, a release and the retention sweep update them), never from a scan |
+| Metric | `ankusa_quarantine_pending` (writes waiting), `ankusa_quarantine_bytes`, `ankusa_quarantine_entries`: all three read from counters the pen keeps (a write, a purge, a release and the retention sweep update them), never from a scan; `ankusa_quarantine_max_bytes` is the cap they are compared with. `AnkusaQuarantineNearFull` warns above 80 % of it for 15 minutes and `AnkusaQuarantineRefusing` pages once `503 quarantine_full` has gone on for 5 |
 | Refusal | the 1 001st waiting write is `503 overload` with `Retry-After: 1`, and spends no token and no bytes; a write the pen does not answer within 5 s is `503 store_unavailable` (it may still land afterwards, so it keeps its token and its bytes counted) |
 
 **Inspect** with `GET /v1/quarantine` on the admin port (newest first, no

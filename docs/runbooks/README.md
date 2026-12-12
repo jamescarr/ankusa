@@ -15,6 +15,8 @@ The dashboard is [`deploy/monitoring/grafana/ankusa.json`](https://github.com/ja
 | [store-write-failed](store-write-failed.md) | `AnkusaStoreWriteFailures`, `AnkusaStoreUnavailable` | the store failing writes, or closed |
 | [node-unready](node-unready.md) | `AnkusaSubtreeDown` | a failure domain out of restart budget; reading `/ready` |
 | [intake-down](intake-down.md) | `AnkusaIntakeFailures`, `AnkusaIntakeNotReady`, `AnkusaIntakeReconcileStuck` | the intake log of `wal.type: dual` |
-| [tenant-overload](tenant-overload.md) | `AnkusaTenantOverload` | one tenant refused with `429 tenant_overload` |
+| [tenant-overload](tenant-overload.md) | `AnkusaTenantOverload`, `AnkusaRateLimitedRatioHigh` | one tenant refused with `429 tenant_overload`; a fifth of a node's hooks refused with `429 rate_limited` |
+| [quarantine-full](quarantine-full.md) | `AnkusaQuarantineNearFull`, `AnkusaQuarantineRefusing` | the quarantine pen filling, or full and refusing with `503 quarantine_full` |
+| [fleet-limiter](fleet-limiter.md) | `AnkusaFleetLimiterDegraded` | a node answering its fleet rate limits or dedupe alone, without `fleet.store` |
 | [memory-growth](memory-growth.md) | `AnkusaMemoryGrowth` | the VM's memory climbing |
 | [metrics-cardinality](metrics-cardinality.md) | `AnkusaMetricsSeriesOverBudget` | more than 10 000 series on a node |

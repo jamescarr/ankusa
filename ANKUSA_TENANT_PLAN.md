@@ -51,7 +51,7 @@ Settled with the owner on 2026-12-08. A bullet does not reopen them.
   *Proof:* `mise run bench:tenants > /tmp/bench-tenants.log 2>&1; echo "exit=$?"; grep -c '^==> bench/' /tmp/bench-tenants.log` → `exit=0`, then `7` (six from the array, one for `routes_bench.exs`).
   *Anchors:* `.mise/tasks/bench/tenants`, `packages/ankusa/bench/tenant_fairness_bench.exs:1-20`, `packages/ankusa/bench/quarantine_bench.exs:1-28`, `docs/testing.md:409-412,602-605`, `.github/workflows/ci.yml` (`bench-tenant`).
 
-- [ ] **OBS-1 — Alerts, runbooks and panels for the pen, rate-limit refusals and a degraded fleet limiter** (after: 2)
+- [x] **OBS-1 — Alerts, runbooks and panels for the pen, rate-limit refusals and a degraded fleet limiter** (after: 2)
   *Why:* `deploy/monitoring/prometheus-rules.yaml` has no rule that reads `ankusa_quarantine_*`, `outcome="rate_limited"` or `ankusa_fleet_limiter_degraded` (`rg -n 'fleet|quarantine|rate_limit' deploy/monitoring/prometheus-rules.yaml` matches only the header comment), `docs/runbooks/` has no page for a full pen, and the dashboard's only tenant panels are the three in the Tenants row. A pen refusing hooks with `503 quarantine_full`, a default limit refusing a fifth of a node's traffic and a fleet counting limits per node are all silent today.
   *Change:*
   - `Quarantine.held/1` also returns `max_bytes` (the configured `quarantine.max_bytes`); `Ankusa.Metrics.gauges/1` gains `{"ankusa.quarantine.max_bytes", [:ankusa, :quarantine, :state], :max_bytes, :byte}` after the `ankusa.quarantine.pending` entry; `Ankusa.Telemetry`'s row for `[:ankusa, :quarantine, :state]` lists `:bytes`, `:entries`, `:pending`, `:max_bytes`.

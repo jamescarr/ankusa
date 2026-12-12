@@ -43,7 +43,7 @@ defmodule Ankusa.Telemetry do
   | `[:ankusa, :store, :unavailable]` | `:seconds` (how long the store has been closed; `0` at boot and once open again) | `:instance`, `:class` (why the open failed, `:none` once open) |
   | `[:ankusa, :queue, :state]` | `:pending` (first attempts waiting), `:scheduled` (retries waiting), `:inflight`, `:dead`, `:archive_pending`, `:claim_leases` (claim packs leased to live or just-reclaimed hooks), `:lanes` (busy ordering lanes: a head due or claimed), `:lanes_blocked` (lane heads waiting out a retry or a breaker park), `:tenants`, `:oldest_due_age_ms` | `:instance` |
   | `[:ankusa, :tenant, :state]` | `:pending` (one event per tenant of the top 100 by pending) | `:instance`, `:tenant` |
-  | `[:ankusa, :quarantine, :state]` | `:bytes`, `:entries` | `:instance` |
+  | `[:ankusa, :quarantine, :state]` | `:bytes`, `:entries`, `:pending`, `:max_bytes` (the configured `quarantine.max_bytes`) | `:instance` |
   | `[:ankusa, :disk, :state]` | `:free_bytes`, `:total_bytes` | `:instance` |
   | `[:ankusa, :http, :state]` | `:pools` (outbound HTTP connection pools open in `Ankusa.HttpClient.Pools`) | `:instance` |
   | `[:ankusa, :vm, :state]` | `:memory_bytes` (`:erlang.memory(:total)`; the VM is the node's, every instance in it reports the same value) | `:instance`. `ankusa_vm_memory_bytes` |
