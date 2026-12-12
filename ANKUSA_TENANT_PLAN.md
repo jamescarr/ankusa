@@ -23,7 +23,7 @@ Settled with the owner on 2026-12-08. A bullet does not reopen them.
 
 ## Checklist
 
-- [ ] **ADR-1 — ADR 0007: tenant quotas, policy quarantine and suspension** [lite]
+- [x] **ADR-1 — ADR 0007: tenant quotas, policy quarantine and suspension** [lite]
   *Why:* ground rule 14: four new store key families, a per-tenant share of the pen (the isolation model) and three new ingest answers need a record before code. Bullets 6–27 build to it.
   *Change:* create `docs/adr/0007-tenant-quotas-and-policy-quarantine.md` with the text in the fenced block under "1. ADR 0007" in Bullet details, verbatim, with `YYYY-MM-DD` replaced by the day the PR merges; add its row to the table in `docs/adr/README.md` (decision cell: `a period quota and a hold share on a tenant limit, exact per-tenant counters checkpointed beside the ack path, a tenant-keyed policy class in the quarantine pen released without re-verification, suspension, the split override rows and their rollback boundary, and the fleet layout in Redis`). No code. If `0007` is taken on main when the PR opens, use the next free number in the file name and title and add the header line `- Referred to as ADR 0007 in ANKUSA_TENANT_PLAN.md`; later bullets find it by its slug.
   *Done when:* the ADR is on the default branch with exactly the sections `Context`, `Decision`, `Consequences` and `Proof`, `docs/adr/README.md` lists it, and the documentation site builds with it.
