@@ -159,11 +159,19 @@ defmodule Bench.TenantDrill do
   @doc """
   The `{tenant_id, hook_id, replay_id}` the recording sink has delivered for
   this instance, in delivery order, once dispatch has been quiet for 200 ms
-  (nothing pending or in flight, nothing new delivered), 5 s at most.
+  (nothing pending or in flight, nothing new delivered). Raises when dispatch
+  is not quiet within 5 s, so a case never asserts on a list still growing.
   """
   def delivered(config) do
-    settle(config.instance, System.monotonic_time(:millisecond) + @settle_ms, nil, nil)
-    deliveries(config.instance)
+    case settle(config.instance, System.monotonic_time(:millisecond) + @settle_ms, nil, nil) do
+      :ok ->
+        deliveries(config.instance)
+
+      :timeout ->
+        raise "dispatch was not quiet within #{@settle_ms} ms: queue counters " <>
+                "#{inspect(queue_counters(config.instance))}, " <>
+                "#{length(deliveries(config.instance))} delivered"
+    end
   end
 
   @doc "How many of `tenant`'s hooks the store holds."
@@ -288,9 +296,16 @@ defmodule Bench.TenantDrill do
   end
 
   defp idle?(instance) do
-    case Ankusa.Queue.Deliveries.Counters.read(instance, 0) do
-      {:ok, %{pending: pending, inflight: inflight}} -> pending <= 0 and inflight <= 0
+    case queue_counters(instance) do
+      %{pending: pending, inflight: inflight} -> pending <= 0 and inflight <= 0
       {:error, _} -> false
+    end
+  end
+
+  defp queue_counters(instance) do
+    case Ankusa.Queue.Deliveries.Counters.read(instance, 0) do
+      {:ok, counters} -> Map.take(counters, [:pending, :inflight])
+      {:error, _} = error -> error
     end
   end
 

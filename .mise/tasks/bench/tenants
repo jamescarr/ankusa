@@ -42,6 +42,9 @@ benches=(
   quarantine_purge_bench
   tenant_policy_drill
 )
+# Every case of the drill: a `CASE` left in the caller's environment would
+# narrow it to some and still exit 0.
+unset CASE
 for bench in "${benches[@]}"; do
   echo "==> bench/$bench.exs"
   MIX_ENV=test mix run "bench/$bench.exs"
