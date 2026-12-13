@@ -64,6 +64,17 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 - `bench/quarantine_giveback_bench.exs`, self-asserting: the pen's counts equal
   a fold of its entries after a delete whose caller was killed, a purge, a
   tenant erase and a restart.
+- `mise run bench:tenants` (CI's `bench-tenant` job) also runs
+  `bench/tenant_fairness_bench.exs`, `bench/quarantine_bench.exs` and
+  `bench/quarantine_purge_bench.exs`, so the tenant isolation they assert is
+  checked on every hot-path change.
+
+### Fixed
+
+- `bench/tenant_fairness_bench.exs` stops its two instances before the VM
+  exits; with the heavy tenant's backlog still dispatching, the exit could abort
+  in RocksDB's teardown (`pthread lock: Invalid argument`, status 134) after the
+  bench printed `PASS`.
 
 ## [0.8.0] - 2026-12-04
 

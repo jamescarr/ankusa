@@ -90,8 +90,8 @@ defmodule Bench.Fairness do
            }}
       )
 
-    {:ok, _sup} = Ankusa.Instance.start_link(config)
-    config
+    {:ok, sup} = Ankusa.Instance.start_link(config)
+    {sup, config}
   end
 
   def ingest(instance, source, tenant) do
@@ -161,8 +161,10 @@ solo_table = :ets.new(:solo, [:public, :set])
 mixed_table = :ets.new(:mixed, [:public, :set])
 atomics = :atomics.new(2, [])
 
-solo_config = Fairness.start(:fairness_solo, solo_table, :atomics.new(2, []), slow_ms)
-mixed_config = Fairness.start(:fairness_mixed, mixed_table, atomics, slow_ms)
+{solo_sup, solo_config} =
+  Fairness.start(:fairness_solo, solo_table, :atomics.new(2, []), slow_ms)
+
+{mixed_sup, mixed_config} = Fairness.start(:fairness_mixed, mixed_table, atomics, slow_ms)
 
 window = mixed_config.dispatch.tenants.default.max_inflight
 concurrency = mixed_config.dispatch.tenants.default.concurrency
@@ -239,6 +241,12 @@ failures =
   ]
   |> Enum.filter(&elem(&1, 0))
   |> Enum.map(&elem(&1, 1))
+
+# Stop both instances before the VM exits: the heavy tenant's backlog is still
+# being delivered, and a VM that exits with its stores open can abort in
+# RocksDB's teardown (`pthread lock: Invalid argument`, exit 134) after `PASS`.
+Supervisor.stop(mixed_sup)
+Supervisor.stop(solo_sup)
 
 case failures do
   [] ->
