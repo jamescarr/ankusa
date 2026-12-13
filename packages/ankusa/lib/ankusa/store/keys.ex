@@ -60,6 +60,11 @@ defmodule Ankusa.Store.Keys do
 
   def rate_limit(tenant) when is_binary(tenant), do: <<"r:", tenant::binary>>
 
+  # A tenant's quota count (`Ankusa.Edge.Quota`, ADR 0007 §3): the row of the
+  # window it last checkpointed, `<<1, period::8, id::64, counted_since::64,
+  # hooks::64, bytes::64, warned::8, refused::8>>`.
+  def quota_usage(tenant) when is_binary(tenant), do: <<"q:", tenant::binary>>
+
   # A source's revision: a per-subject counter (decimal) that outlives the
   # source's deletion, so a re-created source continues the count.
   def source_revision(tenant, name) when is_binary(tenant) and is_binary(name),
@@ -248,6 +253,7 @@ defmodule Ankusa.Store.Keys do
   end
 
   def decode_rate_limit(<<"r:", tenant::binary>>), do: tenant
+  def decode_quota_usage(<<"q:", tenant::binary>>), do: tenant
 
   # ── scan families and sentinels ───────────────────────────────────────────
 
@@ -286,6 +292,7 @@ defmodule Ankusa.Store.Keys do
     quarantine: %{cf: :quarantine, lo: <<?s>>, hi: <<?s, @ff8::binary>>},
     sources: %{cf: :default, lo: "s:", hi: <<"s:", 0xFF>>},
     rate_limits: %{cf: :default, lo: "r:", hi: <<"r:", 0xFF>>},
+    quota_usage: %{cf: :default, lo: "q:", hi: <<"q:", 0xFF>>},
     replays: %{cf: :default, lo: "j:", hi: <<"j:", 0xFF>>},
     source_revisions: %{cf: :default, lo: "v:", hi: <<"v:", 0xFF>>},
     audit: %{cf: :audit, lo: <<?a>>, hi: <<?a, @ff16::binary>>},

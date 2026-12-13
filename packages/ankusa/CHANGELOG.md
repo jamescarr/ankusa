@@ -59,6 +59,19 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 
 ### Added
 
+- **`Ankusa.Edge.Quota`: exact per-tenant counts over a UTC day, a UTC month or
+  until reset** (ADR 0007 §2–§3; nothing calls it yet). `charge/4` counts a
+  hook and its body bytes against a quota and refuses past `hooks` or `bytes`
+  with the wait to the window's end plus the tenant's own spread; concurrent
+  charges never pass the quota. `refund/2` and `settle/3` give a charge back,
+  `reset/4` clears a count in one audited batch (`quota.reset`), `usage/3`
+  reads it. The counts are checkpointed to the store every second (`q:<tenant>`,
+  a new additive key family; synced on stop), reloaded at boot, and a sweep
+  drops ended windows every minute. A tenant erase removes the tenant's count.
+  New gauges `ankusa_quota_rows`, `ankusa_quota_tenants_exceeded` and
+  `ankusa_quota_tenants_warning` (`[:ankusa, :quota, :state]`), and the
+  counter `ankusa_quota_checkpoint_failures_total`
+  (`[:ankusa, :quota, :checkpoint_failed]`).
 - **Alerts, runbooks and panels for the quarantine pen, rate-limit refusals and
   a degraded fleet limiter.** A new gauge, `ankusa_quarantine_max_bytes` (the
   configured `quarantine.max_bytes`, from `[:ankusa, :quarantine, :state]`,

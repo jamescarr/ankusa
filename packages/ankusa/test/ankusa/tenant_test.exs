@@ -13,7 +13,7 @@ defmodule Ankusa.TenantTest do
   alias Ankusa.Audit
   alias Ankusa.Audit.Context
   alias Ankusa.Dispatch.Pipeline
-  alias Ankusa.Edge.{Ingest, Quarantine, RateLimiter}
+  alias Ankusa.Edge.{Ingest, Quarantine, Quota, RateLimiter}
 
   alias Ankusa.{
     Envelope,
@@ -240,6 +240,7 @@ defmodule Ankusa.TenantTest do
             {:default, Keys.source(tenant, "retry")},
             {:default, Keys.source_revision(tenant, "billing")},
             {:default, Keys.rate_limit(tenant)},
+            {:default, Keys.quota_usage(tenant)},
             {:default, Keys.erase(tenant)},
             {:tenants, Keys.tenant_ord(tenant)},
             {:index, Keys.dedupe(tenant, "#{tenant}.billing", "evt-1")}
@@ -302,6 +303,12 @@ defmodule Ankusa.TenantTest do
       assert :ok = Quarantine.put(inst, envelope("acme", "acme.billing"), :bad_signature)
       assert :ok = Quarantine.put(inst, envelope("globex", "globex.orders"), :bad_signature)
 
+      # A quota count each, checkpointed to the store.
+      quota = %{period: :day, hooks: 100}
+      assert {:ok, _} = Quota.charge(inst, "acme", quota, 5)
+      assert {:ok, _} = Quota.charge(inst, "globex", quota, 7)
+      assert :ok = Quota.flush(inst)
+
       expires = System.system_time(:millisecond) + 3_600_000
 
       dedupe = fn tenant ->
@@ -337,6 +344,13 @@ defmodule Ankusa.TenantTest do
 
       assert {:ok, %{pending: 0, scheduled: 0, inflight: 0, bytes: 0}} =
                Queue.pending_for_tenant(inst, "acme")
+
+      # The quota counter forgot acme and kept the neighbour's count.
+      assert %{hooks: 0, counted_since: nil} = Quota.usage(inst, "acme", quota)
+      assert %{hooks: 1, bytes: 7} = Quota.usage(inst, "globex", quota)
+      assert :ok = Quota.flush(inst)
+      assert {:ok, _} = Store.get(inst, :default, Keys.quota_usage("globex"))
+      assert leftovers(inst, "acme", ord) == []
 
       # The pen counts only the neighbour's entry now.
       assert {:ok, [%{tenant_id: "globex", size: globex_size}]} = Quarantine.recent(inst, 10)

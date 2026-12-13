@@ -290,7 +290,8 @@ defmodule Ankusa.Instance do
             {Ankusa.Edge.Quarantine, opts},
             # Before the batchers and the listener, so the tables exist before
             # the first request can reach `Ingest`.
-            {Ankusa.Edge.RateLimiter, opts}
+            {Ankusa.Edge.RateLimiter, opts},
+            {Ankusa.Edge.Quota, opts}
           ] ++
           batcher_children(config, opts) ++
           sink_error_children(config, opts) ++

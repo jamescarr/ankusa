@@ -1,0 +1,798 @@
+defmodule Ankusa.Edge.Quota do
+  @moduledoc """
+  Exact per-tenant counts of hooks and body bytes over a period (ADR 0007 §2,
+  §3): a UTC day, a UTC month, or `manual` (until `reset/4`).
+
+  One process per edge instance owns three ETS tables and never sits on the
+  request path; request processes write the tables themselves:
+
+    * `counters`: `{{tenant, window}, hooks, bytes, warned, refused,
+      counted_since}`. `window` is `{:day, div(now_ms, 86_400_000)}`,
+      `{:month, year * 12 + month - 1}` or `:manual`. `counted_since` is the
+      time in milliseconds of the charge that created the row, and nothing else
+      writes it: it tells two counts of one window apart (a reset mid-window, a
+      `manual` quota).
+    * `dirty`: the keys charged or refunded since the last checkpoint.
+    * `states`: `{{:warning | :exceeded, window}, tenants}`, how many tenants
+      crossed each threshold in each live window. The gauges read it; nothing
+      scans `counters` for them.
+
+  `charge/4` adds the hook and its bytes and reads the two flags in one
+  `:ets.update_counter/4`, compares, and undoes the charge when it passes a cap,
+  so concurrent charges never pass the quota. The first refusal of a window (the
+  request that takes `refused` from 0 to 1) counts the tenant as exceeded and
+  tells the process (`crossed/4`). The `warned` column and the `:warning` state
+  are counted by lifecycle events (EVT-1) and stay `0` until then; until then a
+  detected crossing is settled at once, as with lifecycle events off.
+
+  ## Durability
+
+  Every second the process writes the rows of the dirty keys in one unsynced
+  store batch, `q:<tenant>` (family `quota_usage`), one row per tenant: the
+  window it last wrote. When it stops (it traps exits) and on `flush/1` it
+  writes them synced. A stop is exact; a `kill -9` loses at most the charges of
+  the last second, in the tenant's favour. A checkpoint that fails marks its
+  keys dirty again and emits `[:ankusa, :quota, :checkpoint_failed]`. At boot
+  the family is folded into `counters`; a store that cannot be read stops the
+  process.
+
+  While the process is restarting its tables are gone: `charge/4` admits
+  without counting (`{:ok, nil}`) and `usage/3` reports zeros.
+
+  ## Bounds
+
+  One `counters` row per tenant per live window (a tenant has two only across a
+  change of `period`). Every 60 s a sweep deletes the rows of windows that have
+  ended, 1 000 a step, with their `q:` row when it still names that window.
+  Gauges: `ankusa_quota_rows`, `ankusa_quota_tenants_warning`,
+  `ankusa_quota_tenants_exceeded`. Refusal: none; a missing row is a count of
+  zero.
+  """
+
+  use GenServer
+
+  require Logger
+
+  alias Ankusa.Audit
+  alias Ankusa.Audit.Context
+  alias Ankusa.Store
+  alias Ankusa.Store.Keys
+
+  @type period :: :day | :month | :manual
+  @type window_id :: {:day, non_neg_integer()} | {:month, non_neg_integer()} | :manual
+  @type quota :: %{
+          required(:period) => period(),
+          optional(:hooks) => pos_integer(),
+          optional(:bytes) => pos_integer()
+        }
+
+  @typedoc "What `charge/4` admitted: hand it to `settle/3` or `refund/2`."
+  @opaque receipt :: {String.t(), window_id(), non_neg_integer()}
+
+  @type usage :: %{
+          period: period(),
+          window_start: integer() | nil,
+          resets_at: integer() | nil,
+          counted_since: integer() | nil,
+          hooks: non_neg_integer(),
+          bytes: non_neg_integer()
+        }
+
+  @day_ms 86_400_000
+  # Seconds between 0000-01-01 and the Unix epoch, for `:calendar`.
+  @epoch_seconds 62_167_219_200
+  # The tenant's own spread on a `Retry-After`, so the senders of every capped
+  # tenant do not all come back in the second the window turns (ADR §2).
+  @spread_seconds 900
+  @manual_retry_ms 3_600_000
+
+  @checkpoint_ms 1_000
+  @sweep_ms 60_000
+  @sweep_step 1_000
+  @call_timeout 30_000
+
+  @row_version 1
+
+  # ── process ─────────────────────────────────────────────────────────────────
+
+  @spec start_link(keyword()) :: GenServer.on_start()
+  def start_link(opts) do
+    instance = Keyword.fetch!(opts, :instance)
+    GenServer.start_link(__MODULE__, opts, name: Ankusa.via(instance, :quota))
+  end
+
+  @spec child_spec(keyword()) :: Supervisor.child_spec()
+  def child_spec(opts) do
+    %{
+      id: {__MODULE__, Keyword.fetch!(opts, :instance)},
+      start: {__MODULE__, :start_link, [opts]},
+      # `terminate/2` writes the dirty rows synced.
+      shutdown: 15_000
+    }
+  end
+
+  # ── windows ─────────────────────────────────────────────────────────────────
+
+  @doc """
+  The window of `period` that `now_ms` falls in: its `id` (the counters' key),
+  when it started and when it ends, in milliseconds. A `manual` window has
+  neither.
+  """
+  @spec window(period(), integer()) :: %{
+          id: window_id(),
+          started_at: integer() | nil,
+          resets_at: integer() | nil
+        }
+  def window(:day, now_ms) do
+    day = div(now_ms, @day_ms)
+    %{id: {:day, day}, started_at: day * @day_ms, resets_at: (day + 1) * @day_ms}
+  end
+
+  def window(:month, now_ms) do
+    {{year, month, _day}, _time} = :calendar.system_time_to_universal_time(now_ms, :millisecond)
+    id = year * 12 + month - 1
+    %{id: {:month, id}, started_at: month_start(id), resets_at: month_start(id + 1)}
+  end
+
+  def window(:manual, _now_ms), do: %{id: :manual, started_at: nil, resets_at: nil}
+
+  defp month_start(id) do
+    seconds =
+      :calendar.datetime_to_gregorian_seconds({{div(id, 12), rem(id, 12) + 1, 1}, {0, 0, 0}})
+
+    (seconds - @epoch_seconds) * 1000
+  end
+
+  # ── the request path ────────────────────────────────────────────────────────
+
+  @doc """
+  Count one hook of `bytes` body bytes against `tenant_id`'s `quota`.
+
+  `{:ok, receipt}` when it fits (settle or refund the receipt once the commit's
+  outcome is known), `{:exceeded, retry_after_ms}` with nothing counted when it
+  would pass `quota.hooks` or `quota.bytes`: the time to the window's end, a
+  day at most, plus the tenant's spread of 0 to 899 s; an hour for `manual`.
+  `{:ok, nil}` when the process is not running: the hook is admitted uncounted.
+  """
+  @spec charge(atom(), String.t(), quota(), non_neg_integer()) ::
+          {:ok, receipt() | nil} | {:exceeded, pos_integer()}
+  def charge(instance, tenant_id, %{period: period} = quota, bytes)
+      when is_binary(tenant_id) and is_integer(bytes) and bytes >= 0 do
+    now = System.system_time(:millisecond)
+    %{id: window} = current = window(period, now)
+    key = {tenant_id, window}
+    counters = counters_table(instance)
+
+    [hooks, held, _warned, _refused] =
+      :ets.update_counter(
+        counters,
+        key,
+        [{2, 1}, {3, bytes}, {4, 0}, {5, 0}],
+        {key, 0, 0, 0, 0, now}
+      )
+
+    if hooks > Map.get(quota, :hooks, hooks) or held > Map.get(quota, :bytes, held) do
+      uncount(counters, key, bytes)
+      refused(instance, key, quota)
+      {:exceeded, retry_after_ms(current, tenant_id, now)}
+    else
+      :ets.insert(dirty_table(instance), {key})
+      {:ok, {tenant_id, window, bytes}}
+    end
+  rescue
+    # No tables: the process is restarting. In the tenant's favour.
+    ArgumentError -> {:ok, nil}
+  end
+
+  # Counters never go below zero: a row that a reset, an erase or the sweep took
+  # meanwhile, or that a restart rebuilt without this hook, has nothing of it to
+  # give back. An increment of 0 would reset any count above the threshold, so a
+  # body of no bytes leaves the column alone.
+  defp uncount(counters, key, 0), do: safe_update(counters, key, [{2, -1, 0, 0}])
+
+  defp uncount(counters, key, bytes),
+    do: safe_update(counters, key, [{2, -1, 0, 0}, {3, -bytes, 0, 0}])
+
+  defp safe_update(table, key, ops) do
+    :ets.update_counter(table, key, ops)
+  rescue
+    ArgumentError -> nil
+  end
+
+  # The first refusal of the window counts the tenant as exceeded and tells the
+  # process. `refused` goes 0 -> 1 for the request that wins it and stays at 2
+  # for every later one, so exactly one request sees 1.
+  defp refused(instance, {tenant_id, window} = key, quota) do
+    case safe_update(counters_table(instance), key, [{5, 1, 1, 2}, {2, 0}, {3, 0}, {6, 0}]) do
+      [1, hooks, bytes, counted_since] ->
+        bump_state(instance, :exceeded, window, 1)
+        :ets.insert(dirty_table(instance), {key})
+
+        crossed(instance, :exceeded, tenant_id, %{
+          period: quota.period,
+          window: window,
+          hooks: hooks,
+          bytes: bytes,
+          counted_since: counted_since
+        })
+
+      _already_or_gone ->
+        :ok
+    end
+  end
+
+  defp retry_after_ms(%{resets_at: nil}, _tenant_id, _now), do: @manual_retry_ms
+
+  defp retry_after_ms(%{resets_at: resets_at}, tenant_id, now),
+    do: min(resets_at - now, @day_ms) + :erlang.phash2(tenant_id, @spread_seconds) * 1000
+
+  @doc """
+  Give back what `charge/4` counted. Never below zero; a row left all zeros is
+  deleted, so the next charge begins a new count. `nil` is nothing counted.
+  """
+  @spec refund(atom(), receipt() | nil) :: :ok
+  def refund(_instance, nil), do: :ok
+
+  def refund(instance, {tenant_id, window, bytes}) do
+    key = {tenant_id, window}
+    counters = counters_table(instance)
+
+    if uncount(counters, key, bytes) != nil do
+      :ets.insert(dirty_table(instance), {key})
+      :ets.select_delete(counters, [{{key, 0, 0, 0, 0, :_}, [], [true]}])
+    end
+
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
+
+  @doc """
+  Settle a charge with the result of the commit it admitted: kept when the hook
+  is durable (`{:ok, _}`, or `{:error, {:half, _, _}}` under `wal.type: dual`,
+  which the reconciler completes), refunded otherwise.
+  """
+  @spec settle(atom(), receipt() | nil, term()) :: :ok
+  def settle(_instance, nil, _result), do: :ok
+  def settle(_instance, _receipt, {:ok, _}), do: :ok
+  def settle(_instance, _receipt, {:error, {:half, _, _}}), do: :ok
+  def settle(instance, receipt, _result), do: refund(instance, receipt)
+
+  @doc """
+  Tell the process that a request crossed a threshold (`:warning` or
+  `:exceeded`) of `tenant_id`'s quota; `snapshot` is the count it saw. A cast:
+  the request never waits. Lifecycle events (EVT-1) announce it; until then the
+  process ignores it.
+  """
+  @spec crossed(atom(), :warning | :exceeded, String.t(), map()) :: :ok
+  def crossed(instance, kind, tenant_id, snapshot) when kind in [:warning, :exceeded],
+    do: GenServer.cast(Ankusa.via(instance, :quota), {:crossed, kind, tenant_id, snapshot})
+
+  # ── reads ───────────────────────────────────────────────────────────────────
+
+  @doc """
+  `tenant_id`'s count in the current window of `quota.period`. Zeros, and a
+  `counted_since` of `nil`, when nothing is counted (or the process is
+  restarting).
+  """
+  @spec usage(atom(), String.t(), quota()) :: usage()
+  def usage(instance, tenant_id, %{period: period}) do
+    %{id: window, started_at: started_at, resets_at: resets_at} =
+      window(period, System.system_time(:millisecond))
+
+    base = %{
+      period: period,
+      window_start: started_at,
+      resets_at: resets_at,
+      counted_since: nil,
+      hooks: 0,
+      bytes: 0
+    }
+
+    case lookup(counters_table(instance), {tenant_id, window}) do
+      [{_key, hooks, bytes, _warned, _refused, counted_since}] ->
+        %{base | hooks: hooks, bytes: bytes, counted_since: counted_since}
+
+      [] ->
+        base
+    end
+  end
+
+  defp lookup(table, key) do
+    :ets.lookup(table, key)
+  rescue
+    ArgumentError -> []
+  end
+
+  @doc """
+  How many tenants crossed `:warning` and `:exceeded` in the live windows, and
+  how many rows `counters` holds: what the gauges report. Zeros while the
+  process is restarting.
+  """
+  @spec states(atom()) :: %{
+          warning: non_neg_integer(),
+          exceeded: non_neg_integer(),
+          rows: non_neg_integer()
+        }
+  def states(instance) do
+    now = System.system_time(:millisecond)
+
+    {warning, exceeded} =
+      instance
+      |> states_table()
+      |> :ets.tab2list()
+      |> Enum.reduce({0, 0}, fn
+        {{kind, window}, n}, {warning, exceeded} ->
+          cond do
+            ended?(window, now) -> {warning, exceeded}
+            kind == :warning -> {warning + n, exceeded}
+            true -> {warning, exceeded + n}
+          end
+      end)
+
+    %{warning: warning, exceeded: exceeded, rows: :ets.info(counters_table(instance), :size)}
+  rescue
+    ArgumentError -> %{warning: 0, exceeded: 0, rows: 0}
+  end
+
+  # ── control ─────────────────────────────────────────────────────────────────
+
+  @doc """
+  Clear `tenant_id`'s count in the current window of `quota.period`, and its
+  `q:` row in the batch of its `quota.reset` audit row. Returns what was
+  cleared; a count of nothing writes no row. The next charge begins a new
+  count, with a new `counted_since`. Options: `audit:`, the
+  `Ankusa.Audit.Context` of the change.
+  """
+  @spec reset(atom(), String.t(), quota(), keyword()) ::
+          {:ok, %{hooks: non_neg_integer(), bytes: non_neg_integer()}}
+          | {:error, :store_unavailable | :audit_backlog}
+  def reset(instance, tenant_id, %{period: period}, opts \\ []) do
+    %{id: window} = window(period, System.system_time(:millisecond))
+
+    GenServer.call(
+      Ankusa.via(instance, :quota),
+      {:reset, tenant_id, period, window, Context.from_opts(opts)},
+      @call_timeout
+    )
+  catch
+    :exit, _reason -> {:error, :store_unavailable}
+  end
+
+  @doc """
+  Drop everything counted for `tenant_id`, in every window: a tenant erase's
+  part. The erase deletes the `q:` row itself. `:ok` when the process is not
+  running.
+  """
+  @spec forget(atom(), String.t()) :: :ok
+  def forget(instance, tenant_id) do
+    GenServer.call(Ankusa.via(instance, :quota), {:forget, tenant_id}, @call_timeout)
+  catch
+    :exit, _reason -> :ok
+  end
+
+  @doc "Write every dirty row to the store now, synced."
+  @spec flush(atom()) :: :ok | {:error, term()}
+  def flush(instance) do
+    GenServer.call(Ankusa.via(instance, :quota), :flush, @call_timeout)
+  catch
+    :exit, _reason -> {:error, :store_unavailable}
+  end
+
+  # ── server ──────────────────────────────────────────────────────────────────
+
+  @impl true
+  def init(opts) do
+    instance = Keyword.fetch!(opts, :instance)
+    Process.flag(:trap_exit, true)
+
+    counters = new_table(counters_table(instance))
+    new_table(dirty_table(instance))
+    states = new_table(states_table(instance))
+
+    case load(instance, counters, states) do
+      :ok ->
+        Process.send_after(self(), :checkpoint, @checkpoint_ms)
+
+        {:ok,
+         %{
+           instance: instance,
+           sweep: nil,
+           sweep_timer: Process.send_after(self(), :sweep, @sweep_ms)
+         }}
+
+      {:error, reason} ->
+        {:stop, {:quota_load_failed, reason}}
+    end
+  end
+
+  @impl true
+  def handle_call(:flush, _from, state) do
+    {:reply, checkpoint(state.instance, true), state}
+  end
+
+  def handle_call({:reset, tenant_id, period, window, context}, _from, state) do
+    {:reply, do_reset(state.instance, tenant_id, period, window, context), state}
+  end
+
+  def handle_call({:forget, tenant_id}, _from, state) do
+    instance = state.instance
+    counters = counters_table(instance)
+    dirty = dirty_table(instance)
+
+    for row <- :ets.select(counters, [{{{tenant_id, :_}, :_, :_, :_, :_, :_}, [], [:"$_"]}]) do
+      {key, _hooks, _bytes, _warned, _refused, _since} = row
+      :ets.delete(counters, key)
+      :ets.delete(dirty, key)
+      drop_states(instance, row)
+    end
+
+    {:reply, :ok, state}
+  end
+
+  @impl true
+  def handle_cast({:crossed, _kind, _tenant_id, _snapshot}, state), do: {:noreply, state}
+
+  @impl true
+  def handle_info(:checkpoint, state) do
+    _ = checkpoint(state.instance, false)
+    Process.send_after(self(), :checkpoint, @checkpoint_ms)
+    {:noreply, state}
+  end
+
+  # A tick sent by hand (a test) must not leave a second timer chain running.
+  def handle_info(:sweep, state) do
+    Process.cancel_timer(state.sweep_timer)
+    state = %{state | sweep_timer: Process.send_after(self(), :sweep, @sweep_ms)}
+    {:noreply, if(state.sweep == nil, do: start_sweep(state), else: state)}
+  end
+
+  def handle_info({:sweep_step, ref}, %{sweep: {ref, continuation, now}} = state) do
+    {:noreply, sweep_step(state, :ets.select(continuation), now)}
+  end
+
+  def handle_info(_message, state), do: {:noreply, state}
+
+  @impl true
+  def terminate(_reason, state) do
+    _ = checkpoint(state.instance, true)
+    :ok
+  end
+
+  # ── reset ───────────────────────────────────────────────────────────────────
+
+  # The mark goes first: a charge between the take and the commit creates a
+  # new row and marks it again, and a charge before the take is in what is
+  # taken. The `q:` row is deleted only when it names this window: a tenant
+  # whose period changed may have checkpointed the other window last.
+  defp do_reset(instance, tenant_id, period, window, context) do
+    counters = counters_table(instance)
+    dirty = dirty_table(instance)
+    key = {tenant_id, window}
+    :ets.delete(dirty, key)
+
+    case :ets.take(counters, key) do
+      # Nothing counted. The mark goes back: a refund that emptied the row left
+      # it for the checkpoint, which deletes the `q:` row still naming this window.
+      [] ->
+        :ets.insert(dirty, {key})
+        {:ok, %{hooks: 0, bytes: 0}}
+
+      [{^key, hooks, bytes, _warned, _refused, _since} = row] ->
+        attrs = %{
+          action: "quota.reset",
+          tenant: tenant_id,
+          resource: tenant_id,
+          detail: %{"period" => Atom.to_string(period), "hooks" => hooks, "bytes" => bytes}
+        }
+
+        with {:ok, ops} <- reset_ops(instance, tenant_id, window),
+             :ok <- Audit.commit(instance, context, attrs, ops) do
+          drop_states(instance, row)
+          {:ok, %{hooks: hooks, bytes: bytes}}
+        else
+          {:error, reason} ->
+            restore(instance, row)
+            :ets.insert(dirty, {key})
+            {:error, if(reason == :audit_backlog, do: :audit_backlog, else: :store_unavailable)}
+        end
+    end
+  end
+
+  defp reset_ops(instance, tenant_id, window) do
+    stored_key = Keys.quota_usage(tenant_id)
+
+    case Store.get(instance, :default, stored_key) do
+      {:ok, value} ->
+        case decode_row(value) do
+          {:ok, {^window, _hooks, _bytes, _warned, _refused, _since}} ->
+            {:ok, [{:delete, :default, stored_key}]}
+
+          _other_window ->
+            {:ok, []}
+        end
+
+      :not_found ->
+        {:ok, []}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  # A reset that could not commit gives the count back: as it was, or added
+  # into the row a charge created meanwhile, whose own crossings are already in
+  # `states`, so the taken row's are taken out.
+  defp restore(instance, {key, hooks, bytes, _warned, _refused, _since} = row) do
+    counters = counters_table(instance)
+
+    unless :ets.insert_new(counters, row) do
+      :ets.update_counter(counters, key, [{2, hooks}, {3, bytes}])
+      drop_states(instance, row)
+    end
+  end
+
+  defp drop_states(instance, {{_tenant, window}, _hooks, _bytes, warned, refused, _since}) do
+    if warned > 0, do: bump_state(instance, :warning, window, -1)
+    if refused > 0, do: bump_state(instance, :exceeded, window, -1)
+    :ok
+  end
+
+  # A threshold on an increment caps it, so only a decrement carries the floor.
+  defp bump_state(instance, kind, window, delta) do
+    key = {kind, window}
+    op = if delta < 0, do: {2, delta, 0, 0}, else: {2, delta}
+    :ets.update_counter(states_table(instance), key, op, {key, 0})
+    :ok
+  end
+
+  # ── checkpoint ──────────────────────────────────────────────────────────────
+
+  # Each dirty mark is deleted before its row is read, so a charge that lands
+  # after the read marks the key again for the next checkpoint. One row per
+  # tenant: the window created last when a change of period left two. A key
+  # whose row is gone (a refund emptied it) deletes the `q:` row only when that
+  # still names its window and the tenant has no other row to write.
+  defp checkpoint(instance, sync) do
+    counters = counters_table(instance)
+    dirty = dirty_table(instance)
+    keys = :ets.select(dirty, [{{:"$1"}, [], [:"$1"]}])
+
+    {rows, gone} =
+      Enum.reduce(keys, {%{}, %{}}, fn {tenant_id, _window} = key, {rows, gone} ->
+        :ets.delete(dirty, key)
+
+        case :ets.lookup(counters, key) do
+          [row] -> {Map.update(rows, tenant_id, row, &newer(&1, row)), gone}
+          [] -> {rows, Map.update(gone, tenant_id, [key], &[key | &1])}
+        end
+      end)
+
+    with {:ok, deletes} <- gone_ops(instance, Map.drop(gone, Map.keys(rows))),
+         puts = for({tenant_id, row} <- rows, do: put_op(tenant_id, row)),
+         :ok <- Store.write(instance, puts ++ deletes, sync: sync) do
+      :ok
+    else
+      {:error, reason} = error ->
+        for key <- keys, do: :ets.insert_new(dirty, {key})
+
+        Ankusa.Telemetry.emit([:quota, :checkpoint_failed], %{rows: length(keys)}, %{
+          instance: instance
+        })
+
+        Logger.warning(
+          "[ankusa] quota checkpoint of #{length(keys)} rows failed, retrying: #{inspect(reason)}"
+        )
+
+        error
+    end
+  end
+
+  defp newer(a, b), do: if(elem(b, 5) > elem(a, 5), do: b, else: a)
+
+  defp gone_ops(_instance, gone) when map_size(gone) == 0, do: {:ok, []}
+
+  defp gone_ops(instance, gone) do
+    tenants = Map.keys(gone)
+
+    with {:ok, values} <-
+           Store.multi_get(instance, :default, Enum.map(tenants, &Keys.quota_usage/1)) do
+      deletes =
+        for {tenant_id, {:ok, value}} <- Enum.zip(tenants, values),
+            {:ok, {window, _, _, _, _, _}} <- [decode_row(value)],
+            {tenant_id, window} in Map.fetch!(gone, tenant_id),
+            do: {:delete, :default, Keys.quota_usage(tenant_id)}
+
+      {:ok, deletes}
+    end
+  end
+
+  defp put_op(tenant_id, {{_tenant, window}, hooks, bytes, warned, refused, counted_since}),
+    do:
+      {:put, :default, Keys.quota_usage(tenant_id),
+       encode_row(window, hooks, bytes, warned, refused, counted_since)}
+
+  # ── the stored row ──────────────────────────────────────────────────────────
+
+  @doc false
+  @spec encode_row(window_id(), non_neg_integer(), non_neg_integer(), 0..255, 0..255, integer()) ::
+          binary()
+  def encode_row(window, hooks, bytes, warned, refused, counted_since) do
+    {period, id} =
+      case window do
+        {:day, id} -> {0, id}
+        {:month, id} -> {1, id}
+        :manual -> {2, 0}
+      end
+
+    <<@row_version, period::8, id::64, counted_since::64, hooks::64, bytes::64, min(warned, 1)::8,
+      min(refused, 1)::8>>
+  end
+
+  @doc false
+  @spec decode_row(binary()) ::
+          {:ok, {window_id(), non_neg_integer(), non_neg_integer(), 0 | 1, 0 | 1, integer()}}
+          | :error
+  def decode_row(
+        <<@row_version, period::8, id::64, counted_since::64, hooks::64, bytes::64, warned::8,
+          refused::8>>
+      )
+      when period in 0..2 and warned in 0..1 and refused in 0..1 do
+    window =
+      case period do
+        0 -> {:day, id}
+        1 -> {:month, id}
+        2 -> :manual
+      end
+
+    {:ok, {window, hooks, bytes, warned, refused, counted_since}}
+  end
+
+  def decode_row(_value), do: :error
+
+  # ── boot ────────────────────────────────────────────────────────────────────
+
+  # A row that does not decode is skipped, not fatal: it counts nothing, and the
+  # tenant's next checkpoint overwrites it.
+  defp load(instance, counters, states) do
+    %{lo: lo, hi: hi} = Keys.family(:quota_usage)
+
+    result =
+      Store.fold(instance, :quota_usage, {lo, hi}, :ok, fn key, value, :ok ->
+        tenant_id = Keys.decode_quota_usage(key)
+
+        case decode_row(value) do
+          {:ok, {window, hooks, bytes, warned, refused, since}} ->
+            :ets.insert(counters, {{tenant_id, window}, hooks, bytes, warned, refused, since})
+            if warned == 1, do: count_state(states, :warning, window)
+            if refused == 1, do: count_state(states, :exceeded, window)
+
+          :error ->
+            Logger.warning(
+              "[ankusa] skipping the stored quota count of tenant #{inspect(tenant_id)}: " <>
+                "not a row this version reads"
+            )
+        end
+
+        {:cont, :ok}
+      end)
+
+    case result do
+      {:ok, :ok} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp count_state(states, kind, window),
+    do: :ets.update_counter(states, {kind, window}, {2, 1}, {{kind, window}, 0})
+
+  # ── sweep ───────────────────────────────────────────────────────────────────
+
+  # Rows of ended windows, 1 000 a step, one step per message so a checkpoint,
+  # a reset or a flush is never queued behind a whole pass. The table is fixed
+  # for the pass, so a continuation visits every row once while request
+  # processes go on writing.
+  defp start_sweep(state) do
+    instance = state.instance
+    now = System.system_time(:millisecond)
+    %{id: {:day, today}} = window(:day, now)
+    %{id: {:month, month}} = window(:month, now)
+
+    :ets.select_delete(states_table(instance), [
+      {{{:_, {:day, :"$1"}}, :_}, [{:<, :"$1", today}], [true]},
+      {{{:_, {:month, :"$1"}}, :_}, [{:<, :"$1", month}], [true]}
+    ])
+
+    counters = counters_table(instance)
+    :ets.safe_fixtable(counters, true)
+
+    first =
+      :ets.select(
+        counters,
+        [
+          {{{:_, {:day, :"$1"}}, :_, :_, :_, :_, :_}, [{:<, :"$1", today}],
+           [{:element, 1, :"$_"}]},
+          {{{:_, {:month, :"$1"}}, :_, :_, :_, :_, :_}, [{:<, :"$1", month}],
+           [{:element, 1, :"$_"}]}
+        ],
+        @sweep_step
+      )
+
+    sweep_step(%{state | sweep: {make_ref(), nil, now}}, first, now)
+  end
+
+  defp sweep_step(state, :"$end_of_table", _now), do: end_sweep(state)
+
+  defp sweep_step(state, {keys, continuation}, now) do
+    case drop_ended(state.instance, keys) do
+      :ok when continuation == :"$end_of_table" ->
+        end_sweep(state)
+
+      :ok ->
+        ref = make_ref()
+        send(self(), {:sweep_step, ref})
+        %{state | sweep: {ref, continuation, now}}
+
+      {:error, reason} ->
+        Logger.warning("[ankusa] quota sweep stopped, retrying next pass: #{inspect(reason)}")
+        end_sweep(state)
+    end
+  end
+
+  defp end_sweep(state) do
+    :ets.safe_fixtable(counters_table(state.instance), false)
+    %{state | sweep: nil}
+  end
+
+  # The store rows first: a step that cannot delete them keeps the memory rows,
+  # and the next pass tries again.
+  defp drop_ended(instance, keys) do
+    gone = Enum.group_by(keys, &elem(&1, 0))
+
+    with {:ok, deletes} <- gone_ops(instance, gone),
+         :ok <- Store.write(instance, deletes) do
+      counters = counters_table(instance)
+      dirty = dirty_table(instance)
+
+      for key <- keys do
+        :ets.delete(counters, key)
+        :ets.delete(dirty, key)
+      end
+
+      :ok
+    end
+  end
+
+  defp ended?({:day, day}, now), do: day < div(now, @day_ms)
+
+  defp ended?({:month, month}, now) do
+    {:month, current} = window(:month, now).id
+    month < current
+  end
+
+  defp ended?(:manual, _now), do: false
+
+  # ── ETS ─────────────────────────────────────────────────────────────────────
+
+  defp new_table(name),
+    do:
+      :ets.new(name, [
+        :set,
+        :public,
+        :named_table,
+        read_concurrency: true,
+        write_concurrency: true
+      ])
+
+  # The instance name is operator config: one atom per instance, never request input.
+  # sobelow_skip ["DOS.BinToAtom"]
+  defp counters_table(instance), do: :"ankusa_quota_counters_#{instance}"
+
+  # The instance name is operator config: one atom per instance, never request input.
+  # sobelow_skip ["DOS.BinToAtom"]
+  defp dirty_table(instance), do: :"ankusa_quota_dirty_#{instance}"
+
+  # The instance name is operator config: one atom per instance, never request input.
+  # sobelow_skip ["DOS.BinToAtom"]
+  defp states_table(instance), do: :"ankusa_quota_states_#{instance}"
+end
