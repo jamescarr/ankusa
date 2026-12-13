@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-#MISE description="The self-asserting tenant benches (gauges, dispatch tick, intake, routes): no baseline, each asserts its own budgets; skipped by BENCH_REBASELINE"
+#MISE description="The self-asserting tenant benches (gauges, dispatch tick, intake, tenant fairness, the quarantine pen and its purge, routes): no baseline, each asserts its own budgets; skipped by BENCH_REBASELINE"
 set -euo pipefail
 source "$MISE_PROJECT_ROOT/.mise/lib/pkg.sh"
 cd "$ROOT/packages/ankusa"
 
-# These four assert their own flatness (ADR 0001) and their own budgets (TEN-9)
-# and have no baseline entry, so the gate cannot judge them base-against-branch.
+# These assert their own flatness (ADR 0001), their own budgets (TEN-9) and
+# tenant isolation (ground rule 4: `tenant_fairness_bench`'s 99:1 dispatch
+# check, `quarantine_bench`'s forged flood on the pen, `quarantine_purge_bench`'s
+# gauge and purge at size; BEN-1 brought those three in), and have no baseline
+# entry, so the gate cannot judge them base-against-branch.
 # `bench:gate` ran them before `elixir bench/gate.exs` until CI-7, which was
 # 2:33 of the gate's 10.6 min — all of it off the critical path of the
 # base/branch measurement. They are this task, and in CI the `bench-tenant` job
@@ -26,7 +29,16 @@ if [ "${BENCH_REBASELINE:-}" = 1 ] || [ "${BENCH_REBASELINE:-}" = true ]; then
   exit 0
 fi
 
-for bench in gauges_bench dispatch_tick_bench intake_bench; do
+# One name per line: a bullet that adds a bench adds a line.
+benches=(
+  gauges_bench
+  dispatch_tick_bench
+  intake_bench
+  tenant_fairness_bench
+  quarantine_bench
+  quarantine_purge_bench
+)
+for bench in "${benches[@]}"; do
   echo "==> bench/$bench.exs"
   MIX_ENV=test mix run "bench/$bench.exs"
 done
