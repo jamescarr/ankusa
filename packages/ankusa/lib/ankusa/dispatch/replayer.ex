@@ -575,44 +575,36 @@ defmodule Ankusa.Dispatch.Replayer do
   # job's cursor; the rest stay in the pen, counted as skipped, except a hook no
   # sink of its source selects (`Ankusa.Filter`): it leaves the pen with nothing
   # committed, and is counted as skipped too.
+  #
+  # The page's entries are claimed before any is read (ADR 0008 §2), so a purge
+  # or the retention sweep cannot delete one this step moves: an entry another
+  # claimant holds is counted skipped, as is one a purge removed before the
+  # claim (its read is `:not_found`). Every way out of the step ends its
+  # claims: settled for the entries its batch deleted (which gives their bytes
+  # back), given up for the rest, or, when the writer exited under the batch
+  # and nobody saw its outcome, handed to the pen to reconcile. A step that
+  # crashes leaves them to the pen too: it reconciles a claimant that exited.
   defp step(state, %{kind: :quarantine} = job, n) do
     instance = state.instance
-    now = System.system_time(:millisecond)
-
     {first, upper} = Quarantine.range(Map.get(job.filter, :since), job.upto)
     lower = if job.cursor, do: job.cursor <> <<0>>, else: first
 
     with {:ok, hits, last, exhausted?, scanned} <-
            Quarantine.page(instance, {lower, upper}, job.filter, n, @max_scan_per_tick),
-         {:ok, entries, ops, bytes, skipped} <- release_page(instance, hits, job.id) do
-      job = %{
-        job
-        | cursor: last || job.cursor,
-          scanned: job.scanned + scanned,
-          skipped: job.skipped + skipped,
-          updated_at: now
+         {:ok, claimed} <- claim_page(instance, hits) do
+      page = %{
+        last: last,
+        exhausted?: exhausted?,
+        scanned: scanned,
+        unclaimed: length(hits) - length(claimed)
       }
 
-      job = if exhausted?, do: %{job | state: :done, finished_at: now}, else: job
-
-      case commit_release(instance, job, entries, ops, exhausted?) do
-        {:ok, moved, duplicates} ->
-          job = %{job | moved: job.moved + moved, skipped: job.skipped + duplicates}
-          # Two delete ops per entry that left the pen (`Quarantine.delete_ops/1`).
-          Quarantine.released(instance, bytes, div(length(ops), 2))
-
-          if moved > 0 do
-            Telemetry.emit([:replay, :moved], %{count: moved}, %{
-              instance: instance,
-              replay_id: job.id,
-              kind: job.kind
-            })
-          end
-
-          state = if exhausted?, do: finish_release(state, job), else: state
-          {:ok, state, job, moved, exhausted?}
+      case release_page(instance, claimed, job.id) do
+        {:ok, entries, ops, moved_keys, kept_keys, skipped} ->
+          release_claimed(state, job, page, {entries, ops, moved_keys, kept_keys, skipped})
 
         {:error, reason} ->
+          Quarantine.unclaim(instance, Enum.map(claimed, &elem(&1, 0)))
           {:error, state, job, reason}
       end
     else
@@ -987,34 +979,93 @@ defmodule Ankusa.Dispatch.Replayer do
 
   # ── quarantine steps ──────────────────────────────────────────────────────
 
-  # Each hit's envelope, re-verified. Returns the queue entries, the deletes for
-  # their pen entries, the bytes those held, and how many hits were skipped: a
-  # hit that stays held (a failed check, an unknown source, a body gone or
-  # unreadable), or one no sink of its source selects (`Ankusa.Filter`), which
-  # leaves the pen with nothing to commit, as a filtered hook is never stored. A
-  # store error, or a source store that cannot answer, fails the page so the tick
-  # retries it: nothing is released and nothing is counted as held.
+  # The page's hits this step won a claim on (`Quarantine.claim/3`), in page
+  # order. A page that would pass the pen's claim cap fails, and the tick
+  # retries it.
+  defp claim_page(instance, hits) do
+    sized = for {key, summary} <- hits, do: {key, Map.get(summary, :size, 0)}
+
+    with {:ok, won} <- Quarantine.claim(instance, :verification, sized) do
+      won = MapSet.new(won, &elem(&1, 0))
+      {:ok, Enum.filter(hits, fn {key, _summary} -> MapSet.member?(won, key) end)}
+    end
+  end
+
+  # Commit what `release_page/3` built, then end every claim of the page: the
+  # keys whose pen deletes were in a batch that committed are settled, the rest
+  # given up. A writer that exited under the batch leaves its outcome unknown:
+  # the pen reconciles those keys. Any other refusal (`:tenant_erasing`, a
+  # store error) committed nothing, so every claim is given up.
+  defp release_claimed(state, job, page, {entries, ops, moved_keys, kept_keys, skipped}) do
+    instance = state.instance
+    now = System.system_time(:millisecond)
+
+    job = %{
+      job
+      | cursor: page.last || job.cursor,
+        scanned: job.scanned + page.scanned,
+        skipped: job.skipped + page.unclaimed + skipped,
+        updated_at: now
+    }
+
+    job = if page.exhausted?, do: %{job | state: :done, finished_at: now}, else: job
+
+    case commit_release(instance, job, entries, ops, page.exhausted?) do
+      {:ok, moved, duplicates} ->
+        Quarantine.settle(instance, :verification, moved_keys)
+        Quarantine.unclaim(instance, kept_keys)
+        job = %{job | moved: job.moved + moved, skipped: job.skipped + duplicates}
+
+        if moved > 0 do
+          Telemetry.emit([:replay, :moved], %{count: moved}, %{
+            instance: instance,
+            replay_id: job.id,
+            kind: job.kind
+          })
+        end
+
+        state = if page.exhausted?, do: finish_release(state, job), else: state
+        {:ok, state, job, moved, page.exhausted?}
+
+      {:error, {:writer_down, _reason} = reason} ->
+        Quarantine.reconcile(instance, moved_keys)
+        Quarantine.unclaim(instance, kept_keys)
+        {:error, state, job, reason}
+
+      {:error, reason} ->
+        Quarantine.unclaim(instance, moved_keys ++ kept_keys)
+        {:error, state, job, reason}
+    end
+  end
+
+  # Each claimed hit's envelope, re-verified. Returns the queue entries, the
+  # deletes for their pen entries, the keys those deletes are for, the other
+  # claimed keys, and how many hits were skipped: a hit that stays held (a
+  # failed check, an unknown source, a body gone or unreadable), or one no sink
+  # of its source selects (`Ankusa.Filter`), which leaves the pen with nothing
+  # to commit, as a filtered hook is never stored. A store error, or a source
+  # store that cannot answer, fails the page so the tick retries it: nothing is
+  # released and nothing is counted as held.
   defp release_page(instance, hits, replay_id) do
     result =
-      Enum.reduce_while(hits, {[], [], 0, 0}, fn {key, summary} = hit,
-                                                 {entries, ops, bytes, skipped} ->
+      Enum.reduce_while(hits, {[], [], [], [], 0}, fn {key, _summary} = hit,
+                                                      {entries, ops, moved, kept, skipped} ->
         case Quarantine.envelope(instance, hit) do
           {:ok, env} ->
             case reverify(instance, env) do
               {:ok, entry} ->
                 entry = Map.put(entry, :replay_id, replay_id)
-                size = Map.get(summary, :size, 0)
 
                 {:cont,
-                 {[entry | entries], Quarantine.delete_ops(key) ++ ops, bytes + size, skipped}}
+                 {[entry | entries], Quarantine.delete_ops(key) ++ ops, [key | moved], kept,
+                  skipped}}
 
               :filtered ->
-                size = Map.get(summary, :size, 0)
-
-                {:cont, {entries, Quarantine.delete_ops(key) ++ ops, bytes + size, skipped + 1}}
+                {:cont,
+                 {entries, Quarantine.delete_ops(key) ++ ops, [key | moved], kept, skipped + 1}}
 
               :failed ->
-                {:cont, {entries, ops, bytes, skipped + 1}}
+                {:cont, {entries, ops, moved, [key | kept], skipped + 1}}
 
               :unavailable ->
                 {:halt, {:error, :source_store_unavailable}}
@@ -1026,7 +1077,7 @@ defmodule Ankusa.Dispatch.Replayer do
                  {:error, :undecodable},
                  {:error, :unsupported_envelope_version}
                ] ->
-            {:cont, {entries, ops, bytes, skipped + 1}}
+            {:cont, {entries, ops, moved, [key | kept], skipped + 1}}
 
           {:error, reason} ->
             {:halt, {:error, reason}}
@@ -1034,8 +1085,11 @@ defmodule Ankusa.Dispatch.Replayer do
       end)
 
     case result do
-      {:error, reason} -> {:error, reason}
-      {entries, ops, bytes, skipped} -> {:ok, Enum.reverse(entries), ops, bytes, skipped}
+      {:error, reason} ->
+        {:error, reason}
+
+      {entries, ops, moved, kept, skipped} ->
+        {:ok, Enum.reverse(entries), ops, moved, kept, skipped}
     end
   end
 

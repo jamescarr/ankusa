@@ -324,7 +324,9 @@ defmodule Ankusa.Tenant.Erase do
         hits = for {key, summary} <- hits, do: {key, Map.get(summary, :size, 0)}
 
         with {:ok, deleted} <-
-               Quarantine.delete(instance, :verification, hits, nil, Audit.Context.system()) do
+               Quarantine.delete(instance, :verification, hits, nil, Audit.Context.system(),
+                 claims: :override
+               ) do
           freed = Enum.reduce(deleted, 0, fn {_key, size}, sum -> sum + size end)
 
           counts = %{

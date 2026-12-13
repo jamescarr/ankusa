@@ -828,6 +828,8 @@ defmodule Ankusa.MetricsTest do
       assert gauge(scrape, "ankusa_quarantine_pending", inst) == 0.0
       # The cap beside the count, so a dashboard and an alert can divide them.
       assert gauge(scrape, "ankusa_quarantine_max_bytes", inst) == 1_073_741_824.0
+      # No release holds any entry claimed.
+      assert gauge(scrape, "ankusa_quarantine_claims", inst) == 0.0
       assert gauge(scrape, "ankusa_http_pools", inst) == 0.0
       # `demo` and `strict` both declare no `dedupe`.
       assert gauge(scrape, "ankusa_sources_without_dedupe", inst) == 2.0

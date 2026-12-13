@@ -715,6 +715,7 @@ defmodule Ankusa.Metrics do
           {"ankusa.quarantine.entries", [:ankusa, :quarantine, :state], :entries, :unit},
           {"ankusa.quarantine.pending", [:ankusa, :quarantine, :state], :pending, :unit},
           {"ankusa.quarantine.max_bytes", [:ankusa, :quarantine, :state], :max_bytes, :byte},
+          {"ankusa.quarantine.claims", [:ankusa, :quarantine, :state], :claims, :unit},
           {"ankusa.disk.free.bytes", [:ankusa, :disk, :state], :free_bytes, :byte},
           {"ankusa.disk.total.bytes", [:ankusa, :disk, :state], :total_bytes, :byte},
           {"ankusa.dispatch.running", [:ankusa, :dispatch, :state], :running, :unit},
