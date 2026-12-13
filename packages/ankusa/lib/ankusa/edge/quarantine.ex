@@ -38,6 +38,24 @@ defmodule Ankusa.Edge.Quarantine do
   `held/1` reads the counts in the caller, and a purge or the retention sweep
   scans in its own process, so neither ever queues a write behind a scan.
 
+  ## Claims (ADR 0008 §2, §3)
+
+  A release (`Ankusa.Dispatch.Replayer`) claims the entries of a page before it
+  reads them (`claim/3`): a row `{key, size, class, claimant}` in a public table
+  the pen owns, inserted by the claimant itself, so a release adds no call to
+  the pen per page, only one cast naming the claimant, which the pen monitors.
+  `delete/5` marks the hits it deletes the same way, so a claimed entry is
+  deleted by its claimant or not at all, and each entry is released or purged,
+  never both. A claim ends when its claimant settles it (`settle/3`: the entry
+  left the pen, and its bytes and entry are given back), gives it up
+  (`unclaim/2`), or exits: the pen then reconciles the claimant's claims in a
+  process of its own, once the queue writer is past everything the claimant
+  sent it, by looking for the entries in the store. A gone entry is settled; a
+  present one keeps its counts. A reconcile that fails is retried, from 1 s
+  doubling to 30 s, and the claims hold until one finishes: no timer ever
+  expires a claim. At most #{10_000} claims; a page that would pass them is
+  `{:error, :overload}` and claims nothing.
+
   Each record is two keys in this node's `Ankusa.Store`, committed in one synced
   batch: a small summary (id, source, tenant, time, reason, size) that
   `recent/2` and `page/5` list, and the whole envelope, which `envelope/2`
@@ -61,6 +79,13 @@ defmodule Ankusa.Edge.Quarantine do
   @delete_timeout_ms 60_000
   # The most keys one `purge/4` call examines, counted before its filter.
   @purge_max_scan 100_000
+  # Claims held at once, by every claimant of the node (ADR 0008 §4).
+  @max_claims 10_000
+  # A reconcile waits this long for the queue writer to be past a claimant's
+  # batch, then fails and is retried with a backoff of 1 s doubling to 30 s.
+  @barrier_timeout_ms 5_000
+  @reconcile_backoff_ms 1_000
+  @reconcile_backoff_max_ms 30_000
   @retention_interval_ms 3_600_000
   @retention_chunk 1_000
   @retention_chunks 100
@@ -196,19 +221,90 @@ defmodule Ankusa.Edge.Quarantine do
   end
 
   @doc false
-  # Tell the pen that `entries` entries holding `bytes` left it. Only a release
-  # (`Dispatch.Replayer`) still calls it: a purge, the retention sweep and an
-  # erase are settled inside `delete/5`. PEN-3 moves the release to claims and
-  # makes this private. A no-op when the pen is not running on this node.
-  @spec released(atom(), non_neg_integer(), non_neg_integer()) :: :ok
-  def released(_instance, 0, 0), do: :ok
+  # Claim the `{summary_key, size}` hits a release is about to move (ADR 0008
+  # §2): runs in the claimant, as ETS inserts, after one cast that tells the pen
+  # to monitor the claimant. Returns the hits this call won; one another
+  # claimant, or a delete in flight, holds is not returned. A claim says
+  # nothing about presence: the release's own read does. A page that would
+  # take the table past #{10_000} claims claims nothing and is `{:error,
+  # :overload}` (the check is approximate: concurrent claimants can overshoot
+  # it by a page each); a pen that is not running is `{:error,
+  # :store_unavailable}`.
+  @spec claim(atom(), :verification, [{binary(), non_neg_integer()}]) ::
+          {:ok, [{binary(), non_neg_integer()}]} | {:error, :overload | :store_unavailable}
+  def claim(_instance, :verification, []), do: {:ok, []}
 
-  def released(instance, bytes, entries)
-      when is_integer(bytes) and bytes >= 0 and is_integer(entries) and entries >= 0 do
-    counters = counters_table(instance)
-    give_back(counters, :bytes, bytes)
-    give_back(counters, :entries, entries)
+  def claim(instance, :verification = class, hits) when is_list(hits) do
+    claimant = self()
+    # Before any insert, so a claimant that dies right after them is monitored.
+    GenServer.cast(Ankusa.via(instance, :quarantine), {:claimant, claimant})
+    table = claims_table(instance)
+
+    case :ets.info(table, :size) do
+      :undefined ->
+        {:error, :store_unavailable}
+
+      size when size + length(hits) > @max_claims ->
+        {:error, :overload}
+
+      _size ->
+        {:ok,
+         for(
+           {key, size} = hit <- hits,
+           :ets.insert_new(table, {key, size, class, claimant}),
+           do: hit
+         )}
+    end
+  rescue
+    # The table went between the size check and an insert: the pen restarted.
+    ArgumentError -> {:error, :store_unavailable}
   end
+
+  @doc false
+  # The caller's claims on `keys` end because their entries left the pen (the
+  # release's batch committed): each one's recorded bytes and one entry are
+  # given back. A key the caller holds no claim on (never claimed, or an erase
+  # took it) gives nothing back, so a claim is settled once.
+  @spec settle(atom(), :verification, [binary()]) :: :ok
+  def settle(instance, :verification, keys) when is_list(keys) do
+    table = claims_table(instance)
+    claimant = self()
+
+    {bytes, entries} =
+      Enum.reduce(keys, {0, 0}, fn key, {bytes, entries} = acc ->
+        case take_claim(table, key, claimant) do
+          {:ok, size} -> {bytes + size, entries + 1}
+          :none -> acc
+        end
+      end)
+
+    released(instance, bytes, entries)
+  rescue
+    ArgumentError -> :ok
+  end
+
+  @doc false
+  # The caller's claims on `keys` end with their entries still held: nothing
+  # is given back.
+  @spec unclaim(atom(), [binary()]) :: :ok
+  def unclaim(instance, keys) when is_list(keys) do
+    table = claims_table(instance)
+    claimant = self()
+    Enum.each(keys, &:ets.select_delete(table, [{{&1, :_, :_, claimant}, [], [true]}]))
+  rescue
+    ArgumentError -> :ok
+  end
+
+  @doc false
+  # The caller cannot tell whether the batch that deletes `keys` committed (the
+  # queue writer exited under its call): the pen finds out, as it does for a
+  # claimant that exited (ADR 0008 §3), and settles or drops the caller's
+  # claims on them. The claims hold until it has.
+  @spec reconcile(atom(), [binary()]) :: :ok
+  def reconcile(_instance, []), do: :ok
+
+  def reconcile(instance, keys) when is_list(keys),
+    do: GenServer.cast(Ankusa.via(instance, :quarantine), {:reconcile, self(), keys})
 
   @doc """
   Delete up to `limit` entries matching `filter`, oldest first, in one synced
@@ -268,23 +364,35 @@ defmodule Ankusa.Edge.Quarantine do
   # deleted after the scan is not deleted, counted or given back twice. Nothing
   # left to delete writes nothing.
   #
-  # A node without the `:edge` role runs no pen, so no counts: the same presence
-  # check and batch run in the caller, for entries left from when it had one.
+  # `claims: :skip` (the default) leaves a key a release has claimed (ADR 0008
+  # §2): the pen marks each hit as claimed before it reads, deletes only the
+  # ones it won, and drops its marks after the commit. `claims: :override` (a
+  # tenant erase, whose tenant no release can commit) neither marks nor skips,
+  # and takes the claim of each key it deleted, so its claimant settles nothing.
+  #
+  # A node without the `:edge` role runs no pen, so no counts and no claims: the
+  # same presence check and batch run in the caller, for entries left from when
+  # it had one.
   @spec delete(
           atom(),
           :verification,
           [{binary(), non_neg_integer()}],
           map() | nil,
-          Context.t()
+          Context.t(),
+          keyword()
         ) :: {:ok, [{binary(), non_neg_integer()}]} | {:error, :store_unavailable}
-  def delete(_instance, :verification, [], _attrs, %Context{}), do: {:ok, []}
+  def delete(instance, class, hits, attrs, context, opts \\ [])
 
-  def delete(instance, :verification = class, hits, attrs, %Context{} = context)
-      when is_list(hits) and (is_map(attrs) or is_nil(attrs)) do
+  def delete(_instance, :verification, [], _attrs, %Context{}, _opts), do: {:ok, []}
+
+  def delete(instance, :verification = class, hits, attrs, %Context{} = context, opts)
+      when is_list(hits) and (is_map(attrs) or is_nil(attrs)) and is_list(opts) do
+    claims = claims_opt(opts)
+
     if Config.role?(Ankusa.config(instance), :edge) do
       GenServer.call(
         Ankusa.via(instance, :quarantine),
-        {:delete, class, hits, attrs, context},
+        {:delete, class, hits, attrs, context, claims},
         @delete_timeout_ms
       )
     else
@@ -324,8 +432,9 @@ defmodule Ankusa.Edge.Quarantine do
   What the pen holds: `bytes` (the count the `max_bytes` cap is enforced
   against), `entries` and `pending` (writes waiting for the pen's disk write),
   beside `max_bytes`, the configured `quarantine.max_bytes` (so a gauge can
-  show how full the pen is). Three reads of the pen's counters in the caller
-  and the instance's config: no scan, no call to the pen. A pen that is not
+  show how full the pen is), and `claims`, the entries a release has claimed
+  and not yet settled or given up. Reads of the pen's tables in the caller and
+  the instance's config: no scan, no call to the pen. A pen that is not
   running (its tables went with it) is `{:error, :store_unavailable}`.
   """
   @spec held(atom()) ::
@@ -334,19 +443,27 @@ defmodule Ankusa.Edge.Quarantine do
              bytes: non_neg_integer(),
              entries: non_neg_integer(),
              pending: non_neg_integer(),
-             max_bytes: pos_integer()
+             max_bytes: pos_integer(),
+             claims: non_neg_integer()
            }}
           | {:error, :store_unavailable}
   def held(instance) do
     counters = counters_table(instance)
 
-    {:ok,
-     %{
-       bytes: :ets.lookup_element(counters, :bytes, 2),
-       entries: :ets.lookup_element(counters, :entries, 2),
-       pending: :ets.lookup_element(counters, :pending, 2),
-       max_bytes: Ankusa.config(instance).quarantine.max_bytes
-     }}
+    case :ets.info(claims_table(instance), :size) do
+      :undefined ->
+        {:error, :store_unavailable}
+
+      claims ->
+        {:ok,
+         %{
+           bytes: :ets.lookup_element(counters, :bytes, 2),
+           entries: :ets.lookup_element(counters, :entries, 2),
+           pending: :ets.lookup_element(counters, :pending, 2),
+           max_bytes: Ankusa.config(instance).quarantine.max_bytes,
+           claims: claims
+         }}
+    end
   rescue
     ArgumentError -> {:error, :store_unavailable}
   end
@@ -585,12 +702,16 @@ defmodule Ankusa.Edge.Quarantine do
     case held_totals(instance) do
       {:ok, {bytes, entries}} ->
         new_table(buckets_table(instance))
+        new_table(claims_table(instance))
         counters = new_table(counters_table(instance))
         :ets.insert(counters, [{:bytes, bytes}, {:entries, entries}, {:pending, 0}])
 
         schedule_sweep()
         schedule_retention(@retention_interval_ms)
-        {:ok, %{instance: instance, pruning: nil}}
+
+        # `claimants`: pid => monitor ref; `reconciling`: a reconcile process's
+        # monitor ref => its job.
+        {:ok, %{instance: instance, pruning: nil, claimants: %{}, reconciling: %{}}}
 
       {:error, reason} ->
         {:stop, {:quarantine_init_failed, reason}}
@@ -622,21 +743,40 @@ defmodule Ankusa.Edge.Quarantine do
   # One multi-get and one synced batch: the scan that found `hits` ran in the
   # caller, so this is all a delete holds the pen's writes up for. The counts
   # are settled here, before the reply, so they never depend on the caller.
-  def handle_call({:delete, :verification, hits, attrs, context}, _from, state) do
-    reply = delete_present(state.instance, hits, attrs, context)
+  # Under `:skip` a claimed key is not deleted, and no key this deletes can be
+  # claimed while it does; under `:override` the claims of what it deleted go.
+  def handle_call({:delete, :verification = class, hits, attrs, context, claims}, _from, state) do
+    table = claims_table(state.instance)
+    won = if claims == :skip, do: mark(table, hits, class), else: hits
+    reply = delete_present(state.instance, won, attrs, context)
 
     case reply do
       {:ok, deleted} ->
-        counters = counters_table(state.instance)
-        give_back(counters, :bytes, hits_bytes(deleted))
-        give_back(counters, :entries, length(deleted))
+        released(state.instance, hits_bytes(deleted), length(deleted))
+
+        if claims == :override,
+          do: Enum.each(deleted, fn {key, _size} -> :ets.delete(table, key) end)
 
       {:error, _reason} ->
         :ok
     end
 
+    # Only the pen deletes its own marks, and nothing else can take them.
+    if claims == :skip, do: Enum.each(won, fn {key, _size} -> :ets.delete(table, key) end)
+
     {:reply, reply, state}
   end
+
+  # A claimant is monitored once: its claims are reconciled when it exits.
+  @impl true
+  def handle_cast({:claimant, pid}, state) do
+    if Map.has_key?(state.claimants, pid),
+      do: {:noreply, state},
+      else: {:noreply, put_in(state.claimants[pid], Process.monitor(pid))}
+  end
+
+  def handle_cast({:reconcile, pid, keys}, state),
+    do: {:noreply, start_reconcile(state, %{claimant: pid, keys: keys})}
 
   defp drain_writes(froms, groups, n) when n >= @write_group, do: {froms, groups, n}
 
@@ -649,6 +789,8 @@ defmodule Ankusa.Edge.Quarantine do
   end
 
   # The hits still in the store, deleted in one synced batch: `{:ok, deleted}`.
+  defp delete_present(_instance, [], _attrs, _context), do: {:ok, []}
+
   defp delete_present(instance, hits, attrs, context) do
     with {:ok, found} <- Store.multi_get(instance, :quarantine, Enum.map(hits, &elem(&1, 0))),
          present = for({hit, {:ok, _value}} <- Enum.zip(hits, found), do: hit),
@@ -678,6 +820,120 @@ defmodule Ankusa.Edge.Quarantine do
   end
 
   defp hits_bytes(hits), do: Enum.reduce(hits, 0, fn {_key, size}, sum -> sum + size end)
+
+  defp claims_opt(opts) do
+    case Keyword.get(opts, :claims, :skip) do
+      claims when claims in [:skip, :override] ->
+        claims
+
+      other ->
+        raise ArgumentError, "claims must be :skip or :override, got: #{inspect(other)}"
+    end
+  end
+
+  # The hits the pen won a mark on: the ones no release has claimed.
+  defp mark(table, hits, class) do
+    pen = self()
+    Enum.filter(hits, fn {key, size} -> :ets.insert_new(table, {key, size, class, pen}) end)
+  end
+
+  # Takes `claimant`'s claim on `key`, if it still has one: `{:ok, size}`. The
+  # select-delete of the exact row is what makes the take atomic against an
+  # erase taking the same claim.
+  defp take_claim(table, key, claimant) do
+    case :ets.lookup(table, key) do
+      [{^key, _size, _class, ^claimant} = row] ->
+        if :ets.select_delete(table, [{row, [], [true]}]) == 1,
+          do: {:ok, elem(row, 1)},
+          else: :none
+
+      _other ->
+        :none
+    end
+  end
+
+  # Tell the counts that `entries` entries holding `bytes` left the pen.
+  defp released(_instance, 0, 0), do: :ok
+
+  defp released(instance, bytes, entries) do
+    counters = counters_table(instance)
+    give_back(counters, :bytes, bytes)
+    give_back(counters, :entries, entries)
+  end
+
+  # ── claim reconcile (ADR 0008 §3) ─────────────────────────────────────────
+
+  # A process the pen monitors, never the pen: it waits for the queue writer.
+  # `keys: :all` is every claim of a claimant that exited.
+  defp start_reconcile(state, job) do
+    job = Map.put_new(job, :backoff, @reconcile_backoff_ms)
+    instance = state.instance
+    table = claims_table(instance)
+    {_pid, ref} = spawn_monitor(fn -> exit({:shutdown, reconcile_run(instance, table, job)}) end)
+    put_in(state.reconciling[ref], job)
+  end
+
+  # `{:reconciled, [{key, gone?}]}` or `{:reconcile_failed, reason}`.
+  defp reconcile_run(instance, table, %{claimant: claimant, keys: keys}) do
+    keys =
+      if keys == :all,
+        do: :ets.select(table, [{{:"$1", :_, :_, claimant}, [], [:"$1"]}]),
+        else: keys
+
+    with [_ | _] <- keys,
+         :ok <- writer_barrier(instance),
+         {:ok, found} <- Store.multi_get(instance, :quarantine, keys) do
+      {:reconciled, Enum.zip_with(keys, found, fn key, read -> {key, read == :not_found} end)}
+    else
+      [] -> {:reconciled, []}
+      {:error, reason} -> {:reconcile_failed, reason}
+    end
+  rescue
+    error -> {:reconcile_failed, error}
+  catch
+    kind, reason -> {:reconcile_failed, {kind, reason}}
+  end
+
+  # The writer is past everything sent to it before this call: a system
+  # request is handled after the calls already in its mailbox, with a small
+  # reply and nothing copied. Never `:sys.suspend/2`: after a timeout its
+  # message would still suspend the writer, with nobody left to resume it. A
+  # writer that is not running has nothing in flight.
+  defp writer_barrier(instance) do
+    case Ankusa.whereis(instance, :queue_writer) do
+      nil ->
+        :ok
+
+      writer ->
+        try do
+          {:ok, _statistics} = :sys.statistics(writer, :get, @barrier_timeout_ms)
+          :ok
+        catch
+          :exit, {:noproc, _} -> :ok
+          :exit, reason -> {:error, {:writer_barrier, reason}}
+        end
+    end
+  end
+
+  # A key gone from the store left the pen in the claimant's batch: settle it.
+  # A key still there stays held: drop the claim, give nothing back. Only the
+  # claimant's own claims are touched.
+  defp apply_verdicts(instance, claimant, verdicts) do
+    table = claims_table(instance)
+
+    {bytes, entries} =
+      Enum.reduce(verdicts, {0, 0}, fn {key, gone?}, {bytes, entries} = acc ->
+        case take_claim(table, key, claimant) do
+          {:ok, size} when gone? -> {bytes + size, entries + 1}
+          _kept_or_none -> acc
+        end
+      end)
+
+    released(instance, bytes, entries)
+  end
+
+  defp has_claims?(table, claimant),
+    do: :ets.select(table, [{{:_, :_, :_, claimant}, [], [true]}], 1) != :"$end_of_table"
 
   # What a purge says about itself: the filter and what it took (`delete/5` adds
   # the count and the bytes), never a body.
@@ -736,6 +992,42 @@ defmodule Ankusa.Edge.Quarantine do
     schedule_retention(if reason == {:shutdown, :more}, do: 1_000, else: @retention_interval_ms)
     {:noreply, %{state | pruning: nil}}
   end
+
+  # A reconcile finished: apply its verdicts, or run it again after a backoff.
+  # Until one finishes the claims stay, and keep blocking deletes.
+  def handle_info({:DOWN, ref, :process, _pid, reason}, %{reconciling: reconciling} = state)
+      when is_map_key(reconciling, ref) do
+    {job, reconciling} = Map.pop!(reconciling, ref)
+    state = %{state | reconciling: reconciling}
+
+    case reason do
+      {:shutdown, {:reconciled, verdicts}} ->
+        apply_verdicts(state.instance, job.claimant, verdicts)
+
+      failed ->
+        Logger.warning(
+          "[ankusa] quarantine claim reconcile failed, retrying in #{job.backoff} ms: " <>
+            inspect(failed)
+        )
+
+        next = %{job | backoff: min(job.backoff * 2, @reconcile_backoff_max_ms)}
+        Process.send_after(self(), {:reconcile, next}, job.backoff)
+    end
+
+    {:noreply, state}
+  end
+
+  # A claimant exited: whatever it still claims is reconciled.
+  def handle_info({:DOWN, ref, :process, pid, _reason}, %{claimants: claimants} = state)
+      when :erlang.map_get(pid, claimants) == ref do
+    state = %{state | claimants: Map.delete(claimants, pid)}
+
+    if has_claims?(claims_table(state.instance), pid),
+      do: {:noreply, start_reconcile(state, %{claimant: pid, keys: :all})},
+      else: {:noreply, state}
+  end
+
+  def handle_info({:reconcile, job}, state), do: {:noreply, start_reconcile(state, job)}
 
   def handle_info(_message, state), do: {:noreply, state}
 
@@ -876,6 +1168,12 @@ defmodule Ankusa.Edge.Quarantine do
   # The instance name is operator config: one atom per instance, never request input.
   # sobelow_skip ["DOS.BinToAtom"]
   defp counters_table(instance), do: :"ankusa_quarantine_counters_#{instance}"
+
+  # Claim rows `{summary_key, size, class, claimant}`: written by claimants and
+  # by the pen's deletes, owned (and recreated empty at a restart) by the pen.
+  # The instance name is operator config: one atom per instance, never request input.
+  # sobelow_skip ["DOS.BinToAtom"]
+  defp claims_table(instance), do: :"ankusa_quarantine_claims_#{instance}"
 
   defp new_table(name),
     do:

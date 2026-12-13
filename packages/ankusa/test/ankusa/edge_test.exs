@@ -486,9 +486,12 @@ defmodule Ankusa.EdgeTest do
     purge = Task.async(fn -> Ankusa.Edge.Quarantine.purge(inst, %{}, 3) end)
     eventually(fn -> Process.info(pen, :message_queue_len) == {:message_queue_len, 1} end)
 
-    # Meanwhile a release takes the oldest one out, as a replay commit does.
+    # Meanwhile a release takes the oldest one out, as a replay does: it claims
+    # it, commits its delete, and settles the claim, which gives the bytes back.
+    first_hit = {first_key, first.size}
+    assert {:ok, [^first_hit]} = Ankusa.Edge.Quarantine.claim(inst, :verification, [first_hit])
     :ok = Store.write(inst, Ankusa.Edge.Quarantine.delete_ops(first_key), sync: true)
-    :ok = Ankusa.Edge.Quarantine.released(inst, first.size, 1)
+    :ok = Ankusa.Edge.Quarantine.settle(inst, :verification, [first_key])
 
     :ok = :sys.resume(pen)
     assert {:ok, %{deleted: 2, more: false}} = Task.await(purge)
@@ -613,6 +616,146 @@ defmodule Ankusa.EdgeTest do
     # A second pass finds nothing, writes nothing and reports nothing.
     assert {:ok, %{deleted: 0, bytes: 0, more: false}} = Ankusa.Edge.Quarantine.prune(inst)
     refute_receive {:pruned, _}
+  end
+
+  describe "claims (ADR 0008 §2, §3)" do
+    alias Ankusa.Audit.Context
+    alias Ankusa.Edge.Quarantine
+
+    defp hits(entries), do: Enum.map(entries, fn {key, entry} -> {key, entry.size} end)
+
+    defp claims(inst) do
+      {:ok, %{claims: claims}} = Quarantine.held(inst)
+      claims
+    end
+
+    # A claimant in a process of its own, alive until killed.
+    defp claimant(inst, hits) do
+      parent = self()
+
+      pid =
+        spawn(fn ->
+          send(parent, {:claimed, self(), Quarantine.claim(inst, :verification, hits)})
+          Process.sleep(:infinity)
+        end)
+
+      on_exit(fn -> Process.exit(pid, :kill) end)
+      assert_receive {:claimed, ^pid, {:ok, won}}
+      {pid, won}
+    end
+
+    test "a claimed entry is neither purged nor deleted, and its claimant settles it once" do
+      config = start_edge(quarantining(["q"]))
+      inst = config.instance
+      [{first_key, first} | _] = entries = hold_entries(inst, 3)
+      first_hit = {first_key, first.size}
+
+      assert {:ok, [^first_hit]} = Quarantine.claim(inst, :verification, [first_hit])
+      # Held by this process: another claimant wins nothing.
+      assert {_pid, []} = claimant(inst, [first_hit])
+      assert claims(inst) == 1
+
+      assert {:ok, %{deleted: 2}} = Quarantine.purge(inst, %{}, 10)
+
+      assert {:ok, []} =
+               Quarantine.delete(inst, :verification, hits(entries), nil, Context.system())
+
+      assert {:ok, [%{id: id}]} = Quarantine.recent(inst, 10)
+      assert id == first.id
+
+      # The release's batch deleted it; settling gives its bytes and entry back.
+      :ok = Store.write(inst, Quarantine.delete_ops(first_key), sync: true)
+      :ok = Quarantine.settle(inst, :verification, [first_key])
+      assert {:ok, %{entries: 0, bytes: 0, claims: 0}} = Quarantine.held(inst)
+    end
+
+    test "unclaim lets a delete take the entry; a page past the cap claims nothing" do
+      config = start_edge(quarantining(["q"]))
+      inst = config.instance
+      [{key, entry}, {_key, kept}] = hold_entries(inst, 2)
+      hit = {key, entry.size}
+
+      assert {:ok, [^hit]} = Quarantine.claim(inst, :verification, [hit])
+      assert {:ok, []} = Quarantine.delete(inst, :verification, [hit], nil, Context.system())
+      :ok = Quarantine.unclaim(inst, [key])
+      assert {:ok, [^hit]} = Quarantine.delete(inst, :verification, [hit], nil, Context.system())
+
+      kept_size = kept.size
+      assert {:ok, %{entries: 1, bytes: ^kept_size, claims: 0}} = Quarantine.held(inst)
+
+      too_many = for i <- 1..10_001, do: {"key-#{i}", 1}
+      assert {:error, :overload} = Quarantine.claim(inst, :verification, too_many)
+      assert claims(inst) == 0
+
+      # A pen that is not running has nothing to claim in.
+      assert {:error, :store_unavailable} = Quarantine.claim(:no_such_pen, :verification, [hit])
+      assert {:error, :store_unavailable} = Quarantine.held(:no_such_pen)
+    end
+
+    test "an erase's delete takes claimed entries and their claims; the claimant settles nothing" do
+      config = start_edge(quarantining(["q"]))
+      inst = config.instance
+      [first, second, {_key, third}] = entries = hold_entries(inst, 3)
+      [first_hit, second_hit, _third_hit] = hits(entries)
+
+      assert {:ok, [^first_hit]} = Quarantine.claim(inst, :verification, [first_hit])
+
+      erase = [claims: :override]
+
+      assert {:ok, [^first_hit, ^second_hit]} =
+               Quarantine.delete(
+                 inst,
+                 :verification,
+                 hits([first, second]),
+                 nil,
+                 Context.system(),
+                 erase
+               )
+
+      third_size = third.size
+      assert {:ok, %{entries: 1, bytes: ^third_size, claims: 0}} = Quarantine.held(inst)
+
+      # The erase took the claim: the claimant's settle gives nothing back twice.
+      :ok = Quarantine.settle(inst, :verification, [elem(first_hit, 0)])
+      assert {:ok, %{entries: 1, bytes: ^third_size}} = Quarantine.held(inst)
+
+      assert_raise ArgumentError, fn ->
+        Quarantine.delete(inst, :verification, [first_hit], nil, Context.system(), claims: :maybe)
+      end
+    end
+
+    test "a claimant that exits is reconciled: a gone entry is settled, a held one keeps its count" do
+      config = start_edge(quarantining(["q"]))
+      inst = config.instance
+      [{gone_key, _gone} = gone, held, {_key, other}] = hold_entries(inst, 3)
+
+      {pid, won} = claimant(inst, hits([gone, held]))
+      assert length(won) == 2
+
+      # Its batch landed for one of the two, then it died before settling.
+      :ok = Store.write(inst, Quarantine.delete_ops(gone_key), sync: true)
+      Process.exit(pid, :kill)
+      eventually(fn -> claims(inst) == 0 end)
+
+      expected = elem(held, 1).size + other.size
+      assert {:ok, %{entries: 2, bytes: ^expected}} = Quarantine.held(inst)
+      assert {:ok, listed} = Quarantine.recent(inst, 10)
+      assert length(listed) == 2
+    end
+
+    test "reconcile/2 from a live claimant settles what is gone and gives up what is held" do
+      config = start_edge(quarantining(["q"]))
+      inst = config.instance
+      [{gone_key, _gone}, {held_key, held}] = entries = hold_entries(inst, 2)
+
+      assert {:ok, [_, _]} = Quarantine.claim(inst, :verification, hits(entries))
+      :ok = Store.write(inst, Quarantine.delete_ops(gone_key), sync: true)
+      :ok = Quarantine.reconcile(inst, [gone_key, held_key])
+      eventually(fn -> claims(inst) == 0 end)
+
+      held_size = held.size
+      assert {:ok, %{entries: 1, bytes: ^held_size}} = Quarantine.held(inst)
+    end
   end
 
   defp held_envelope(received_at) do

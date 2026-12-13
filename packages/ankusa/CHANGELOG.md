@@ -41,6 +41,21 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
   and `released/3` is internal, called only by a quarantine release. Giving
   back nothing (a purge of entries whose summary did not decode, which count
   0 bytes) no longer resets the pen's byte count to 0.
+- **A quarantine release claims what it moves, so a purge cannot take a hook a
+  release is delivering** (ADR 0008 §2, §3). A `kind: :quarantine` replay job
+  claims each page's entries before it reads them (ETS in the Replayer, no call
+  to the pen per page); a purge and the retention sweep skip a claimed entry,
+  so each held hook is released or purged, never both. Before, a purge that
+  committed between a release's read and its batch left the release delivering
+  a hook the purge counted gone, and both gave its bytes back. A claim ends
+  when the release settles it (which gives the bytes back), gives it up, or
+  exits: the pen then reconciles it against the store once the queue writer is
+  past the release's batch, retrying from 1 s to 30 s until it can, and never
+  expires a live claim. A release whose writer exited under its batch hands its
+  claims to the same reconcile. `Quarantine.held/1` returns `claims`;
+  `delete/5` takes `claims: :override`, which a tenant erase passes to delete
+  claimed entries; `released/3` is private. An entry another release job holds
+  claimed counts as `skipped`.
 
 ### Added
 
@@ -64,6 +79,13 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 - `bench/quarantine_giveback_bench.exs`, self-asserting: the pen's counts equal
   a fold of its entries after a delete whose caller was killed, a purge, a
   tenant erase and a restart.
+- The gauge `ankusa_quarantine_claims` (from `[:ankusa, :quarantine, :state]`):
+  the pen entries releases hold claimed, at most 10 000 a node.
+- `bench/quarantine_claims_bench.exs`, self-asserting: a release of 2 000 hooks
+  racing a looping purge moves or loses each hook exactly once with the pen's
+  writes unharmed, and a claim ends with its claimant (settled, given up, or
+  reconciled by the pen past a stalled writer, a missing writer or an
+  unreadable store), never with a timer.
 - `mise run bench:tenants` (CI's `bench-tenant` job) also runs
   `bench/tenant_fairness_bench.exs`, `bench/quarantine_bench.exs` and
   `bench/quarantine_purge_bench.exs`, so the tenant isolation they assert is

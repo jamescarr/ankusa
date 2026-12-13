@@ -1743,11 +1743,26 @@ before it answers, so a purge whose caller timed out or died after the pen
 committed no longer leaves the pen counting bytes it does not hold (and
 refusing hooks with `503 quarantine_full` it has room for) until a restart.
 
+**A release claims what it moves.** A `quarantine` replay job claims the
+entries of a page before it reads them: a row in a table the pen owns, written
+by the Replayer itself, so a release adds no call to the pen per page. A purge
+and the retention sweep skip a claimed entry, and the release's own read finds
+an entry a purge removed before the claim gone, so each held hook ends up
+released or purged, never both. A claim ends when the release settles it (its
+batch deleted the entry, and the bytes go back against the cap), gives it up
+(the hook stays held), or exits: the pen then waits until the queue writer is
+past the batch the release sent it, looks for the entries in the store, settles
+the ones that are gone and gives up the rest. No timer expires a claim; a check
+that cannot finish (a writer stuck for 5 s, a store that cannot be read) is
+retried from 1 s, doubling to 30 s, and the entries stay claimed until it does.
+A tenant erase deletes claimed entries too: the writer refuses a release for a
+tenant being erased, so that release commits nothing.
+
 | | |
 | --- | --- |
 | Cap | 1 000 writes waiting for the pen's group commit (queued or in the group being committed), plus the per-source bucket and `max_bytes` above |
 | Sweep | a source's bucket row is deleted once it is full again (every 60 s); a write leaves the count when the pen has answered it |
-| Metric | `ankusa_quarantine_pending` (writes waiting), `ankusa_quarantine_bytes`, `ankusa_quarantine_entries`: all three read from counters the pen keeps (a write and a release update them; a purge, the retention sweep and an erase are counted inside the pen as they delete), never from a scan; `ankusa_quarantine_max_bytes` is the cap they are compared with. `AnkusaQuarantineNearFull` warns above 80 % of it for 15 minutes and `AnkusaQuarantineRefusing` pages once `503 quarantine_full` has gone on for 5 |
+| Metric | `ankusa_quarantine_pending` (writes waiting), `ankusa_quarantine_bytes`, `ankusa_quarantine_entries`: all three read from counters the pen keeps (a write and a release update them; a purge, the retention sweep and an erase are counted inside the pen as they delete), never from a scan; `ankusa_quarantine_max_bytes` is the cap they are compared with. `AnkusaQuarantineNearFull` warns above 80 % of it for 15 minutes and `AnkusaQuarantineRefusing` pages once `503 quarantine_full` has gone on for 5. `ankusa_quarantine_claims` is the entries releases hold claimed: at most 10 000 a node (a page that would pass it fails and its tick retries it), and back to 0 whenever no `quarantine` job runs |
 | Refusal | the 1 001st waiting write is `503 overload` with `Retry-After: 1`, and spends no token and no bytes; a write the pen does not answer within 5 s is `503 store_unavailable` (it may still land afterwards, so it keeps its token and its bytes counted) |
 
 **Inspect** with `GET /v1/quarantine` on the admin port (newest first, no
@@ -1773,7 +1788,8 @@ the archive gets it, and every delivery carries the job's id as `replay_id`.
 The commit and the pen delete are one synced batch. A hook that still fails
 stays in the pen and counts as `skipped`; one that is a duplicate of a hook
 already accepted (the provider's own retry got through) leaves the pen and
-counts as `skipped` too. Filters (`source_id`, `id`, `since`/`until` on
+counts as `skipped` too, and so does an entry another release job holds
+claimed. Filters (`source_id`, `id`, `since`/`until` on
 `received_at`) are optional, and, like a `dlq` job, a `quarantine` job only
 touches hooks quarantined at or before its creation. The job runs in the
 Replayer, so it needs the `:dispatch` and `:edge` roles on the node that holds
@@ -1782,7 +1798,8 @@ the pen.
 **Purge** what will never verify with `DELETE /v1/quarantine` — the same
 filters plus `limit` (default 1000, at most 10 000 per call), oldest first.
 It answers `{"deleted": n, "bytes": b, "more": false}` and frees those bytes
-against the cap. One call examines at most 100 000 entries: `"more": true` says
+against the cap. An entry a running release has claimed is neither deleted nor
+counted. One call examines at most 100 000 entries: `"more": true` says
 it stopped there before finding `limit` matches or reaching the end of the
 range, so later entries may match; a call with a later `since` reaches them.
 
