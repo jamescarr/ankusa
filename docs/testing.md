@@ -422,6 +422,16 @@ The always-on tests cover:
   fold's counts, 500 `put/3` at 100 a second beside a purge looping over the
   whole pen all answer `:ok` with p99 under 50 ms, a selective purge leaves the
   counts equal to the remaining summaries, and a restart keeps them.
+  Every delete goes through the pen, which settles the counts before it
+  answers: a delete whose caller was killed while the pen held its request
+  still gives back exactly what it deleted, a delete with no audit row writes
+  none and one of entries already gone gives nothing back twice, the retention
+  sweep deletes through the pen with its `quarantine.retention` row, and an
+  erase on a node without the edge role (no pen) still removes the tenant's
+  entries. `bench/quarantine_giveback_bench.exs` (self-asserting; `MIX_ENV=test
+  mix run bench/quarantine_giveback_bench.exs`) exits 1 unless the counts equal
+  a fold of the pen after a delete whose caller was killed, a purge, an erase
+  and a restart.
   Admission (`edge_rate_limit_test.exs`): the per-address limit answers `429`
   over a real socket before a declared 1 000-byte body is read, an IPv6 address
   is its `/64`, `X-Forwarded-For` counts only behind a trusted proxy, an address

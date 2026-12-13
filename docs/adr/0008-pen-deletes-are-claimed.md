@@ -32,6 +32,8 @@ Two defects follow.
 
 For `:policy` the give-back is the class's: `:held_bytes` and `:held_hooks`, and the share row of each tenant, found by decoding the keys.
 
+A node without the `:edge` role runs no pen, so it has no counters and no claims; an erase there still removes the entries its store holds from when it had the role, and `delete/5` then makes the same presence check and synced batch in its caller.
+
 ### §2. A release claims, then moves, then settles
 
 A claim is a row `{key, size, class, claimant}` in a public ETS table the pen owns; `claimant` is the pid that took it. Taking one is an ETS insert in the claimant's own process, so a release adds nothing to the pen's mailbox, which is the pen's write path (ADR 0007 §5).

@@ -502,6 +502,133 @@ defmodule Ankusa.EdgeTest do
              Ankusa.Audit.list(inst, action: "quarantine.purge")
   end
 
+  test "a delete whose caller died still gives its bytes and entries back" do
+    config = start_edge(quarantining(["q"]))
+    inst = config.instance
+    [{first_key, first}, {second_key, second}, {_key, third}] = hold_entries(inst, 3)
+    hits = [{first_key, first.size}, {second_key, second.size}]
+    attrs = %{action: "quarantine.purge", resource: "quarantine", detail: %{}}
+
+    pen = Ankusa.whereis(inst, :quarantine)
+    :ok = :sys.suspend(pen)
+    on_exit(fn -> if Process.alive?(pen), do: :sys.resume(pen) end)
+
+    # The caller's request is queued in the pen; the caller dies before the pen
+    # gets to it, so nobody is left to give anything back but the pen.
+    caller =
+      spawn(fn ->
+        Ankusa.Edge.Quarantine.delete(
+          inst,
+          :verification,
+          hits,
+          attrs,
+          Ankusa.Audit.Context.system()
+        )
+      end)
+
+    eventually(fn -> Process.info(pen, :message_queue_len) == {:message_queue_len, 1} end)
+    Process.exit(caller, :kill)
+    :ok = :sys.resume(pen)
+    _ = :sys.get_state(pen)
+
+    third_size = third.size
+    assert {:ok, %{entries: 1, bytes: ^third_size}} = Ankusa.Edge.Quarantine.held(inst)
+    assert {:ok, [%{id: id}]} = Ankusa.Edge.Quarantine.recent(inst, 10)
+    assert id == third.id
+
+    assert {:ok, %{entries: [%{detail: %{"deleted" => 2, "bytes" => bytes}}]}} =
+             Ankusa.Audit.list(inst, action: "quarantine.purge")
+
+    assert bytes == first.size + second.size
+  end
+
+  test "delete/5 without an audit row, with nothing left to delete, and of an unknown class" do
+    config = start_edge(quarantining(["q"]))
+    inst = config.instance
+    [{key, first}, {_key, second}] = hold_entries(inst, 2)
+    context = Ankusa.Audit.Context.system()
+    hit = {key, first.size}
+    second_size = second.size
+
+    assert {:ok, [^hit]} = Ankusa.Edge.Quarantine.delete(inst, :verification, [hit], nil, context)
+    assert {:ok, %{entries: 1, bytes: ^second_size}} = Ankusa.Edge.Quarantine.held(inst)
+
+    # Already gone: nothing is deleted, and nothing is given back twice.
+    assert {:ok, []} = Ankusa.Edge.Quarantine.delete(inst, :verification, [hit], nil, context)
+    assert {:ok, %{entries: 1, bytes: ^second_size}} = Ankusa.Edge.Quarantine.held(inst)
+    assert {:ok, %{entries: []}} = Ankusa.Audit.list(inst, action: "quarantine.purge")
+
+    # Nothing to delete never waits for the pen.
+    pen = Ankusa.whereis(inst, :quarantine)
+    :ok = :sys.suspend(pen)
+    on_exit(fn -> if Process.alive?(pen), do: :sys.resume(pen) end)
+    assert {:ok, []} = Ankusa.Edge.Quarantine.delete(inst, :verification, [], nil, context)
+    :ok = :sys.resume(pen)
+
+    # The policy class is HLD-4's; until then it is not a class.
+    class = String.to_atom("policy")
+
+    assert_raise FunctionClauseError, fn ->
+      Ankusa.Edge.Quarantine.delete(inst, class, [hit], nil, context)
+    end
+  end
+
+  test "the retention sweep deletes through the pen, which settles the counts" do
+    config = start_edge(quarantining(["q"]))
+    inst = config.instance
+    # Past the default 14 days of `quarantine.retention_days`.
+    old_at = System.system_time(:millisecond) - 15 * 86_400_000
+
+    for i <- 1..3 do
+      assert :ok = Ankusa.Edge.Quarantine.put(inst, held_envelope(old_at + i), :bad_signature)
+    end
+
+    [{_key, kept}] = hold_entries(inst, 1)
+
+    ref = make_ref()
+    me = self()
+
+    :telemetry.attach(
+      "pruned-#{inspect(ref)}",
+      [:ankusa, :quarantine, :pruned],
+      fn _event, measurements, _meta, _ -> send(me, {:pruned, measurements}) end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach("pruned-#{inspect(ref)}") end)
+
+    assert {:ok, %{deleted: 3, bytes: bytes, more: false}} = Ankusa.Edge.Quarantine.prune(inst)
+    assert_receive {:pruned, %{count: 3, bytes: ^bytes}}
+
+    kept_size = kept.size
+    assert {:ok, %{entries: 1, bytes: ^kept_size}} = Ankusa.Edge.Quarantine.held(inst)
+
+    assert {:ok, %{entries: [%{detail: detail}]}} =
+             Ankusa.Audit.list(inst, action: "quarantine.retention")
+
+    assert %{"deleted" => 3, "bytes" => ^bytes} = detail
+    assert detail["oldest_received_at"] == old_at + 1
+    assert detail["newest_received_at"] == old_at + 3
+
+    # A second pass finds nothing, writes nothing and reports nothing.
+    assert {:ok, %{deleted: 0, bytes: 0, more: false}} = Ankusa.Edge.Quarantine.prune(inst)
+    refute_receive {:pruned, _}
+  end
+
+  defp held_envelope(received_at) do
+    %Envelope{
+      id: Ankusa.UUIDv7.generate(),
+      source_id: "q",
+      tenant_id: "default",
+      received_at: received_at,
+      method: "POST",
+      path: "/webhooks/q",
+      headers: [],
+      body: "old",
+      size: 3
+    }
+  end
+
   test "load shed: a full batcher queue returns 503 with Retry-After" do
     # A batch that lingers a minute holds the one record max_queue allows, so
     # the next request is shed at once.

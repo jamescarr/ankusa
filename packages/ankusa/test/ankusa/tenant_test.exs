@@ -461,6 +461,47 @@ defmodule Ankusa.TenantTest do
       assert leftovers(inst, "acme", ord) == []
     end
 
+    test "an erase on a node without the edge role still removes the pen entries left in its store" do
+      config = start_instance(roles: [:dispatch])
+      inst = config.instance
+
+      # No pen runs here (no counts to settle): an entry left from when the node
+      # had the edge role, written as the pen writes it.
+      env = envelope("acme", "acme.billing")
+      held = Envelope.to_binary(%{env | seq: nil})
+
+      summary =
+        Quarantine.encode_summary(
+          %{
+            id: env.id,
+            source_id: env.source_id,
+            tenant_id: env.tenant_id,
+            received_at: env.received_at,
+            reason: :bad_signature
+          },
+          held
+        )
+
+      %{size: size} = :erlang.binary_to_term(summary)
+
+      :ok =
+        Store.write(
+          inst,
+          [
+            {:put, :quarantine, Keys.quarantine_summary(env.received_at, env.id), summary},
+            {:put, :quarantine, Keys.quarantine_body(env.received_at, env.id), held}
+          ],
+          sync: true
+        )
+
+      job = %{instance: inst, tenant: "acme", context: Context.system(), counts: %{}}
+
+      assert {:ok, %{quarantine: 1, quarantine_bytes: ^size}} =
+               Ankusa.Tenant.Erase.run(:quarantine, job)
+
+      assert {:ok, []} = Quarantine.recent(inst, 10)
+    end
+
     test "a tenant that is being erased takes no hook, and one that was erased is a new tenant" do
       config = start_instance(roles: [:edge])
       inst = config.instance

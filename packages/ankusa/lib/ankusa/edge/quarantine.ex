@@ -28,12 +28,15 @@ defmodule Ankusa.Edge.Quarantine do
   another source's `hit/3` or `put/3` wait for it. Only the disk write is
   shared: the caller hands its two rows to the pen process, which commits every
   write that has queued up meanwhile in **one** synced `Ankusa.Store.write/3` (a
-  group commit), so a flood costs one fsync per group instead of one per request
+  group commit) so a flood costs one fsync per group instead of one per request
   and holds one dirty-IO scheduler however many callers wait. The pen process
   otherwise keeps the node-start recovery of the byte and entry counts, the
-  bucket sweep, the retention sweep and a purge's commit; `held/1` reads the
-  counts in the caller, and `purge/4` scans in the caller, so neither ever
-  queues a write behind a scan.
+  bucket sweep, the retention sweep, and every delete of its entries
+  (`delete/5`: a purge, the retention sweep, a tenant erase), which takes the
+  deleted bytes and entries off the counts before it answers, so a caller that
+  gives up or dies never leaves the pen counting what it no longer holds.
+  `held/1` reads the counts in the caller, and a purge or the retention sweep
+  scans in its own process, so neither ever queues a write behind a scan.
 
   Each record is two keys in this node's `Ankusa.Store`, committed in one synced
   batch: a small summary (id, source, tenant, time, reason, size) that
@@ -55,7 +58,7 @@ defmodule Ankusa.Edge.Quarantine do
   # Idle buckets are dropped this often (a missing bucket is a full one).
   @sweep_interval_ms 60_000
   @max_ms 0xFFFF_FFFF_FFFF_FFFF
-  @purge_timeout_ms 60_000
+  @delete_timeout_ms 60_000
   # The most keys one `purge/4` call examines, counted before its filter.
   @purge_max_scan 100_000
   @retention_interval_ms 3_600_000
@@ -192,11 +195,11 @@ defmodule Ankusa.Edge.Quarantine do
     ArgumentError -> {:error, :store_unavailable}
   end
 
-  @doc """
-  Tell the pen that `entries` entries holding `bytes` left it: a purge, a
-  release, an erase or the retention sweep deleted them. A no-op when the pen is
-  not running on this node.
-  """
+  @doc false
+  # Tell the pen that `entries` entries holding `bytes` left it. Only a release
+  # (`Dispatch.Replayer`) still calls it: a purge, the retention sweep and an
+  # erase are settled inside `delete/5`. PEN-3 moves the release to claims and
+  # makes this private. A no-op when the pen is not running on this node.
   @spec released(atom(), non_neg_integer(), non_neg_integer()) :: :ok
   def released(_instance, 0, 0), do: :ok
 
@@ -217,9 +220,10 @@ defmodule Ankusa.Edge.Quarantine do
   them.
 
   The scan runs in the caller; only the delete goes through the pen
-  (`purge_commit/4`), so a purge never holds up the pen's writes for longer than
-  its own commit. A purge that finds nothing calls nothing and writes no audit
-  row. A pen that is not running (its domain restarting), or a store that
+  (`delete/5`), so a purge never holds up the pen's writes for longer than its
+  own commit, and the pen gives the bytes back before it answers. A purge that
+  finds nothing calls nothing and writes no audit row. A pen that is not
+  running (its domain restarting), or a store that
   cannot be read, is `{:error, :store_unavailable}`. Options: `audit:`, the
   `Ankusa.Audit.Context` of the change.
   """
@@ -236,10 +240,14 @@ defmodule Ankusa.Edge.Quarantine do
 
       {:ok, hits, more} ->
         with {:ok, deleted} <-
-               purge_commit(instance, hits, purge_attrs(filter, limit), Context.from_opts(opts)) do
-          bytes = deleted |> Enum.map(&elem(&1, 1)) |> Enum.sum()
-          released(instance, bytes, length(deleted))
-          {:ok, %{deleted: length(deleted), bytes: bytes, more: more}}
+               delete(
+                 instance,
+                 :verification,
+                 hits,
+                 purge_attrs(filter, limit),
+                 Context.from_opts(opts)
+               ) do
+          {:ok, %{deleted: length(deleted), bytes: hits_bytes(deleted), more: more}}
         end
 
       {:error, error} ->
@@ -249,20 +257,39 @@ defmodule Ankusa.Edge.Quarantine do
   end
 
   @doc false
-  # The pen's half of a purge: of `hits` (`{summary_key, size}`, found by a scan
-  # in the caller), delete the ones still in the store, with their audit row
-  # (`attrs`, whose `detail` gains `"deleted"` and `"bytes"`), in one synced
-  # batch. Returns the hits it deleted: an entry a release deleted after the
-  # scan is not deleted, counted or given back twice. It changes no counter; the
-  # caller gives back what it deleted. Nothing left to delete writes nothing.
-  @spec purge_commit(atom(), [{binary(), non_neg_integer()}], map(), Context.t()) ::
-          {:ok, [{binary(), non_neg_integer()}]} | {:error, :store_unavailable}
-  def purge_commit(instance, hits, attrs, %Context{} = context) when is_list(hits) do
-    GenServer.call(
-      Ankusa.via(instance, :quarantine),
-      {:purge_commit, hits, attrs, context},
-      @purge_timeout_ms
-    )
+  # Every delete of pen entries goes through here (ADR 0008 §1): a purge, the
+  # retention sweep and a tenant erase; HLD-4 adds the `:policy` class. Of
+  # `hits` (`{summary_key, size}`, found by a scan in the caller) the pen deletes
+  # the ones still in the store in one synced batch, with the audit row `attrs`
+  # describes (its `detail` gains `"deleted"` and `"bytes"`) or, for `nil`, with
+  # none, and takes their bytes and one entry each off its counts before it
+  # replies. A caller that times out or dies therefore changes nothing, and no
+  # caller gives anything back itself. Returns the hits it deleted: one a release
+  # deleted after the scan is not deleted, counted or given back twice. Nothing
+  # left to delete writes nothing.
+  #
+  # A node without the `:edge` role runs no pen, so no counts: the same presence
+  # check and batch run in the caller, for entries left from when it had one.
+  @spec delete(
+          atom(),
+          :verification,
+          [{binary(), non_neg_integer()}],
+          map() | nil,
+          Context.t()
+        ) :: {:ok, [{binary(), non_neg_integer()}]} | {:error, :store_unavailable}
+  def delete(_instance, :verification, [], _attrs, %Context{}), do: {:ok, []}
+
+  def delete(instance, :verification = class, hits, attrs, %Context{} = context)
+      when is_list(hits) and (is_map(attrs) or is_nil(attrs)) do
+    if Config.role?(Ankusa.config(instance), :edge) do
+      GenServer.call(
+        Ankusa.via(instance, :quarantine),
+        {:delete, class, hits, attrs, context},
+        @delete_timeout_ms
+      )
+    else
+      delete_present(instance, hits, attrs, context)
+    end
   catch
     :exit, _reason -> {:error, :store_unavailable}
   end
@@ -270,7 +297,8 @@ defmodule Ankusa.Edge.Quarantine do
   @doc """
   Delete the entries held longer than `quarantine.retention_days`, oldest first,
   in synced batches of at most #{1_000}, each with its audit row
-  (`quarantine.retention`). An entry a live `kind: :quarantine` replay job can
+  (`quarantine.retention`) and each through the pen (`delete/5`), which settles
+  its counts before it answers. An entry a live `kind: :quarantine` replay job can
   still reach (received at or after the earliest `since` of one) stays; so does
   everything while the replayer cannot say. Runs hourly, in a process of its own;
   callable on its own. `more` says a pass's budget, not the end of the pen,
@@ -592,18 +620,22 @@ defmodule Ankusa.Edge.Quarantine do
   end
 
   # One multi-get and one synced batch: the scan that found `hits` ran in the
-  # caller, so this is all a purge holds the pen's writes up for.
-  def handle_call({:purge_commit, hits, attrs, context}, _from, state) do
-    with {:ok, found} <-
-           Store.multi_get(state.instance, :quarantine, Enum.map(hits, &elem(&1, 0))),
-         present = for({hit, {:ok, _value}} <- Enum.zip(hits, found), do: hit),
-         :ok <- commit_purge(state.instance, present, attrs, context) do
-      {:reply, {:ok, present}, state}
-    else
-      {:error, error} ->
-        Logger.error("[ankusa] quarantine purge failed: #{inspect(error)}")
-        {:reply, {:error, :store_unavailable}, state}
+  # caller, so this is all a delete holds the pen's writes up for. The counts
+  # are settled here, before the reply, so they never depend on the caller.
+  def handle_call({:delete, :verification, hits, attrs, context}, _from, state) do
+    reply = delete_present(state.instance, hits, attrs, context)
+
+    case reply do
+      {:ok, deleted} ->
+        counters = counters_table(state.instance)
+        give_back(counters, :bytes, hits_bytes(deleted))
+        give_back(counters, :entries, length(deleted))
+
+      {:error, _reason} ->
+        :ok
     end
+
+    {:reply, reply, state}
   end
 
   defp drain_writes(froms, groups, n) when n >= @write_group, do: {froms, groups, n}
@@ -616,20 +648,39 @@ defmodule Ankusa.Edge.Quarantine do
     end
   end
 
-  defp commit_purge(_instance, [], _attrs, _context), do: :ok
+  # The hits still in the store, deleted in one synced batch: `{:ok, deleted}`.
+  defp delete_present(instance, hits, attrs, context) do
+    with {:ok, found} <- Store.multi_get(instance, :quarantine, Enum.map(hits, &elem(&1, 0))),
+         present = for({hit, {:ok, _value}} <- Enum.zip(hits, found), do: hit),
+         :ok <- commit_delete(instance, present, attrs, context) do
+      {:ok, present}
+    else
+      {:error, error} ->
+        Logger.error("[ankusa] quarantine delete failed: #{inspect(error)}")
+        {:error, :store_unavailable}
+    end
+  end
 
-  defp commit_purge(instance, hits, attrs, context) do
-    bytes = hits |> Enum.map(&elem(&1, 1)) |> Enum.sum()
+  defp commit_delete(_instance, [], _attrs, _context), do: :ok
 
+  defp commit_delete(instance, hits, nil, _context),
+    do: Store.write(instance, Enum.flat_map(hits, &delete_ops(elem(&1, 0))), sync: true)
+
+  defp commit_delete(instance, hits, attrs, context) do
     detail =
-      Map.merge(Map.get(attrs, :detail, %{}), %{"deleted" => length(hits), "bytes" => bytes})
+      Map.merge(Map.get(attrs, :detail, %{}), %{
+        "deleted" => length(hits),
+        "bytes" => hits_bytes(hits)
+      })
 
     ops = Enum.flat_map(hits, fn {key, _size} -> delete_ops(key) end)
     Audit.commit(instance, context, Map.put(attrs, :detail, detail), ops)
   end
 
-  # What a purge says about itself: the filter and what it took (`purge_commit/4`
-  # adds the count and the bytes), never a body.
+  defp hits_bytes(hits), do: Enum.reduce(hits, 0, fn {_key, size}, sum -> sum + size end)
+
+  # What a purge says about itself: the filter and what it took (`delete/5` adds
+  # the count and the bytes), never a body.
   defp purge_attrs(filter, limit) do
     filter_detail =
       for {key, value} when not is_nil(value) <- filter, into: %{}, do: {to_string(key), value}
@@ -837,7 +888,11 @@ defmodule Ankusa.Edge.Quarantine do
       ])
 
   # Counters never go below zero, and a pen that is not running has nothing to
-  # give back to.
+  # give back to. Nothing to give back must not touch the row: with an
+  # increment of 0 the threshold of `{2, 0, 0, 0}` is an upper bound, and any
+  # count above 0 would be reset to 0.
+  defp give_back(_table, _key, 0), do: :ok
+
   defp give_back(table, key, amount) do
     :ets.update_counter(table, key, {2, -amount, 0, 0})
     :ok
@@ -858,10 +913,8 @@ defmodule Ankusa.Edge.Quarantine do
           {:ok, acc}
 
         hits ->
-          pruned = prune_hits(instance, hits)
-
-          with {:ok, bytes} <- pruned do
-            acc = %{acc | deleted: acc.deleted + length(hits), bytes: acc.bytes + bytes}
+          with {:ok, deleted, bytes} <- prune_hits(instance, hits) do
+            acc = %{acc | deleted: acc.deleted + deleted, bytes: acc.bytes + bytes}
 
             if length(hits) < @retention_chunk,
               do: {:ok, acc},
@@ -871,32 +924,29 @@ defmodule Ankusa.Edge.Quarantine do
     end
   end
 
-  # One chunk, in one synced batch with its audit row: `{:ok, bytes}`.
+  # One chunk, through the pen (`delete/5`): one synced batch with its audit row
+  # (the pen adds the count and the bytes), and the counts settled there.
+  # `{:ok, deleted, bytes}`.
   defp prune_hits(instance, hits) do
-    ops = Enum.flat_map(hits, fn {key, _size} -> delete_ops(key) end)
-    bytes = hits |> Enum.map(&elem(&1, 1)) |> Enum.sum()
     <<?s, oldest::64, _::binary>> = hits |> hd() |> elem(0)
     <<?s, newest::64, _::binary>> = hits |> List.last() |> elem(0)
 
     attrs = %{
       action: "quarantine.retention",
       resource: "quarantine",
-      detail: %{
-        "deleted" => length(hits),
-        "bytes" => bytes,
-        "oldest_received_at" => oldest,
-        "newest_received_at" => newest
-      }
+      detail: %{"oldest_received_at" => oldest, "newest_received_at" => newest}
     }
 
-    with :ok <- Audit.commit(instance, Context.system(), attrs, ops) do
-      released(instance, bytes, length(hits))
+    with {:ok, deleted} <- delete(instance, :verification, hits, attrs, Context.system()) do
+      bytes = hits_bytes(deleted)
 
-      Ankusa.Telemetry.emit([:quarantine, :pruned], %{count: length(hits), bytes: bytes}, %{
-        instance: instance
-      })
+      if deleted != [] do
+        Ankusa.Telemetry.emit([:quarantine, :pruned], %{count: length(deleted), bytes: bytes}, %{
+          instance: instance
+        })
+      end
 
-      {:ok, bytes}
+      {:ok, length(deleted), bytes}
     end
   end
 end
