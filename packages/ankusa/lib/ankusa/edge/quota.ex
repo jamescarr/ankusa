@@ -472,7 +472,10 @@ defmodule Ankusa.Edge.Quota do
     :ets.delete(dirty, key)
 
     case :ets.take(counters, key) do
+      # Nothing counted. The mark goes back: a refund that emptied the row left
+      # it for the checkpoint, which deletes the `q:` row still naming this window.
       [] ->
+        :ets.insert(dirty, {key})
         {:ok, %{hooks: 0, bytes: 0}}
 
       [{^key, hooks, bytes, _warned, _refused, _since} = row] ->
@@ -489,7 +492,7 @@ defmodule Ankusa.Edge.Quota do
           {:ok, %{hooks: hooks, bytes: bytes}}
         else
           {:error, reason} ->
-            restore(counters, row)
+            restore(instance, row)
             :ets.insert(dirty, {key})
             {:error, if(reason == :audit_backlog, do: :audit_backlog, else: :store_unavailable)}
         end
@@ -518,10 +521,15 @@ defmodule Ankusa.Edge.Quota do
   end
 
   # A reset that could not commit gives the count back: as it was, or added
-  # into the row a charge created meanwhile.
-  defp restore(counters, {key, hooks, bytes, _warned, _refused, _since} = row) do
-    unless :ets.insert_new(counters, row),
-      do: :ets.update_counter(counters, key, [{2, hooks}, {3, bytes}])
+  # into the row a charge created meanwhile, whose own crossings are already in
+  # `states`, so the taken row's are taken out.
+  defp restore(instance, {key, hooks, bytes, _warned, _refused, _since} = row) do
+    counters = counters_table(instance)
+
+    unless :ets.insert_new(counters, row) do
+      :ets.update_counter(counters, key, [{2, hooks}, {3, bytes}])
+      drop_states(instance, row)
+    end
   end
 
   defp drop_states(instance, {{_tenant, window}, _hooks, _bytes, warned, refused, _since}) do

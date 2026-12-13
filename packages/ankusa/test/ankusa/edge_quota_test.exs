@@ -291,6 +291,19 @@ defmodule Ankusa.Edge.QuotaTest do
       assert %{hooks: 1} = Quota.usage(inst, "acme", @quota)
     end
 
+    test "a reset after a refund emptied the row still lets the stored row go", %{inst: inst} do
+      {:ok, receipt} = Quota.charge(inst, "acme", @quota, 1)
+      :ok = Quota.flush(inst)
+      assert {{:day, _}, 1, 1, 0, 0, _} = stored(inst, "acme")
+
+      :ok = Quota.refund(inst, receipt)
+      assert {:ok, %{hooks: 0, bytes: 0}} = Quota.reset(inst, "acme", @quota)
+
+      restart_quota!(inst)
+      assert stored(inst, "acme") == nil
+      assert %{hooks: 0, counted_since: nil} = Quota.usage(inst, "acme", @quota)
+    end
+
     test "forget drops every window of one tenant and nothing of another", %{inst: inst} do
       month = %{period: :month, hooks: 1}
       {:ok, _} = Quota.charge(inst, "acme", @quota, 1)
