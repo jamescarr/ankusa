@@ -25,6 +25,11 @@ defmodule Ankusa.Metrics.Gauges do
       `pending` (writes waiting for its group commit), and `max_bytes` (the
       configured `quarantine.max_bytes`, what `bytes` is capped at); on an
       `:edge` node.
+    * `[:ankusa, :quota, :state]` — `warning` and `exceeded` (how many tenants
+      crossed each threshold of their quota in the live windows) and `rows`
+      (the quota counter's rows), from `Ankusa.Edge.Quota.states/1`: the
+      counter keeps the first two as it detects a crossing, so nothing is
+      scanned; on an `:edge` node.
     * `[:ankusa, :disk, :state]` — `free_bytes` and `total_bytes` of the file
       system holding `data_dir`, only while `:disksup` (`:os_mon`) runs. Core
       does not start `:os_mon`; `ankusa_server` does.
@@ -87,6 +92,7 @@ defmodule Ankusa.Metrics.Gauges do
     if store?, do: probe(instance, :audit, &audit/1)
     if Config.role?(config, :edge), do: probe(instance, :quarantine, &quarantine/1)
     if Config.role?(config, :edge), do: probe(instance, :sources, &sources(&1, config))
+    if Config.role?(config, :edge), do: probe(instance, :quota, &quota/1)
     probe(instance, :disk, &disk(&1, config))
     probe(instance, :http, &http_pools/1)
     probe(instance, :sink_batch, &sink_batch/1)
@@ -248,6 +254,8 @@ defmodule Ankusa.Metrics.Gauges do
       emit(instance, :quarantine, held)
     end
   end
+
+  defp quota(instance), do: emit(instance, :quota, Ankusa.Edge.Quota.states(instance))
 
   defp vm(instance) do
     emit(instance, :vm, %{memory_bytes: :erlang.memory(:total)})

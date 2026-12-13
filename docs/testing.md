@@ -444,6 +444,18 @@ The always-on tests cover:
   tenant past `max_queue` gets `429 tenant_overload` (never `503`) while
   another tenant still gets `201`, counters never go negative, and 200
   concurrent charges admit exactly the share.
+  The quota counter (`edge_quota_test.exs`): UTC day and month windows across a
+  year's end and a leap February, a cap that admits exactly its hooks or bytes
+  and refuses with the wait to the window's end plus the tenant's spread, 200
+  concurrent charges against 50 admitting exactly 50, a refund that floors at
+  zero and deletes the row it empties (the next charge begins a new count),
+  `settle/3` keeping a durable or half-committed hook, a flush and a stop that
+  write the counts and a boot that reads them back with the same
+  `counted_since`, a failed checkpoint that keeps its rows dirty and emits
+  `[:ankusa, :quota, :checkpoint_failed]`, the sweep dropping ended windows
+  and their stored rows (but not a row that names a live window), an audited
+  reset, an erase's `forget/2`, and a node whose counter is restarting
+  admitting uncounted.
   A commit is never
   abandoned: a record still buffered at its deadline behind a stuck commit is
   answered `503` and never stored, the writer refuses a batch whose deadline
@@ -1777,7 +1789,11 @@ A `CASE` with no file is `FAIL <name>: no such case`; any failure exits 1.
 `bench:tenants`, and so CI's `bench-tenant` job, runs every case, so a case
 keeps running after its bullet merged. `harness` checks the drill's own
 helpers: three hooks of two tenants posted, delivered and stored, the admin
-API answering, and the store's count unchanged by a restart.
+API answering, and the store's count unchanged by a restart. `quota_engine`
+calls the quota counter directly: five charges against `hooks: 3` admit three
+and refuse two, a refund and a restart keep the count at 2 with the same
+`counted_since`, 200 concurrent charges against `hooks: 50` admit 50, and a
+reset begins a new count.
 
 CI runs the gate as three jobs in `ci.yml` (a fourth, `bench-gateway`, has a scope
 output of its own: [below](#the-gateways-budgets-mise-run-benchgateway)), and

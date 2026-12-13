@@ -806,6 +806,11 @@ defmodule Ankusa.MetricsTest do
       # A forged hook for a quarantining source goes to the pen.
       assert {:quarantined, _} = Ankusa.Edge.Ingest.ingest(inst, request("strict", "{}"))
 
+      # One tenant past its quota: one counter row, one exceeded tenant.
+      quota = %{period: :day, hooks: 1}
+      assert {:ok, _} = Ankusa.Edge.Quota.charge(inst, "acme", quota, 2)
+      assert {:exceeded, _} = Ankusa.Edge.Quota.charge(inst, "acme", quota, 2)
+
       :ok = Ankusa.Metrics.Gauges.measure(inst)
       scrape = Ankusa.Metrics.scrape(inst)
 
@@ -831,6 +836,9 @@ defmodule Ankusa.MetricsTest do
       assert gauge(scrape, "ankusa_http_pools", inst) == 0.0
       # `demo` and `strict` both declare no `dedupe`.
       assert gauge(scrape, "ankusa_sources_without_dedupe", inst) == 2.0
+      assert gauge(scrape, "ankusa_quota_rows", inst) == 1.0
+      assert gauge(scrape, "ankusa_quota_tenants_exceeded", inst) == 1.0
+      assert gauge(scrape, "ankusa_quota_tenants_warning", inst) == 0.0
     end
 
     test "the VM memory gauge reports what the Erlang VM holds" do
@@ -946,6 +954,12 @@ defmodule Ankusa.MetricsTest do
 
       :telemetry.execute([:ankusa, :quarantine, :pruned], %{count: 2, bytes: 9}, %{instance: inst})
 
+      for _ <- 1..2,
+          do:
+            :telemetry.execute([:ankusa, :quota, :checkpoint_failed], %{rows: 5}, %{
+              instance: inst
+            })
+
       :telemetry.execute([:ankusa, :archive, :pruned], %{segments: 3, objects: 0, legacy: 1}, %{
         instance: inst
       })
@@ -960,6 +974,7 @@ defmodule Ankusa.MetricsTest do
       assert gauge(scrape, "ankusa_audit_outbox_backlog", inst) == 0.0
       assert scrape =~ ~r/^ankusa_dlq_evicted_total\{.*reason="max_rows".*\} 4(\.0)?$/m
       assert scrape =~ ~r/^ankusa_quarantine_pruned_total\{instance="#{inst}"\} 2(\.0)?$/m
+      assert scrape =~ ~r/^ankusa_quota_checkpoint_failures_total\{instance="#{inst}"\} 2(\.0)?$/m
       assert scrape =~ ~r/^ankusa_archive_catalogue_pruned_total\{instance="#{inst}"\} 3(\.0)?$/m
     end
 

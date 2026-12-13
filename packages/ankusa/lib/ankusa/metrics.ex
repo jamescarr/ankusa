@@ -298,6 +298,12 @@ defmodule Ankusa.Metrics do
           tags: [:instance]
         )
       ),
+      # A quota checkpoint that could not write its rows (`Ankusa.Edge.Quota`):
+      # they stay dirty and the next one tries again.
+      counter(
+        "ankusa.quota.checkpoint.failures.total",
+        scoped(own, event_name: [:ankusa, :quota, :checkpoint_failed], tags: [:instance])
+      ),
       sum(
         "ankusa.archive.catalogue_pruned.total",
         scoped(own,
@@ -731,7 +737,10 @@ defmodule Ankusa.Metrics do
           {"ankusa.dispatch.active_tenants", [:ankusa, :dispatch, :state], :active_tenants,
            :unit},
           {"ankusa.backup.age.seconds", [:ankusa, :backup, :state], :age_seconds, :second},
-          {"ankusa.vm.memory.bytes", [:ankusa, :vm, :state], :memory_bytes, :byte}
+          {"ankusa.vm.memory.bytes", [:ankusa, :vm, :state], :memory_bytes, :byte},
+          {"ankusa.quota.tenants.warning", [:ankusa, :quota, :state], :warning, :unit},
+          {"ankusa.quota.tenants.exceeded", [:ankusa, :quota, :state], :exceeded, :unit},
+          {"ankusa.quota.rows", [:ankusa, :quota, :state], :rows, :unit}
         ] do
       last_value(
         name,

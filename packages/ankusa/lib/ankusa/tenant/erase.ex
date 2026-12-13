@@ -12,7 +12,7 @@ defmodule Ankusa.Tenant.Erase do
 
   alias Ankusa.{Audit, Config, Lifecycle, Routes, SourceStore, Store}
   alias Ankusa.ClaimCheck.Ref
-  alias Ankusa.Edge.{Quarantine, RateLimiter}
+  alias Ankusa.Edge.{Quarantine, Quota, RateLimiter}
   alias Ankusa.Lifecycle.Publisher
   alias Ankusa.Queue.{Deliveries, Tenants}
   alias Ankusa.Queue.Deliveries.Counters
@@ -98,8 +98,19 @@ defmodule Ankusa.Tenant.Erase do
     # the tenant's fleet buckets (a no-op unless `rate_limits.scope: :fleet`;
     # best effort, the buckets expire once full again). Fleet dedupe claims
     # expire on their own TTL: Redis has no prefix delete to remove them by.
+    # The quota counter forgets the tenant before its `q:` row goes, so no
+    # checkpoint can write the row back.
     with {:ok, n} <- override,
-         :ok <- Store.write(instance, [{:delete, :default, Keys.rate_limit(tenant)}], sync: true),
+         :ok <- Quota.forget(instance, tenant),
+         :ok <-
+           Store.write(
+             instance,
+             [
+               {:delete, :default, Keys.rate_limit(tenant)},
+               {:delete, :default, Keys.quota_usage(tenant)}
+             ],
+             sync: true
+           ),
          :ok <- Ankusa.Edge.Fleet.reset_tenant(instance, tenant) do
       {:ok, %{rate_limits: n}}
     end

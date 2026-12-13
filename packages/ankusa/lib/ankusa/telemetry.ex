@@ -44,6 +44,8 @@ defmodule Ankusa.Telemetry do
   | `[:ankusa, :queue, :state]` | `:pending` (first attempts waiting), `:scheduled` (retries waiting), `:inflight`, `:dead`, `:archive_pending`, `:claim_leases` (claim packs leased to live or just-reclaimed hooks), `:lanes` (busy ordering lanes: a head due or claimed), `:lanes_blocked` (lane heads waiting out a retry or a breaker park), `:tenants`, `:oldest_due_age_ms` | `:instance` |
   | `[:ankusa, :tenant, :state]` | `:pending` (one event per tenant of the top 100 by pending) | `:instance`, `:tenant` |
   | `[:ankusa, :quarantine, :state]` | `:bytes`, `:entries`, `:pending`, `:max_bytes` (the configured `quarantine.max_bytes`) | `:instance` |
+  | `[:ankusa, :quota, :state]` | `:warning`, `:exceeded` (tenants that crossed each threshold of their quota in the live windows), `:rows` (the quota counter's rows; `Ankusa.Edge.Quota.states/1`) | `:instance`. `ankusa_quota_tenants_warning`, `ankusa_quota_tenants_exceeded`, `ankusa_quota_rows` |
+  | `[:ankusa, :quota, :checkpoint_failed]` | `:rows` (dirty rows the checkpoint could not write; they stay dirty) | `:instance`. `ankusa_quota_checkpoint_failures_total` |
   | `[:ankusa, :disk, :state]` | `:free_bytes`, `:total_bytes` | `:instance` |
   | `[:ankusa, :http, :state]` | `:pools` (outbound HTTP connection pools open in `Ankusa.HttpClient.Pools`) | `:instance` |
   | `[:ankusa, :vm, :state]` | `:memory_bytes` (`:erlang.memory(:total)`; the VM is the node's, every instance in it reports the same value) | `:instance`. `ankusa_vm_memory_bytes` |

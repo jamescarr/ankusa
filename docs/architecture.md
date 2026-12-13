@@ -525,7 +525,10 @@ most first attempts waiting), `ankusa_quarantine_bytes` against `ankusa_quaranti
 `ankusa_dispatch_tenant_inflight{tenant}` (the claimed rows of the 100 tenants
 holding the most, against their windows), `ankusa_sources_without_dedupe` (the
 configured sources with no `dedupe:`, each also a boot warning),
-`ankusa_vm_memory_bytes` (what the Erlang VM holds) and
+`ankusa_vm_memory_bytes` (what the Erlang VM holds), `ankusa_quota_rows` /
+`_tenants_exceeded` / `_tenants_warning` (the quota counter's rows, and the
+tenants past a threshold of their quota in the live windows, kept as the
+counter detects them) and
 `ankusa_dispatch_breakers_open` — what the
 [shipped alert rules](#alerts-dashboard-and-runbooks) read to alert on a growing backlog, a filling disk or an open breaker before a
 provider sees a `503`. `pending` is first attempts waiting and `scheduled`

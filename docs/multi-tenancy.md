@@ -233,7 +233,8 @@ quarantine pen refuses them, dispatch stops claiming its rows, and the queue
 stage waits (bounded, retried) until the tenant's `inflight` counter is 0, so
 an attempt that is running cannot write a delivery row back after its row was
 deleted. Then, in order and each recorded before the next: its sources and
-routes (audited, each a `deleted` lifecycle event), its rate-limit override,
+routes (audited, each a `deleted` lifecycle event), its rate-limit override
+and its quota count,
 its pending, in-flight and dead rows and archive obligations (reclaiming the
 hooks nobody else holds), its quarantine rows, every object under
 `claims/tenant=<tenant>/` in every claim store, its dedupe keys, and the
