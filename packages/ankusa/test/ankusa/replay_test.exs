@@ -984,7 +984,16 @@ defmodule Ankusa.ReplayTest do
       state
     end)
 
-    Process.sleep(1_500)
+    # A step has claimed (the pen monitors its claimant from the first claim),
+    # failed with `writer_down`, and the pen has reconciled what it claimed.
+    pen = Ankusa.whereis(inst, :quarantine)
+    replayer = Ankusa.whereis(inst, :replayer)
+
+    poll(fn ->
+      if Map.has_key?(:sys.get_state(pen).claimants, replayer),
+        do: {:ok, :claimed},
+        else: :retry
+    end)
 
     poll(fn ->
       if pen_held(inst).claims == 0, do: {:ok, :reconciled}, else: :retry
