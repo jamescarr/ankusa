@@ -1707,9 +1707,10 @@ the full 10 000-key budget, `error_class=throttled`), and for every tenant
 index at once with it (`Ankusa.Queue.dead/2` directly, `TENANTS=8` is the
 bound), and exits 1 unless every case's p99 is under 100 ms.
 
-`mise run bench:tenants` runs seven self-asserting scripts, with no baseline
+`mise run bench:tenants` runs eight self-asserting scripts, with no baseline
 entry, in this order: gauges, dispatch tick, intake, tenant fairness,
-quarantine, quarantine purge, routes. Four are described elsewhere:
+quarantine, quarantine purge, the tenant policy drill, routes. Four are
+described elsewhere:
 [`bench/intake_bench.exs`](https://github.com/jamescarr/ankusa/blob/main/packages/ankusa/bench/intake_bench.exs)
 under [Dual commit](#dual-commit-wal-type-dual),
 `bench/tenant_fairness_bench.exs` above, and `bench/quarantine_bench.exs` and
@@ -1745,7 +1746,30 @@ Redis half (boot and reload through `HSCAN`) is
 (`BENCH_REBASELINE=1`) skips them: it measures the
 base commit's sources, which have neither the layout nor these APIs.
 
-CI runs it as three jobs in `ci.yml` (a fourth, `bench-gateway`, has a scope
+[`bench/tenant_policy_drill.exs`](https://github.com/jamescarr/ankusa/blob/main/packages/ankusa/bench/tenant_policy_drill.exs)
+is the drill of the tenant plan (`ANKUSA_TENANT_PLAN.md`): each bullet proves
+its behaviour with a case of its own, `bench/tenant_drill/case_<name>.exs`,
+whose value is a function of no arguments that returns `{:ok, facts}` (a
+keyword list) or `{:error, why}`. A case boots its own edge node with
+`Bench.TenantDrill.edge/1` (`bench/tenant_drill/support.exs`: a temporary data
+directory, `TenantPath` routing, the admin API, one shared source `demo` whose
+sink records what it delivers) and asserts through `Ankusa.Edge.Router` and
+`Ankusa.Admin.Router`, the store, and the node's `/metrics`. The node runs the
+`:storage` role with a compactor that only runs when asked, so a hook stays in
+the store once delivered and a case can count everything accepted. The runner
+runs every case in name order (`MIX_ENV=test mix run
+bench/tenant_policy_drill.exs`), or the ones `CASE` names
+(`CASE=harness` or `CASE=a,b`), each in a process of its own, and prints
+`PASS <name>: k1=v1 k2=v2 …` or `FAIL <name>: <why>` per case: a raise, a
+throw, an exit or `CASE_TIMEOUT_MS` (default 5 minutes) fails that case, the
+cases after it still run, and whatever instances it left running are stopped.
+A `CASE` with no file is `FAIL <name>: no such case`; any failure exits 1.
+`bench:tenants`, and so CI's `bench-tenant` job, runs every case, so a case
+keeps running after its bullet merged. `harness` checks the drill's own
+helpers: three hooks of two tenants posted, delivered and stored, the admin
+API answering, and the store's count unchanged by a restart.
+
+CI runs the gate as three jobs in `ci.yml` (a fourth, `bench-gateway`, has a scope
 output of its own: [below](#the-gateways-budgets-mise-run-benchgateway)), and
 the split is what decides the
 pipeline's length. `bench-scope` is the decision on its own: a checkout, the

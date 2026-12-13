@@ -54,6 +54,12 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
   `bench/tenant_fairness_bench.exs`, `bench/quarantine_bench.exs` and
   `bench/quarantine_purge_bench.exs`, so the tenant isolation they assert is
   checked on every hot-path change.
+- `bench/tenant_policy_drill.exs`, the tenant policy drill: one case per file
+  in `bench/tenant_drill/`, each booting its own edge node and asserting a
+  behaviour through `Ankusa.Edge.Router` and `Ankusa.Admin.Router`, with a
+  `PASS <case>: <facts>` or `FAIL <case>: <why>` line per case and exit status 1
+  on any failure. `CASE=<name>[,<name>]` runs some; `mise run bench:tenants`
+  runs them all. Its first case, `harness`, checks the drill's own helpers.
 
 ### Fixed
 
