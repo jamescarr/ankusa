@@ -434,6 +434,22 @@ The always-on tests cover:
   mix run bench/quarantine_giveback_bench.exs`) exits 1 unless the counts equal
   a fold of the pen after a delete whose caller was killed, a purge, an erase
   and a restart.
+  A release claims what it moves: a purge and a delete skip a claimed entry, a
+  second claimant wins nothing, a page past 10 000 claims is refused whole, an
+  erase deletes claimed entries and takes their claims (the claimant's settle
+  then gives nothing back), and a claimant that exits, or reports a writer that
+  exited, is reconciled by the pen (a gone entry settled, a held one kept); in
+  `replay_test.exs` a Replayer killed between its claim and its commit, a writer
+  gone under the batch, and an entry another claimant holds (counted skipped,
+  then released by the next job). `bench/quarantine_claims_bench.exs`
+  (self-asserting; `MIX_ENV=test mix run bench/quarantine_claims_bench.exs`)
+  exits 1 unless a release of 2 000 hooks racing a looping purge delivers or
+  purges every hook exactly once, with the pen's `put/3` p99 under 50 ms beside
+  it, a live claim outlasts purges, a dead claimant's claims are reconciled
+  (including past a writer stalled beyond the 5 s barrier, an unregistered
+  writer and an unreadable store, after which hooks are still acked), an erase
+  after a release's claim delivers nothing, and a pen restart mid-release leaves
+  no claim behind and the counts equal to a fold.
   Admission (`edge_rate_limit_test.exs`): the per-address limit answers `429`
   over a real socket before a declared 1 000-byte body is read, an IPv6 address
   is its `/64`, `X-Forwarded-For` counts only behind a trusted proxy, an address

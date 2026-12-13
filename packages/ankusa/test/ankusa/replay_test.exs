@@ -900,6 +900,172 @@ defmodule Ankusa.ReplayTest do
     }
   end
 
+  # ── quarantine release claims (ADR 0008 §2, §3) ────────────────────────────
+
+  defp signed_held(inst, secret, n) do
+    base = System.system_time(:millisecond) - 1_000
+
+    for i <- 1..n do
+      env = held(base + i, standard_webhooks_headers("msg_#{i}", "{}", secret))
+      :ok = Ankusa.Edge.Quarantine.put(inst, env, :no_match)
+      {Keys.quarantine_summary(env.received_at, env.id), env}
+    end
+  end
+
+  defp pen_held(inst) do
+    {:ok, held} = Ankusa.Edge.Quarantine.held(inst)
+    held
+  end
+
+  test "quarantine release: a replayer killed between its claim and its commit is reconciled by the pen" do
+    config = start_quarantining()
+    inst = config.instance
+    secret = swh_secret()
+
+    assert {:ok, _} =
+             Ankusa.SourceStore.put(inst, "acme", "billing", %{"secret" => secret}, :create)
+
+    [{_key, env}] = signed_held(inst, secret, 1)
+
+    assert {:ok, :created, job} = Replay.start(inst, kind: :quarantine)
+    # The step claims the entry, then waits in its commit for the writer.
+    writer = Ankusa.whereis(inst, :queue_writer)
+    :ok = :sys.suspend(writer)
+
+    poll(fn ->
+      queued? =
+        match?({:message_queue_len, n} when n >= 1, Process.info(writer, :message_queue_len))
+
+      if queued? and pen_held(inst).claims == 1, do: {:ok, :claimed}, else: :retry
+    end)
+
+    # A suspended writer still answers the pen's barrier, so the reconcile runs
+    # now: the entry is still held, and its claim goes with nothing given back.
+    replayer = Ankusa.whereis(inst, :replayer)
+    Process.exit(replayer, :kill)
+    claims = :"ankusa_quarantine_claims_#{inst}"
+
+    poll(fn ->
+      if :ets.match(claims, {:_, :_, :_, replayer}) == [], do: {:ok, :reconciled}, else: :retry
+    end)
+
+    assert pen_held(inst).entries == 1
+    # The dead replayer's batch is refused (its caller is gone); the restarted
+    # replayer resumes the job and moves the hook once.
+    :ok = :sys.resume(writer)
+    job = poll_job_state(inst, job.id, &(&1.state == :done))
+    assert job.moved == 1
+
+    {id, job_id} = {env.id, job.id}
+    assert_receive {:replayed, ^id, ^job_id}, 5_000
+    refute_receive {:replayed, ^id, _}, 300
+    assert %{entries: 0, bytes: 0, claims: 0} = pen_held(inst)
+  end
+
+  test "quarantine release: a writer that exits under the batch has its claims reconciled" do
+    config = start_quarantining()
+    inst = config.instance
+    secret = swh_secret()
+
+    assert {:ok, _} =
+             Ankusa.SourceStore.put(inst, "acme", "billing", %{"secret" => secret}, :create)
+
+    [{_key, env}] = signed_held(inst, secret, 1)
+    held_bytes = pen_held(inst).bytes
+
+    assert {:ok, :created, job} = Replay.start(inst, kind: :quarantine)
+    # Before the first tick, the writer's name goes: every release call exits
+    # with `noproc` (`{:writer_down, _}`), as it does when the writer is down.
+    writer = Ankusa.whereis(inst, :queue_writer)
+    name = {inst, :queue_writer}
+
+    :sys.replace_state(writer, fn state ->
+      :ok = Registry.unregister(Ankusa.Registry, name)
+      state
+    end)
+
+    # A step has claimed (the pen monitors its claimant from the first claim),
+    # failed with `writer_down`, and the pen has reconciled what it claimed.
+    pen = Ankusa.whereis(inst, :quarantine)
+    replayer = Ankusa.whereis(inst, :replayer)
+
+    poll(fn ->
+      if Map.has_key?(:sys.get_state(pen).claimants, replayer),
+        do: {:ok, :claimed},
+        else: :retry
+    end)
+
+    poll(fn ->
+      if pen_held(inst).claims == 0, do: {:ok, :reconciled}, else: :retry
+    end)
+
+    assert %{entries: 1, bytes: ^held_bytes} = pen_held(inst)
+    assert {:ok, %{state: :running, moved: 0}} = Replay.get(inst, job.id)
+
+    :sys.replace_state(writer, fn state ->
+      {:ok, _owner} = Registry.register(Ankusa.Registry, name, nil)
+      state
+    end)
+
+    job = poll_job_state(inst, job.id, &(&1.state == :done))
+    assert job.moved == 1
+
+    {id, job_id} = {env.id, job.id}
+    assert_receive {:replayed, ^id, ^job_id}, 5_000
+    refute_receive {:replayed, ^id, _}, 300
+    assert %{entries: 0, bytes: 0, claims: 0} = pen_held(inst)
+  end
+
+  test "quarantine release: an entry another claimant holds is skipped and stays held" do
+    config = start_quarantining()
+    inst = config.instance
+    secret = swh_secret()
+
+    assert {:ok, _} =
+             Ankusa.SourceStore.put(inst, "acme", "billing", %{"secret" => secret}, :create)
+
+    [{first_key, first}, {_key, second}] = signed_held(inst, secret, 2)
+    {:ok, listed} = Ankusa.Edge.Quarantine.recent(inst, 10)
+    first_size = Enum.find(listed, &(&1.id == first.id)).size
+
+    # A second release (another job, or another node's view of the same range)
+    # holds the first entry.
+    parent = self()
+
+    holder =
+      spawn(fn ->
+        send(parent, Ankusa.Edge.Quarantine.claim(inst, :verification, [{first_key, first_size}]))
+
+        receive do
+          :unclaim ->
+            :ok = Ankusa.Edge.Quarantine.unclaim(inst, [first_key])
+            send(parent, :unclaimed)
+        end
+      end)
+
+    assert_receive {:ok, [_claimed]}
+
+    assert {:ok, :created, job} = Replay.start(inst, kind: :quarantine)
+    job = poll_job_state(inst, job.id, &(&1.state == :done))
+    assert {job.moved, job.skipped} == {1, 1}
+
+    {second_id, job_id} = {second.id, job.id}
+    assert_receive {:replayed, ^second_id, ^job_id}, 5_000
+    assert {:ok, [%{id: still_held}]} = Ankusa.Edge.Quarantine.recent(inst, 10)
+    assert still_held == first.id
+
+    send(holder, :unclaim)
+    assert_receive :unclaimed
+
+    assert {:ok, :created, again} = Replay.start(inst, kind: :quarantine)
+    again = poll_job_state(inst, again.id, &(&1.state == :done))
+    assert again.moved == 1
+
+    {first_id, again_id} = {first.id, again.id}
+    assert_receive {:replayed, ^first_id, ^again_id}, 5_000
+    assert %{entries: 0, bytes: 0, claims: 0} = pen_held(inst)
+  end
+
   test "quarantine release needs the queue writer: an edge-less node refuses it" do
     config = start(%{"src" => [sinks: [{RecordSink, pid: self()}]]}, roles: [:dispatch])
 
