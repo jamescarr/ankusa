@@ -315,18 +315,21 @@ defmodule Ankusa.Tenant.Erase do
 
   # ── quarantine ─────────────────────────────────────────────────────────────
 
+  # Each page goes through the pen (`Quarantine.delete/5`), which deletes the
+  # entries still there and settles its counts before it answers; the erase's
+  # own audit row covers it, so the delete writes none.
   defp sweep_pen(instance, tenant, lower, upper, counts) do
     case Quarantine.page(instance, {lower, upper}, %{tenants: [tenant]}, 500, 50_000) do
       {:ok, hits, last, exhausted?, _scanned} ->
-        ops = Enum.flat_map(hits, fn {key, _summary} -> Quarantine.delete_ops(key) end)
-        freed = Enum.sum(for {_key, summary} <- hits, do: Map.get(summary, :size, 0))
+        hits = for {key, summary} <- hits, do: {key, Map.get(summary, :size, 0)}
 
-        with :ok <- Store.write(instance, ops, sync: true) do
-          Quarantine.released(instance, freed, length(hits))
+        with {:ok, deleted} <-
+               Quarantine.delete(instance, :verification, hits, nil, Audit.Context.system()) do
+          freed = Enum.reduce(deleted, 0, fn {_key, size}, sum -> sum + size end)
 
           counts = %{
             counts
-            | quarantine: counts.quarantine + length(hits),
+            | quarantine: counts.quarantine + length(deleted),
               quarantine_bytes: counts.quarantine_bytes + freed
           }
 

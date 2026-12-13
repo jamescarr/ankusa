@@ -1736,14 +1736,18 @@ charge wait for it. A purge scans in the caller's process, at most 100 000
 entries a call, and hands the pen only what it found: the pen deletes the ones
 still there (a release may have taken one meanwhile) with the purge's audit row
 in one synced batch, so a purge holds up the writes queued behind it for that
-commit and no longer, however large the pen. The retention sweep runs in a
-process of its own.
+commit and no longer, however large the pen. The retention sweep and a tenant
+erase do the same: each scans in its own process and hands the pen what it
+found. The pen takes the deleted entries' bytes off its count in the same step,
+before it answers, so a purge whose caller timed out or died after the pen
+committed no longer leaves the pen counting bytes it does not hold (and
+refusing hooks with `503 quarantine_full` it has room for) until a restart.
 
 | | |
 | --- | --- |
 | Cap | 1 000 writes waiting for the pen's group commit (queued or in the group being committed), plus the per-source bucket and `max_bytes` above |
 | Sweep | a source's bucket row is deleted once it is full again (every 60 s); a write leaves the count when the pen has answered it |
-| Metric | `ankusa_quarantine_pending` (writes waiting), `ankusa_quarantine_bytes`, `ankusa_quarantine_entries`: all three read from counters the pen keeps (a write, a purge, a release and the retention sweep update them), never from a scan; `ankusa_quarantine_max_bytes` is the cap they are compared with. `AnkusaQuarantineNearFull` warns above 80 % of it for 15 minutes and `AnkusaQuarantineRefusing` pages once `503 quarantine_full` has gone on for 5 |
+| Metric | `ankusa_quarantine_pending` (writes waiting), `ankusa_quarantine_bytes`, `ankusa_quarantine_entries`: all three read from counters the pen keeps (a write and a release update them; a purge, the retention sweep and an erase are counted inside the pen as they delete), never from a scan; `ankusa_quarantine_max_bytes` is the cap they are compared with. `AnkusaQuarantineNearFull` warns above 80 % of it for 15 minutes and `AnkusaQuarantineRefusing` pages once `503 quarantine_full` has gone on for 5 |
 | Refusal | the 1 001st waiting write is `503 overload` with `Retry-After: 1`, and spends no token and no bytes; a write the pen does not answer within 5 s is `503 store_unavailable` (it may still land afterwards, so it keeps its token and its bytes counted) |
 
 **Inspect** with `GET /v1/quarantine` on the admin port (newest first, no

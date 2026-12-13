@@ -30,6 +30,17 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
   ended the scan.
 - `Quarantine.released/2` is `released/3`: it takes the entries that left the
   pen with their bytes.
+- **A purge, the retention sweep and a tenant erase settle the pen's counts
+  inside the pen.** Each hands the pen what its scan found; the pen deletes the
+  entries still there in one synced batch and takes their bytes and entries off
+  its counts before it answers. Before, the caller gave them back after the
+  call returned, so a purge whose caller timed out (60 s) or died after the pen
+  committed left `ankusa_quarantine_bytes` too high until a restart, and the pen
+  refused with `503 quarantine_full` hooks it had room for.
+  `Quarantine.purge_commit/4` is `delete/5` (internal), which the three share,
+  and `released/3` is internal, called only by a quarantine release. Giving
+  back nothing (a purge of entries whose summary did not decode, which count
+  0 bytes) no longer resets the pen's byte count to 0.
 
 ### Added
 
@@ -50,6 +61,9 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
   pen, `held/1` p99 under 1 ms, and 500 `put/3` beside a purge looping over the
   whole pen all `:ok` with p99 under 50 ms; the counts stay exact across a
   purge and a restart.
+- `bench/quarantine_giveback_bench.exs`, self-asserting: the pen's counts equal
+  a fold of its entries after a delete whose caller was killed, a purge, a
+  tenant erase and a restart.
 - `mise run bench:tenants` (CI's `bench-tenant` job) also runs
   `bench/tenant_fairness_bench.exs`, `bench/quarantine_bench.exs` and
   `bench/quarantine_purge_bench.exs`, so the tenant isolation they assert is
