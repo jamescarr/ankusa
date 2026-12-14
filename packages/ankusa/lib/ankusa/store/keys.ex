@@ -49,6 +49,11 @@ defmodule Ankusa.Store.Keys do
   # build that does not know the row ignores it.
   def meta("claim_sweep_cursor"), do: "m:claim_sweep_cursor"
   def meta("imported:" <> artifact), do: "m:imported:" <> artifact
+  # The fleet policy store this node mirrors (`Ankusa.Edge.PolicySync`, ADR
+  # 0007 §10): `<<1, version::64, store_id::binary>>`, the store's id and the
+  # highest version of it this node has applied. Additive: a build that does
+  # not know the row ignores it.
+  def meta("policy_store"), do: "m:policy_store"
 
   # The store's layout version (an integer in decimal), and the resumable marker
   # of the format migration that is moving it to `to` (`Ankusa.Store.Migrate`).

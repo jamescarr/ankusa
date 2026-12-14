@@ -293,6 +293,7 @@ defmodule Ankusa.Instance do
             {Ankusa.Edge.RateLimiter, opts},
             {Ankusa.Edge.Quota, opts}
           ] ++
+          policy_sync_children(config, opts) ++
           batcher_children(config, opts) ++
           sink_error_children(config, opts) ++
           [
@@ -326,17 +327,27 @@ defmodule Ankusa.Instance do
   end
 
   # The shared store behind `rate_limits.scope: :fleet` / `dedupe.scope: :fleet`
-  # and the process that guards it (breaker, settle queue): before the
-  # listener, so the tables exist before the first request reaches `Ingest`. A
-  # store that cannot be reached at boot does not stop the node (see
-  # `Ankusa.RateLimiter.Store`).
+  # / `rate_limits.overrides: :fleet` and the process that guards it (breaker,
+  # settle queue): before the listener, so the tables exist before the first
+  # request reaches `Ingest`. A store that cannot be reached at boot does not
+  # stop the node (see `Ankusa.RateLimiter.Store`).
   defp fleet_children(%Config{fleet: %{store: {store, _opts}}} = config, opts) do
-    if :fleet in [config.rate_limits.scope, config.dedupe.scope],
+    if :fleet in [config.rate_limits.scope, config.rate_limits.overrides, config.dedupe.scope],
       do: [{store, opts}, {Ankusa.Edge.Fleet, opts}],
       else: []
   end
 
   defp fleet_children(_config, _opts), do: []
+
+  # The mirror of the fleet's overrides and suspensions
+  # (`rate_limits.overrides: :fleet`): after the rate limiter whose tables it
+  # fills, and before the batchers and the listener, so its first load (at most
+  # 10 s) is in force before the first hook. Isolated: a crash of it restarts
+  # nothing that serves, and the node goes on with what it last mirrored.
+  defp policy_sync_children(%Config{rate_limits: %{overrides: :fleet}} = config, opts),
+    do: isolated(config, :policy_sync, [{Ankusa.Edge.PolicySync, opts}])
+
+  defp policy_sync_children(_config, _opts), do: []
 
   # The batcher exists to group WAL commits. `wal: :none` has no log to group:
   # ingest publishes to the sinks in the request instead.

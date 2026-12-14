@@ -65,7 +65,8 @@ defmodule Ankusa.Edge.RateLimiter do
 
     1. a runtime override set through the admin API (`PUT
        /v1/tenants/:tenant/rate-limit`), persisted to this node's `Ankusa.Store`
-       and node-local, exactly like `Ankusa.SourceStore.Persistent`'s sources.
+       and node-local, exactly like `Ankusa.SourceStore.Persistent`'s sources
+       (or shared by the fleet, see "Overrides in a fleet" below).
        Its rate keys are `r:<tenant>` and its quota and hold `p:<tenant>` (ADR
        0007 §7), so a release that predates quotas still reads the rate keys.
        The tenant's suspension (`Ankusa.Tenant.Suspension`) is kept in the same
@@ -119,10 +120,30 @@ defmodule Ankusa.Edge.RateLimiter do
   its quota's count into `fleet.store` (`Ankusa.Edge.Fleet`, `fleet_charges/3`,
   `fleet_quota/3`), so the fleet admits one limit and counts one quota; this
   node's buckets and count then only answer when the store cannot. The override
-  is still read from this node (set it on every node), and `per_ip`, `node` and
-  `sources` stay per node under either scope: they protect this node's CPU, they
-  are not a quota. Per-tenant queue limits cover the group-commit batcher
-  (`wal: disk`); `wal: none` publishes inside the request and has no queue.
+  is read from this node's tables (see "Overrides in a fleet" below), and
+  `per_ip`, `node` and `sources` stay per node under either scope: they protect
+  this node's CPU, they are not a quota. Per-tenant queue limits cover the
+  group-commit batcher (`wal: disk`); `wal: none` publishes inside the request
+  and has no queue.
+
+  ## Overrides in a fleet
+
+  With `rate_limits.overrides: :node` (the default) an override and a
+  suspension are this node's: set them on every node. With `:fleet` they live
+  in `fleet.store` (ADR 0007 §10), one record per tenant (`{"limit": …,
+  "suspension": …}`), and every edge node mirrors them into the tables it
+  already reads on the request path (`Ankusa.Edge.PolicySync`, which calls
+  `apply_remote/2`). A write (`put_override/4`, `delete_override/3`,
+  `put_overrides/3`, a suspension's `put` and `delete`) is then a dual write:
+  its audit row pending, one `policy_put_many` into the store (1 000 ms at
+  most), then the row's finish. A write the store does not take is
+  `{:error, :store_unavailable}`, changes nothing and leaves no audit row. A
+  write it takes is applied to this node's tables at once and to the others'
+  within about a second; the `r:` and `p:` rows are then this node's cache of
+  the fleet's records, written unsynced, which it serves at boot until the
+  store answers. A suspension's `revision` is the version the store gave its
+  write. A tenant's record is written whole, so two nodes writing one tenant
+  at the same moment leave the later write's record.
   """
 
   use GenServer
@@ -182,6 +203,12 @@ defmodule Ankusa.Edge.RateLimiter do
   # A bulk write waits for its audit commit (`Ankusa.Audit`'s own call allows
   # 15 s), so its call to this process allows longer than that.
   @bulk_call_timeout 20_000
+
+  # Under `rate_limits.overrides: :fleet`: what one write may wait on the fleet
+  # store, and how long this node remembers the version of a write it made, so
+  # a page of changes read before the write cannot undo it here.
+  @policy_timeout_ms 1_000
+  @recent_ms 60_000
 
   # What an override stores beside its rate keys, in `p:<tenant>` (ADR 0007 §7):
   # `r:<tenant>` keeps exactly the keys a release without quotas parses.
@@ -307,7 +334,16 @@ defmodule Ankusa.Edge.RateLimiter do
         # write takes one above it, whatever the clock says.
         revision = :ets.foldl(fn {_t, %{revision: r}}, acc -> max(r, acc) end, 0, suspensions)
 
-        {:ok, %{instance: instance, config: config, shard: 0, timer: timer, revision: revision}}
+        {:ok,
+         %{
+           instance: instance,
+           config: config,
+           shard: 0,
+           timer: timer,
+           revision: revision,
+           policy: policy_store(config),
+           recent: %{}
+         }}
 
       {:error, reason} ->
         {:stop, {:rate_limits_load_failed, reason}}
@@ -332,8 +368,16 @@ defmodule Ankusa.Edge.RateLimiter do
      %{
        state
        | shard: rem(shard + 1, @shards),
-         timer: Process.send_after(self(), :sweep, @sweep_tick_ms)
+         timer: Process.send_after(self(), :sweep, @sweep_tick_ms),
+         recent: prune_recent(state.recent)
      }}
+  end
+
+  defp prune_recent(recent) when map_size(recent) == 0, do: recent
+
+  defp prune_recent(recent) do
+    horizon = System.monotonic_time(:millisecond) - @recent_ms
+    Map.reject(recent, fn {_tenant, {_version, at}} -> at < horizon end)
   end
 
   # A row with `tat <= now` is a full bucket: dropping it admits exactly what
@@ -383,9 +427,41 @@ defmodule Ankusa.Edge.RateLimiter do
     validate_hook_limit!(rate_limits.node, "rate_limits.node")
     validate_sources!(rate_limits.sources)
     validate_tenant_path!(config)
+    validate_overrides!(config)
 
     :ok
   end
+
+  # Where the runtime overrides and suspensions live. `:fleet` keeps them in
+  # `fleet.store`, which must implement the policy callbacks of
+  # `Ankusa.RateLimiter.Store` (they are optional: a store written for the
+  # quota and the claim alone may not).
+  defp validate_overrides!(%Config{rate_limits: %{overrides: :node}}), do: :ok
+
+  defp validate_overrides!(%Config{rate_limits: %{overrides: :fleet}, fleet: fleet}) do
+    unless policy_store?(fleet.store) do
+      raise ArgumentError,
+            "rate_limits.overrides: :fleet needs a fleet.store that implements the " <>
+              "policy callbacks of Ankusa.RateLimiter.Store"
+    end
+
+    :ok
+  end
+
+  defp validate_overrides!(%Config{rate_limits: %{overrides: other}}) do
+    raise ArgumentError, "rate_limits.overrides must be :node or :fleet, got #{inspect(other)}"
+  end
+
+  defp policy_store?({store, _opts}) when is_atom(store),
+    do: Code.ensure_loaded?(store) and function_exported?(store, :policy_put_many, 3)
+
+  defp policy_store?(_store), do: false
+
+  # The fleet store that holds the overrides, `nil` when they are this node's.
+  defp policy_store(%Config{rate_limits: %{overrides: :fleet}, fleet: %{store: {store, _}}}),
+    do: store
+
+  defp policy_store(_config), do: nil
 
   defp validate_limit!(limit, name, config) when is_map(limit) do
     keys = Map.keys(limit)
@@ -1369,9 +1445,17 @@ defmodule Ankusa.Edge.RateLimiter do
         {:reply, {:ok, limit}, state}
 
       before ->
-        case persist_put(state.instance, context, tenant_id, before, limit) do
-          :ok ->
-            put_row(state.instance, tenant_id, limit)
+        attrs = %{
+          action: "rate_limit.put",
+          tenant: tenant_id,
+          resource: tenant_id,
+          before_hash: Audit.digest(state.instance, before),
+          after_hash: Audit.digest(state.instance, limit),
+          detail: limit_detail(limit)
+        }
+
+        case write_overrides(state, context, attrs, [{tenant_id, limit}]) do
+          {:ok, state} ->
             reset_buckets(state.instance, tenant_id)
             {:reply, {:ok, limit}, state}
 
@@ -1396,14 +1480,8 @@ defmodule Ankusa.Edge.RateLimiter do
           detail: limit_detail(current)
         }
 
-        case Audit.commit(
-               state.instance,
-               context,
-               attrs,
-               override_ops(state.instance, tenant_id, nil)
-             ) do
-          :ok ->
-            drop_row(state.instance, tenant_id)
+        case write_overrides(state, context, attrs, [{tenant_id, nil}]) do
+          {:ok, state} ->
             reset_buckets(state.instance, tenant_id)
             {:reply, :ok, state}
 
@@ -1431,10 +1509,9 @@ defmodule Ankusa.Edge.RateLimiter do
     {deletes, puts} = Enum.split_with(changes, fn {_tenant, _before, limit} -> limit == nil end)
     counts = %{put: length(puts), deleted: length(deletes), unchanged: unchanged}
 
-    case commit_many(instance, context, changes, puts, deletes) do
-      :ok ->
-        Enum.each(changes, fn {tenant, _before, limit} ->
-          if limit, do: put_row(instance, tenant, limit), else: drop_row(instance, tenant)
+    case commit_many(state, context, changes, puts, deletes) do
+      {:ok, state} ->
+        Enum.each(changes, fn {tenant, _before, _limit} ->
           reset_local_buckets(instance, tenant)
         end)
 
@@ -1460,6 +1537,41 @@ defmodule Ankusa.Edge.RateLimiter do
     case Suspension.get(state.instance, tenant_id) do
       %{mode: ^mode, reason: ^reason} = current -> {:reply, {:ok, current}, state}
       before -> suspend(state, tenant_id, mode, reason, before, context)
+    end
+  end
+
+  def handle_call({:resume, tenant_id, context}, _from, %{policy: store} = state)
+      when store != nil do
+    %{instance: instance} = state
+
+    case Suspension.get(instance, tenant_id) do
+      nil ->
+        {:reply, {:error, :not_found}, state}
+
+      current ->
+        attrs = %{
+          action: "tenant.resume",
+          tenant: tenant_id,
+          resource: tenant_id,
+          before_hash: Audit.digest(instance, current)
+        }
+
+        finish = fn [{_tenant, _limit, nil}], [version] ->
+          Map.merge(
+            %{result: "ok", revision: version},
+            published(instance, fn -> %{"tenant" => tenant_id} end)
+          )
+        end
+
+        changes = [{tenant_id, override(instance, tenant_id), nil}]
+
+        case fleet_commit(state, context, attrs, changes, finish) do
+          {:ok, state, [version]} ->
+            {:reply, :ok, %{state | revision: max(state.revision, version)}}
+
+          {:error, _reason} = error ->
+            {:reply, error, state}
+        end
     end
   end
 
@@ -1495,6 +1607,60 @@ defmodule Ankusa.Edge.RateLimiter do
           {:error, _reason} = error ->
             {:reply, error, state}
         end
+    end
+  end
+
+  def handle_call({:apply_remote, entries}, _from, %{instance: instance} = state) do
+    changes = remote_changes(state, entries)
+
+    mirror(
+      instance,
+      for({tenant, limit, suspension, _} <- changes, do: {tenant, limit, suspension})
+    )
+
+    for {tenant, _limit, _suspension, true} <- changes, do: reset_local_buckets(instance, tenant)
+    {:reply, :ok, state}
+  end
+
+  # Under `rate_limits.overrides: :fleet` the store's version of the write is
+  # its revision (ADR 0007 §6), known once the store answered: the pending row
+  # has none, and its finish carries the revision, the after hash and the
+  # event's entity.
+  defp suspend(%{policy: store} = state, tenant_id, mode, reason, before, context)
+       when store != nil do
+    %{instance: instance} = state
+
+    suspension = %{
+      mode: mode,
+      reason: reason,
+      since: if(before, do: before.since, else: System.os_time(:millisecond)),
+      revision: nil
+    }
+
+    attrs = %{
+      action: "tenant.suspend",
+      tenant: tenant_id,
+      resource: tenant_id,
+      before_hash: Audit.digest(instance, before),
+      detail: %{"mode" => Atom.to_string(mode), "reason" => reason}
+    }
+
+    finish = fn [{_tenant, _limit, applied}], [version] ->
+      Map.merge(
+        %{result: "ok", revision: version, after_hash: Audit.digest(instance, applied)},
+        published(instance, fn -> Suspension.event(tenant_id, applied) end)
+      )
+    end
+
+    changes = [{tenant_id, override(instance, tenant_id), suspension}]
+
+    case fleet_commit(state, context, attrs, changes, finish) do
+      {:ok, state, [version]} ->
+        {:reply, {:ok, %{suspension | revision: version}},
+         %{state | revision: max(state.revision, version)}}
+
+      {:error, _reason} = error ->
+        {:reply, error, state}
     end
   end
 
@@ -1555,6 +1721,286 @@ defmodule Ankusa.Edge.RateLimiter do
     end
   end
 
+  # The lifecycle entity of a row finished after the fact, flagged so the
+  # finish publishes it (`Ankusa.Audit.finish/3`); nothing with lifecycle
+  # events off.
+  defp published(instance, entity) do
+    case Lifecycle.outbox(instance, entity) do
+      %{entity: _} = outbox -> Map.put(outbox, :publish, true)
+      none -> none
+    end
+  end
+
+  # ── writing the overrides: this node's store, or the fleet's ────────────────
+
+  # `changes` is `[{tenant, limit | nil}]`: the overrides after the write, each
+  # tenant's suspension unchanged. On this node: the rows and the audit row in
+  # one synced batch, then the tables. In a fleet: `fleet_commit/5`.
+  defp write_overrides(%{policy: nil, instance: instance} = state, context, attrs, changes) do
+    ops = Enum.flat_map(changes, fn {tenant, limit} -> override_ops(instance, tenant, limit) end)
+
+    with :ok <- Audit.commit(instance, context, attrs, ops) do
+      Enum.each(changes, fn
+        {tenant, nil} -> drop_row(instance, tenant)
+        {tenant, limit} -> put_row(instance, tenant, limit)
+      end)
+
+      {:ok, state}
+    end
+  end
+
+  defp write_overrides(%{instance: instance} = state, context, attrs, changes) do
+    changes =
+      for {tenant, limit} <- changes, do: {tenant, limit, Suspension.get(instance, tenant)}
+
+    with {:ok, state, _versions} <-
+           fleet_commit(state, context, attrs, changes, fn _applied, _versions ->
+             %{result: "ok"}
+           end) do
+      {:ok, state}
+    end
+  end
+
+  # Under `rate_limits.overrides: :fleet` a write is a dual write (ADR 0007
+  # §10): its audit row pending, one `policy_put_many/3` into the fleet store,
+  # then the row's finish (`finish.(applied, versions)` builds its update). The
+  # store answers first, so a write it did not take changed nothing anywhere
+  # and leaves no row: `{:error, :store_unavailable}`. `changes` is each
+  # tenant's whole state after the write, `{tenant, limit | nil, suspension |
+  # nil}`; a suspension with no revision takes its write's version. A write it
+  # took is applied to this node's tables and cache rows before the row is
+  # finished, and remembered, so a page of changes read before it cannot undo
+  # it here (`apply_remote/2`).
+  defp fleet_commit(state, context, attrs, changes, finish) do
+    %{instance: instance, policy: store} = state
+
+    entries =
+      for {tenant, limit, suspension} <- changes,
+          do: {tenant, record_json(limit, suspension)}
+
+    result =
+      Audit.record(instance, context, attrs, fn ->
+        case policy_put_many(store, instance, entries) do
+          {:ok, versions} when length(versions) == length(entries) ->
+            applied = Enum.zip_with(changes, versions, &versioned/2)
+            mirror(instance, applied)
+            {{:ok, versions}, finish.(applied, versions)}
+
+          refused ->
+            Logger.error(
+              "[ankusa] the fleet store did not take a policy write: #{inspect(refused)}"
+            )
+
+            {{:error, :store_unavailable}, :discard}
+        end
+      end)
+
+    case result do
+      {:ok, versions} ->
+        now = System.monotonic_time(:millisecond)
+
+        recent =
+          Enum.zip_reduce(changes, versions, state.recent, fn {tenant, _, _}, version, acc ->
+            Map.put(acc, tenant, {version, now})
+          end)
+
+        {:ok, %{state | recent: recent}, versions}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  defp policy_put_many(store, instance, entries) do
+    store.policy_put_many(instance, entries, @policy_timeout_ms)
+  catch
+    kind, reason -> {:error, {kind, reason}}
+  end
+
+  defp versioned({tenant, limit, %{revision: nil} = suspension}, version),
+    do: {tenant, limit, %{suspension | revision: version}}
+
+  defp versioned({tenant, limit, suspension}, _version), do: {tenant, limit, suspension}
+
+  # A tenant's record in the fleet store (ADR 0007 §10): `nil` when it has
+  # neither an override nor a suspension. A suspension's `revision` is kept
+  # when it has one (a limit written for a suspended tenant), so every node
+  # reads the revision of the write that set it; one written now has none, and
+  # its readers take the record's version.
+  defp record_json(nil, nil), do: nil
+
+  defp record_json(limit, suspension) do
+    JSON.encode!(%{
+      "limit" => limit && limit_detail(limit),
+      "suspension" => suspension && suspension_json(suspension)
+    })
+  end
+
+  defp suspension_json(%{revision: nil, mode: mode, reason: reason, since: since}),
+    do: %{"mode" => Atom.to_string(mode), "reason" => reason, "since" => since}
+
+  defp suspension_json(suspension), do: Suspension.to_stored(suspension)
+
+  # A record read from the fleet store, as `{limit, suspension}` over what this
+  # node has now: a part this release cannot take (a key it does not know, a
+  # quota `wal: :none` cannot hold) is left as it is here, with a warning.
+  # `:error` for a record that is not a JSON object.
+  defp decode_record(_instance, _tenant, nil, _version, _config), do: {:ok, nil, nil}
+
+  defp decode_record(instance, tenant, json, version, config) do
+    case JSON.decode(json) do
+      {:ok, %{} = record} ->
+        limit = decode_limit(instance, tenant, Map.get(record, "limit"), config)
+        suspension = decode_suspension(instance, tenant, Map.get(record, "suspension"), version)
+        {:ok, limit, suspension}
+
+      _other ->
+        Logger.warning(
+          "[ankusa] skipping the fleet's record for tenant #{inspect(tenant)}: not a JSON object"
+        )
+
+        :error
+    end
+  end
+
+  defp decode_limit(_instance, _tenant, nil, _config), do: nil
+
+  defp decode_limit(instance, tenant, attrs, config) do
+    with {:ok, limit} <- parse_limit(attrs, config.max_body_bytes),
+         :ok <- node_allows(limit, config) do
+      limit
+    else
+      {:error, :invalid, message} ->
+        Logger.warning(
+          "[ankusa] keeping this node's rate limit for tenant #{inspect(tenant)}: " <>
+            "the fleet's cannot be applied here: #{message}"
+        )
+
+        override(instance, tenant)
+    end
+  end
+
+  defp decode_suspension(_instance, _tenant, nil, _version), do: nil
+
+  defp decode_suspension(instance, tenant, stored, version) do
+    stored = if is_map(stored), do: Map.put_new(stored, "revision", version), else: stored
+
+    case Suspension.from_stored(stored) do
+      {:ok, suspension} ->
+        suspension
+
+      {:error, why} ->
+        Logger.warning(
+          "[ankusa] keeping this node's suspension for tenant #{inspect(tenant)}: " <>
+            "the fleet's cannot be applied here: #{why}"
+        )
+
+        Suspension.get(instance, tenant)
+    end
+  end
+
+  # Tenants' states made this node's: the cache rows in one unsynced batch (the
+  # fleet store holds the truth; the rows are what a boot serves until it
+  # answers), then the tables the request path reads.
+  defp mirror(_instance, []), do: :ok
+
+  defp mirror(instance, applied) do
+    ops =
+      Enum.flat_map(applied, fn {tenant, limit, suspension} ->
+        cache_ops(tenant, limit, suspension)
+      end)
+
+    with {:error, reason} <- Store.write(instance, ops) do
+      Logger.warning(
+        "[ankusa] could not cache the fleet's overrides in this node's store: #{inspect(reason)}"
+      )
+    end
+
+    Enum.each(applied, fn {tenant, limit, suspension} ->
+      if limit, do: put_row(instance, tenant, limit), else: drop_row(instance, tenant)
+
+      if suspension,
+        do: :ets.insert(Suspension.table(instance), {tenant, suspension}),
+        else: :ets.delete(Suspension.table(instance), tenant)
+    end)
+  end
+
+  # ── the fleet's records, mirrored ───────────────────────────────────────────
+
+  @doc """
+  Apply records another node wrote to the fleet store (ADR 0007 §10):
+  `[{tenant, json | nil, version}]`, as `c:Ankusa.RateLimiter.Store.policy_changes/4`
+  and `c:Ankusa.RateLimiter.Store.policy_load/3` answer them (`nil`: the tenant
+  has neither an override nor a suspension). A tenant's tables and cache rows
+  change only when the record differs from what this node has, and its buckets
+  are reset when its limit did, as a write here resets them. A record older
+  than a write this node made for the tenant in the last minute is skipped: it
+  was read before that write. `Ankusa.Edge.PolicySync` calls it.
+  """
+  @spec apply_remote(atom(), [{String.t(), String.t() | nil, pos_integer()}]) :: :ok
+  def apply_remote(instance, entries) when is_list(entries) do
+    GenServer.call(
+      Ankusa.via(instance, :rate_limiter),
+      {:apply_remote, entries},
+      @bulk_call_timeout
+    )
+  end
+
+  @doc false
+  # Every tenant with an override or a suspension on this node, in name order:
+  # what `Ankusa.Edge.PolicySync` offers a store it has not followed before.
+  @spec policy_tenants(atom()) :: [String.t()]
+  def policy_tenants(instance) do
+    overrides = :ets.select(index_table(instance), [{{:"$1"}, [], [:"$1"]}])
+    suspended = :ets.select(Suspension.table(instance), [{{:"$1", :_}, [], [:"$1"]}])
+    Enum.sort(Enum.uniq(overrides ++ suspended))
+  end
+
+  @doc false
+  # `tenant`'s record as this node has it, `nil` when it has neither.
+  @spec policy_record(atom(), String.t()) :: String.t() | nil
+  def policy_record(instance, tenant),
+    do: record_json(override(instance, tenant), Suspension.get(instance, tenant))
+
+  # What the tenants' records change here: `[{tenant, limit, suspension,
+  # limit_changed?}]`, without the ones this node already has or wrote later.
+  defp remote_changes(state, entries) do
+    %{instance: instance, recent: recent} = state
+    config = Ankusa.config(instance)
+
+    Enum.flat_map(entries, fn {tenant, json, version} ->
+      with false <- superseded?(recent, tenant, version),
+           :ok <- remote_tenant(tenant),
+           {:ok, limit, suspension} <- decode_record(instance, tenant, json, version, config) do
+        current = override(instance, tenant)
+
+        if limit == current and suspension == Suspension.get(instance, tenant),
+          do: [],
+          else: [{tenant, limit, suspension, limit != current}]
+      else
+        _skipped -> []
+      end
+    end)
+  end
+
+  defp superseded?(recent, tenant, version) do
+    case Map.fetch(recent, tenant) do
+      {:ok, {written, _at}} -> written > version
+      :error -> false
+    end
+  end
+
+  defp remote_tenant(tenant) do
+    case stored_tenant(tenant) do
+      :ok ->
+        :ok
+
+      {:error, :invalid, message} ->
+        Logger.warning("[ankusa] skipping the fleet's record: #{message}")
+        :error
+    end
+  end
+
   # What the tenant's override keeps in its `p:` row: its quota and hold.
   defp override_policy(instance, tenant_id) do
     case override(instance, tenant_id) do
@@ -1589,44 +2035,37 @@ defmodule Ankusa.Edge.RateLimiter do
   # release that predates quotas reads (its parser refuses an unknown one and
   # would drop the whole override), and the quota and hold in `p:<tenant>`
   # beside the tenant's suspension, deleted when it has none of them (ADR 0007
-  # §7).
-  defp persist_put(instance, context, tenant_id, before, limit) do
-    attrs = %{
-      action: "rate_limit.put",
-      tenant: tenant_id,
-      resource: tenant_id,
-      before_hash: Audit.digest(instance, before),
-      after_hash: Audit.digest(instance, limit),
-      detail: limit_detail(limit)
-    }
+  # §7). Under `rate_limits.overrides: :fleet` the same two rows are this
+  # node's cache of the fleet's record.
+  defp override_ops(instance, tenant_id, limit),
+    do: cache_ops(tenant_id, limit, Suspension.get(instance, tenant_id))
 
-    Audit.commit(instance, context, attrs, override_ops(instance, tenant_id, limit))
-  end
-
-  # The store ops that make `limit` (`nil`: none) the tenant's override. A
-  # delete keeps the `p:` row when the tenant is suspended: the suspension is
-  # not the override's.
-  defp override_ops(instance, tenant_id, nil) do
+  # The store ops that make `limit` (`nil`: none) the tenant's override and
+  # `suspension` (`nil`: none) its suspension. A tenant without an override
+  # keeps its `p:` row while it is suspended: the suspension is not the
+  # override's.
+  defp cache_ops(tenant_id, nil, suspension) do
     [
       {:delete, :default, Keys.rate_limit(tenant_id)},
-      policy_op(tenant_id, %{}, Suspension.get(instance, tenant_id))
+      policy_op(tenant_id, %{}, suspension)
     ]
   end
 
-  defp override_ops(instance, tenant_id, limit) do
+  defp cache_ops(tenant_id, limit, suspension) do
     {policy, rate} = Map.split(limit, @policy_keys)
 
     [
       {:put, :default, Keys.rate_limit(tenant_id), JSON.encode!(limit_detail(rate))},
-      policy_op(tenant_id, policy, Suspension.get(instance, tenant_id))
+      policy_op(tenant_id, policy, suspension)
     ]
   end
 
   # A bulk write: every changed tenant's ops and one `rate_limit.bulk` audit row
-  # in one synced batch. Nothing changed is nothing written.
-  defp commit_many(_instance, _context, [], _puts, _deletes), do: :ok
+  # in one synced batch (one store call in a fleet). Nothing changed is nothing
+  # written.
+  defp commit_many(state, _context, [], _puts, _deletes), do: {:ok, state}
 
-  defp commit_many(instance, context, changes, puts, deletes) do
+  defp commit_many(%{instance: instance} = state, context, changes, puts, deletes) do
     names = fn changes -> Enum.map(changes, &elem(&1, 0)) end
 
     attrs = %{
@@ -1640,8 +2079,7 @@ defmodule Ankusa.Edge.RateLimiter do
       }
     }
 
-    ops = Enum.flat_map(changes, fn {t, _before, limit} -> override_ops(instance, t, limit) end)
-    Audit.commit(instance, context, attrs, ops)
+    write_overrides(state, context, attrs, for({t, _before, limit} <- changes, do: {t, limit}))
   end
 
   # The whole `p:<tenant>` row, rebuilt on every write to any of its keys: the

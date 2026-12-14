@@ -33,7 +33,12 @@ defmodule Ankusa.Tenant.Suspension do
   (`Ankusa.Lifecycle`) those rows are announced as `io.ankusa.tenant.suspended`
   and `io.ankusa.tenant.resumed`, with that `revision`. A tenant that is only
   suspended has a `p:` row and no `r:` row. It survives a restart, and a
-  tenant erase lifts it. Like the overrides it is this node's.
+  tenant erase lifts it. Like the overrides it is this node's, unless
+  `rate_limits.overrides: :fleet`: then it is kept in `fleet.store` with the
+  tenant's override and mirrored on every edge node, the `p:` row is this
+  node's cache of it, and its `revision` is the store's version of the write
+  that set it (ADR 0007 §6, §10; `Ankusa.Edge.RateLimiter`, "Overrides in a
+  fleet").
 
   The admin API is `PUT` and `DELETE /v1/tenants/{tenant}/suspension`
   (`tenants:write` and `tenant:*`: a tenant's own token cannot lift it).

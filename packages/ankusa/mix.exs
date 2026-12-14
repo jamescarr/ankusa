@@ -118,6 +118,7 @@ defmodule Ankusa.MixProject do
           Ankusa.Edge.Quarantine,
           Ankusa.Edge.Hold,
           Ankusa.Edge.Quota,
+          Ankusa.Edge.PolicySync,
           Ankusa.Tenant.Suspension,
           Ankusa.Storage.Compactor,
           Ankusa.Store,

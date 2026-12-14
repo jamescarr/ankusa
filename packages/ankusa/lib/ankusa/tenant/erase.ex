@@ -12,7 +12,7 @@ defmodule Ankusa.Tenant.Erase do
 
   alias Ankusa.{Audit, Config, Lifecycle, Routes, SourceStore, Store}
   alias Ankusa.ClaimCheck.Ref
-  alias Ankusa.Edge.{Hold, Quarantine, Quota, RateLimiter}
+  alias Ankusa.Edge.{Hold, PolicySync, Quarantine, Quota, RateLimiter}
   alias Ankusa.Lifecycle.Publisher
   alias Ankusa.Queue.{Deliveries, Tenants}
   alias Ankusa.Queue.Deliveries.Counters
@@ -105,7 +105,11 @@ defmodule Ankusa.Tenant.Erase do
     # behind is logged). Fleet dedupe claims
     # expire on their own TTL: Redis has no prefix delete to remove them by.
     # The quota counter forgets the tenant before its `q:` row goes, so no
-    # checkpoint can write the row back.
+    # checkpoint can write the row back. Under `rate_limits.overrides: :fleet`
+    # the override and the suspension were deleted through the fleet store, and
+    # its record of the tenant goes too (`PolicySync.forget/2`), so no node
+    # mirrors it again; only where the limiter runs, which is where the store
+    # does.
     with {:ok, n} <- override,
          :ok <- lift_suspension(instance, tenant, context, limiter?),
          :ok <- Quota.forget(instance, tenant),
@@ -119,7 +123,8 @@ defmodule Ankusa.Tenant.Erase do
              ],
              sync: true
            ),
-         :ok <- Ankusa.Edge.Fleet.forget_tenant(instance, tenant) do
+         :ok <- Ankusa.Edge.Fleet.forget_tenant(instance, tenant),
+         :ok <- forget_policy(instance, tenant, limiter?) do
       {:ok, %{rate_limits: n}}
     end
   end
@@ -305,6 +310,9 @@ defmodule Ankusa.Tenant.Erase do
   end
 
   # ── rate limit ─────────────────────────────────────────────────────────────
+
+  defp forget_policy(_instance, _tenant, false), do: :ok
+  defp forget_policy(instance, tenant, true), do: PolicySync.forget(instance, tenant)
 
   # A suspension is lifted like any other (its own `tenant.resume` row), so the
   # limiter's table forgets it before the `p:` row goes.

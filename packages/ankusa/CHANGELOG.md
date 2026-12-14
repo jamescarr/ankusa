@@ -13,6 +13,28 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 
 ### Added
 
+- **Overrides and suspensions shared by a fleet: `rate_limits.overrides:
+  :fleet`, the seam in core** (ADR 0007 §10). With the new key (`:node`, the
+  default, or `:fleet`; not reloadable) every tenant's runtime override and
+  suspension is one record in `fleet.store`: a `PUT`/`DELETE
+  …/rate-limit`, `PUT /v1/rate-limits` or `PUT`/`DELETE …/suspension` on any
+  node goes to the store first (`503 store_unavailable`, nothing changed and
+  no audit row, when it does not take it), and every edge node mirrors the
+  records into its own tables about a second later
+  (`Ankusa.Edge.PolicySync`: a load before the listener opens, at most 10 s,
+  then the changes every second, a page of 1 000 at a time). A suspension's
+  `revision` is the store's version of its write. A node keeps the mirror in
+  its own store as a cache and serves it while the store does not answer
+  (`ankusa_fleet_limiter_degraded{kind="policy"}`); a node meeting a store it
+  has not followed (the key just switched on, or a store that lost its data)
+  first offers it its own overrides and suspensions. A tenant erase removes
+  the tenant's record from the store. New in Elixir: five optional callbacks
+  of `Ankusa.RateLimiter.Store` (`policy_put_many/3`, `policy_changes/4`,
+  `policy_load/3`, `policy_import/3`, `policy_forget/3`),
+  `Ankusa.Edge.RateLimiter.apply_remote/2` and `Ankusa.Edge.PolicySync`.
+  `rate_limits.overrides: :fleet` needs a `fleet.store` that implements the
+  callbacks; the Redis store and the YAML key come next (FLT-5), so until then
+  only an embedding application can turn it on.
 - **A quota is counted once for a fleet: `rate_limits.scope: fleet`** (ADR
   0007 §10). A limit with a `quota` now boots, and an override with one is
   accepted, under fleet scope, where the quota is counted in `fleet.store`

@@ -474,7 +474,13 @@ defmodule Ankusa.Config do
               # per tenant across every edge node through `fleet.store`; `per_ip`,
               # `node` and `sources` are CPU protection for this node and stay
               # per node under either.
-              scope: :node
+              scope: :node,
+              # `:node` | `:fleet`: where the runtime overrides and suspensions
+              # (admin API) live. `:node` keeps them in this node's store;
+              # `:fleet` keeps them in `fleet.store` (which must implement the
+              # policy callbacks of `Ankusa.RateLimiter.Store`) and mirrors them
+              # on every edge node (`Ankusa.Edge.PolicySync`). Not reloadable.
+              overrides: :node
             },
             # `scope: :node | :fleet`: where the provider event key collapses
             # (`Ankusa.Dedupe`). `:node` is the writer's local index alone;

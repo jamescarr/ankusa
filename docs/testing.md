@@ -2005,6 +2005,18 @@ of one: every forged hook is `202` with a p99 within 2× of its p99 alone (or
 under 25 ms), the flooding tenant gets one `201` and then only `202` and
 `429 quota_exceeded`, its `202`s stay within its write bucket
 (`100 + 20 × (seconds + 1)`), and its share holds exactly its `202`s.
+`policy_sync` boots two nodes with `rate_limits.overrides: :fleet` on one
+in-memory policy store (`Ankusa.Test.PolicyStore`, in `test/support`, which
+`MIX_ENV=test` compiles): an override put on one is the other's within 2 s, a
+suspension on one makes the other answer `403` and its audit row carries the
+store's version as `revision`, deletes made on the second are gone from the
+first, two bulk writes of 600 and 700 tenants all reach the other node within
+5 s, a write the store refuses is `503 store_unavailable` and changes no node
+and writes no audit row, a node restarted while the store is down serves its
+cache with `ankusa_fleet_limiter_degraded{kind="policy"}` at 1 (0 once the
+store is back), a store that lost its data is filled again from both nodes,
+and an erased tenant leaves no record in it.
+`test/ankusa/edge_policy_sync_test.exs` covers the same seam case by case.
 `suspension` suspends a tenant through the admin router: under
 `mode: reject` its hooks are `403 tenant_suspended` while another tenant's are
 `201`, a forged one is still `401`, nothing reaches its quota, and

@@ -91,6 +91,7 @@ defmodule Ankusa.ReloadTest do
           rate_limits: %{
             current.rate_limits
             | scope: :fleet,
+              overrides: :fleet,
               tenants: %{"acme" => %{rate: 7, burst: 9}}
           },
           dispatch: %{
@@ -121,6 +122,7 @@ defmodule Ankusa.ReloadTest do
       # everything else is the running config's
       assert applied.port == current.port
       assert applied.rate_limits.scope == :node
+      assert applied.rate_limits.overrides == :node
       assert applied.dispatch.max_inflight == current.dispatch.max_inflight
 
       # the dispatch pipeline took its new limits without a restart

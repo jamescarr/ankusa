@@ -19,7 +19,7 @@ defmodule Ankusa.Reload do
 
   | Field | How it takes effect |
   | --- | --- |
-  | `rate_limits` (all but `scope`) | read on every request |
+  | `rate_limits` (all but `scope` and `overrides`) | read on every request |
   | `dispatch.concurrency`, `dispatch.sink_concurrency`, `dispatch.tenants` | `Ankusa.Dispatch.Pipeline.reconfigure/1`: the next scheduling step |
   | `metrics.detail` | the instance's metric definitions are rebuilt (`Ankusa.Metrics` restarts: its counters start from zero) |
   | `admin.gauge_interval_ms` | the gauge poller restarts with the new period |
@@ -124,7 +124,11 @@ defmodule Ankusa.Reload do
 
     merged = %Config{
       current
-      | rate_limits: %{next.rate_limits | scope: current.rate_limits.scope},
+      | rate_limits: %{
+          next.rate_limits
+          | scope: current.rate_limits.scope,
+            overrides: current.rate_limits.overrides
+        },
         dispatch: merge_dispatch(current.dispatch, next.dispatch),
         metrics: %{current.metrics | detail: next.metrics.detail},
         admin: %{current.admin | gauge_interval_ms: next.admin.gauge_interval_ms},
