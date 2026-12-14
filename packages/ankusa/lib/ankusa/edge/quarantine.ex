@@ -153,11 +153,13 @@ defmodule Ankusa.Edge.Quarantine do
             "quarantine.max_bytes must be a positive integer, got #{inspect(max_bytes)}"
     end
 
-    for key <- [:hold_total_bytes, :hold_max_hooks, :hold_max_bytes],
-        value = Map.get(quarantine, key),
-        not (is_integer(value) and value >= 1) do
-      raise ArgumentError,
-            "quarantine.#{key} must be a positive integer, got #{inspect(value)}"
+    for key <- [:hold_total_bytes, :hold_max_hooks, :hold_max_bytes] do
+      value = Map.get(quarantine, key)
+
+      unless is_integer(value) and value >= 1 do
+        raise ArgumentError,
+              "quarantine.#{key} must be a positive integer, got #{inspect(value)}"
+      end
     end
 
     :ok

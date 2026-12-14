@@ -271,7 +271,8 @@ defmodule Ankusa.Edge.HoldTest do
   end
 
   test "the policy class's config keys are positive integers" do
-    for key <- [:hold_total_bytes, :hold_max_hooks, :hold_max_bytes], bad <- [0, -1, 1.5, "10"] do
+    for key <- [:hold_total_bytes, :hold_max_hooks, :hold_max_bytes],
+        bad <- [0, -1, 1.5, "10", nil] do
       assert_raise ArgumentError,
                    "quarantine.#{key} must be a positive integer, got #{inspect(bad)}",
                    fn -> Quarantine.validate_config!(test_config(quarantine: %{key => bad})) end
