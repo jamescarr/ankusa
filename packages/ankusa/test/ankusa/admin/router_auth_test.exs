@@ -40,6 +40,7 @@ defmodule Ankusa.Admin.RouterAuthTest do
     {:get, "/v1/tenants/acme/rate-limit", "rate_limits:read", {:tenant, "acme"}},
     {:put, "/v1/tenants/acme/rate-limit", "rate_limits:write", {:tenant, "acme"}},
     {:delete, "/v1/tenants/acme/rate-limit", "rate_limits:write", {:tenant, "acme"}},
+    {:post, "/v1/tenants/acme/quota/reset", "rate_limits:write", {:tenant, "acme"}},
     # A confirmation naming another tenant: the operator's request is a `400`
     # that erases nothing.
     {:delete, "/v1/tenants/acme?confirm=globex", "tenants:write", :global},

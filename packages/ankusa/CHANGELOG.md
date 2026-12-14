@@ -13,6 +13,19 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 
 ### Added
 
+- **`POST /v1/tenants/{tenant}/quota/reset`: reset a tenant's quota count**
+  (ADR 0007 §3, §8). Clears the count in the current window of the quota the
+  tenant's effective limit carries and answers
+  `200 {"tenant", "reset": true, "previous": {"hooks", "bytes"}}`; the next
+  hook begins a new count. The stored count is deleted in the synced batch of
+  one `quota.reset` audit row, so a reset survives a restart, and a count of
+  nothing writes no row. A `manual` quota ends only this way; a `day` or
+  `month` quota reset mid-window runs a billing cycle that is not a calendar
+  month. Needs `rate_limits:write` and `tenant:<tenant>` and the `:edge` role;
+  a limit without a quota is `409 no_quota`. `bench/quota_bench.exs` (a
+  charge's p99 at 10³ and 10⁵ tenants, concurrent charges never passing a
+  quota, a checkpoint of 10 000 rows, the gauges' read) joins
+  `mise run bench:tenants`, and so CI's `bench-tenant` job.
 - **The quarantine pen's policy class: a tenant-keyed shelf with a share per
   tenant and a ceiling of its own** (ADR 0007 §5). `Ankusa.Edge.Hold.put/4`
   durably holds a verified hook for its tenant (reason `:quota_exceeded` or

@@ -253,6 +253,29 @@ enforces no quota until it is upgraded again. The keys, their checks and the
 `400` messages are in
 [`configuration.md#rate-limits`](configuration.md#rate-limits).
 
+### Billing cycles that are not calendar months
+
+A `day` quota starts again at midnight UTC and a `month` quota on the first,
+by themselves. A plan whose cycle starts on the day the customer signed up
+uses `period: manual`, which never resets by itself, and the control plane
+resets the count when the customer's cycle turns:
+
+```sh
+curl -X POST http://127.0.0.1:4002/v1/tenants/acme/quota/reset \
+  -H "authorization: Bearer $ADMIN_TOKEN"
+# {"tenant":"acme","reset":true,"previous":{"hooks":100000,"bytes":20480000}}
+```
+
+The answer carries the count it cleared, for the invoice. The same call resets
+a `day` or `month` quota mid-window: the tenant is let in at once and its next
+hook begins a new count. A tenant refused with `429 quota_exceeded` is
+answered `201` again from the next hook. The reset is audited (`quota.reset`)
+and survives a restart. It needs `rate_limits:write` and the tenant's own
+scope, so a tenant's token can reset its own count; a control plane that must
+keep that to itself gives tenants no `rate_limits:write`. A tenant whose limit
+carries no quota answers `409 no_quota`. The count, and so the reset, is this
+node's: in a fleet, reset it on every edge node.
+
 ## Routes are owned by a tenant and bound to a source
 
 With route management on (`routes.enabled`), the route that admitted a request
