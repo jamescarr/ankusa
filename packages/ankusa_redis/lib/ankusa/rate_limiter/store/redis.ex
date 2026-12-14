@@ -11,8 +11,9 @@ defmodule Ankusa.RateLimiter.Store.Redis do
       rate_limits: %{scope: :fleet, default: %{rate: 10, burst: 20}},
       dedupe: %{scope: :fleet}
 
-  It implements `Ankusa.RateLimiter.Store` (`hit/4`, `reset/3`) and
-  `Ankusa.Dedupe.Store` (`settle/3`); `Ankusa.Edge.Fleet` is its only caller.
+  It implements `Ankusa.RateLimiter.Store` (`hit/5`, `reset/3` and the four
+  quota callbacks) and `Ankusa.Dedupe.Store` (`settle/3`); `Ankusa.Edge.Fleet`
+  is its only caller.
 
   ## Options
 
@@ -30,6 +31,7 @@ defmodule Ankusa.RateLimiter.Store.Redis do
   | `<ns>:rl:{<tenant>}:h` | string | the tenant's hook bucket: its GCRA theoretical arrival time, microseconds on Redis's clock; expires when the bucket is full again |
   | `<ns>:rl:{<tenant>}:b` | string | the tenant's byte bucket, same encoding |
   | `<ns>:dd:{<tenant>}:<len>:<source>:<key>` | string | `pending:<node>:<hook id>` (expires after `fleet.pending_ttl_ms`) or `committed:<hook id>` (expires after the source's dedupe TTL) |
+  | `<ns>:qt:{<tenant>}:<window>` | hash | the tenant's period quota in one window (`d<day id>`, `m<month id>` or `manual`; ADR 0007 §10): `h` hooks and `b` body bytes counted, `c` when the count began (Redis's clock, milliseconds, written once by the hit that creates the key), `w` and `x` the warning's and the refusal's announcement (absent, a lease's deadline in milliseconds on Redis's clock, or `1` once announced); expires 2 days (`day`) or 32 days (`month`) after the count began, a `manual` key when it is reset |
 
   Every key of one hook carries the same `{<tenant>}` hash tag, so the one script
   that touches them is valid on a Redis Cluster. Time is Redis's own (`TIME`
@@ -37,9 +39,12 @@ defmodule Ankusa.RateLimiter.Store.Redis do
 
   ## One round trip
 
-  `hit/4` is one `EVALSHA` for the whole hook: GCRA on every bucket, then the
-  event-key claim. A denied bucket writes nothing and claims nothing; a key that
-  is already claimed spends no bucket. The scripts are loaded with `SCRIPT LOAD`
+  `hit/5` is one `EVALSHA` for the whole hook: GCRA on every bucket, then the
+  quota, then the event-key claim, then the writes. A denied bucket writes
+  nothing and claims nothing; a quota over a cap counts nothing and claims
+  nothing (it only takes the refusal's lease when that is free); a key that is
+  already claimed spends no bucket and no quota. A hit without a quota sends no
+  quota key and costs what it did before. The scripts are loaded with `SCRIPT LOAD`
   at boot, and a `NOSCRIPT` (Redis restarted) is answered with `EVAL`, which
   loads it again, inside the same call budget. `settle/3` pipelines a batch of
   claim outcomes the same way.
@@ -60,13 +65,25 @@ defmodule Ankusa.RateLimiter.Store.Redis do
   @default_pool_size 4
 
   # The reply is `[code, value]`: 0 = a bucket denied (value: retry after, ms),
-  # 1 = admitted and claimed, 2 = a committed duplicate (value: its hook id),
-  # 3 = claimed by a hook still in flight (value: retry after, ms, at most the
-  # last argument).
+  # 1 = admitted and claimed (value: 1 when this charge reached the quota's warn
+  # percent and took the warning's lease), 2 = a committed duplicate (value: its
+  # hook id), 3 = claimed by a hook still in flight (value: retry after, ms, at
+  # most the claim's hint), 4 = over the quota (value: 1 when this refusal took
+  # the refusal's lease).
+  #
+  # KEYS: the buckets, the claim's key when the claim flag is 1, the quota's key
+  # (last) when the quota flag is 1. ARGV: the bucket count, each bucket's
+  # increment and capacity, the claim's four (flag, pending value, pending TTL,
+  # hint), the quota's seven (flag, hooks cap, bytes cap, size, TTL, warn
+  # percent, lease), `0` standing for "none".
   @hit_script """
+  local function free(lease, now_ms)
+    return lease == false or (lease ~= '1' and tonumber(lease) <= now_ms)
+  end
   local n = tonumber(ARGV[1])
   local t = redis.call('TIME')
   local now = tonumber(t[1]) * 1000000 + tonumber(t[2])
+  local now_ms = math.floor(now / 1000)
   local tats = {}
   for i = 1, n do
     local inc = tonumber(ARGV[2 * i])
@@ -80,6 +97,26 @@ defmodule Ankusa.RateLimiter.Store.Redis do
     tats[i] = new_tat
   end
   local base = 2 * n + 2
+  local q = base + 4
+  local qk, hcap, bcap, size
+  if ARGV[q] == '1' then
+    qk = KEYS[#KEYS]
+    hcap = tonumber(ARGV[q + 1])
+    bcap = tonumber(ARGV[q + 2])
+    size = tonumber(ARGV[q + 3])
+    local cur = redis.call('HMGET', qk, 'h', 'b')
+    local h = tonumber(cur[1] or '0')
+    local b = tonumber(cur[2] or '0')
+    if (hcap > 0 and h + 1 > hcap) or (bcap > 0 and b + size > bcap) then
+      if free(redis.call('HGET', qk, 'x'), now_ms) then
+        redis.call('HSET', qk, 'x', string.format('%.0f', now_ms + tonumber(ARGV[q + 6])))
+        local ttl = tonumber(ARGV[q + 4])
+        if ttl > 0 and redis.call('PTTL', qk) == -1 then redis.call('PEXPIRE', qk, ttl) end
+        return {4, 1}
+      end
+      return {4, 0}
+    end
+  end
   if ARGV[base] == '1' then
     local dk = KEYS[n + 1]
     if not redis.call('SET', dk, ARGV[base + 1], 'NX', 'PX', ARGV[base + 2]) then
@@ -96,7 +133,39 @@ defmodule Ankusa.RateLimiter.Store.Redis do
   for i = 1, n do
     redis.call('SET', KEYS[i], string.format('%.0f', tats[i]), 'PX', math.ceil((tats[i] - now) / 1000) + 1)
   end
+  if qk then
+    redis.call('HSETNX', qk, 'c', string.format('%.0f', now_ms))
+    local h = redis.call('HINCRBY', qk, 'h', 1)
+    local b = redis.call('HINCRBY', qk, 'b', size)
+    local ttl = tonumber(ARGV[q + 4])
+    if ttl > 0 and redis.call('PTTL', qk) == -1 then redis.call('PEXPIRE', qk, ttl) end
+    local warn = tonumber(ARGV[q + 5])
+    if ((hcap > 0 and h * 100 >= hcap * warn) or (bcap > 0 and b * 100 >= bcap * warn))
+        and free(redis.call('HGET', qk, 'w'), now_ms) then
+      redis.call('HSET', qk, 'w', string.format('%.0f', now_ms + tonumber(ARGV[q + 6])))
+      return {1, 1}
+    end
+  end
   return {1, 0}
+  """
+
+  # One admitted charge given back, never below zero. A count that is gone stays
+  # gone: a refund creates no key.
+  @refund_script """
+  if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+  local cur = redis.call('HMGET', KEYS[1], 'h', 'b')
+  local h = math.max(0, tonumber(cur[1] or '0') - 1)
+  local b = math.max(0, tonumber(cur[2] or '0') - tonumber(ARGV[1]))
+  redis.call('HSET', KEYS[1], 'h', string.format('%.0f', h), 'b', string.format('%.0f', b))
+  return 1
+  """
+
+  # A crossing's announcement is committed (`w` or `x` becomes `1`), on a count
+  # that still exists.
+  @announced_script """
+  if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+  redis.call('HSET', KEYS[1], ARGV[1], '1')
+  return 1
   """
 
   # Promote (`p`): the key becomes committed unless another node's claim holds
@@ -119,6 +188,8 @@ defmodule Ankusa.RateLimiter.Store.Redis do
 
   @hit_sha :crypto.hash(:sha, @hit_script) |> Base.encode16(case: :lower)
   @settle_sha :crypto.hash(:sha, @settle_script) |> Base.encode16(case: :lower)
+  @refund_sha :crypto.hash(:sha, @refund_script) |> Base.encode16(case: :lower)
+  @announced_sha :crypto.hash(:sha, @announced_script) |> Base.encode16(case: :lower)
 
   # The most a `pending` answer tells a sender to wait: a claim normally settles
   # in milliseconds.
@@ -170,7 +241,7 @@ defmodule Ankusa.RateLimiter.Store.Redis do
   # `EVALSHA` hits. Best effort: a `NOSCRIPT` loads it through `EVAL` anyway.
   defp load_scripts(instance, attempts \\ 30) do
     results =
-      for script <- [@hit_script, @settle_script] do
+      for script <- [@hit_script, @settle_script, @refund_script, @announced_script] do
         Redix.command(conn(instance, 0), ["SCRIPT", "LOAD", script], timeout: 1_000)
       end
 
@@ -196,7 +267,7 @@ defmodule Ankusa.RateLimiter.Store.Redis do
   # ── Ankusa.RateLimiter.Store ────────────────────────────────────────────────
 
   @impl Ankusa.RateLimiter.Store
-  def hit(instance, charges, claim, timeout_ms) do
+  def hit(instance, charges, quota, claim, timeout_ms) do
     {_url, namespace, pool_size} = settings(instance)
 
     {bucket_keys, bucket_args} =
@@ -207,17 +278,82 @@ defmodule Ankusa.RateLimiter.Store.Redis do
       |> Enum.unzip()
 
     {claim_keys, claim_args} = claim_parts(namespace, claim)
-    keys = bucket_keys ++ claim_keys
+    {quota_keys, quota_args} = quota_parts(namespace, quota)
+    keys = bucket_keys ++ claim_keys ++ quota_keys
 
     args =
-      Enum.map([length(bucket_keys) | List.flatten(bucket_args)] ++ claim_args, &to_string/1)
+      Enum.map([length(bucket_keys) | List.flatten(bucket_args)], &to_string/1) ++
+        claim_args ++ quota_args
 
     case eval(pick(instance, pool_size), @hit_sha, @hit_script, keys, args, timeout_ms) do
       {:ok, [0, ms]} -> {:rate_limited, ms}
-      {:ok, [1, _]} -> :ok
+      {:ok, [1, 0]} -> :ok
+      {:ok, [1, 1]} -> {:ok, :warning}
       {:ok, [2, hook_id]} -> {:duplicate, hook_id}
       {:ok, [3, ms]} -> {:pending, ms}
+      {:ok, [4, 1]} -> {:quota_exceeded, true}
+      {:ok, [4, 0]} -> {:quota_exceeded, false}
       {:ok, other} -> {:error, {:unexpected_reply, other}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @impl Ankusa.RateLimiter.Store
+  def quota_refund(instance, %{tenant: tenant, window: window, size: size}, timeout_ms) do
+    {_url, namespace, pool_size} = settings(instance)
+    keys = [quota_key(namespace, tenant, window)]
+    args = [Integer.to_string(size)]
+
+    case eval(pick(instance, pool_size), @refund_sha, @refund_script, keys, args, timeout_ms) do
+      {:ok, _refunded} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @impl Ankusa.RateLimiter.Store
+  def quota_usage(instance, tenant, window, timeout_ms) do
+    {_url, namespace, pool_size} = settings(instance)
+    command = ["HMGET", quota_key(namespace, tenant, window), "h", "b", "c"]
+
+    case Redix.command(pick(instance, pool_size), command, timeout: timeout_ms) do
+      {:ok, [hooks, bytes, counted_since]} ->
+        {:ok, %{hooks: count(hooks), bytes: count(bytes), counted_since: since(counted_since)}}
+
+      {:ok, other} ->
+        {:error, {:unexpected_reply, other}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @impl Ankusa.RateLimiter.Store
+  def quota_reset(instance, tenant, window, timeout_ms) do
+    {_url, namespace, pool_size} = settings(instance)
+    command = ["DEL", quota_key(namespace, tenant, window)]
+
+    case Redix.command(pick(instance, pool_size), command, timeout: timeout_ms) do
+      {:ok, _deleted} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @impl Ankusa.RateLimiter.Store
+  def quota_announced(instance, tenant, window, threshold, timeout_ms)
+      when threshold in [:warning, :exceeded] do
+    {_url, namespace, pool_size} = settings(instance)
+    keys = [quota_key(namespace, tenant, window)]
+    args = [if(threshold == :warning, do: "w", else: "x")]
+
+    case eval(
+           pick(instance, pool_size),
+           @announced_sha,
+           @announced_script,
+           keys,
+           args,
+           timeout_ms
+         ) do
+      {:ok, _marked} -> :ok
       {:error, reason} -> {:error, reason}
     end
   end
@@ -324,6 +460,33 @@ defmodule Ankusa.RateLimiter.Store.Redis do
     do: "#{namespace}:dd:{#{tenant}}:#{byte_size(source_id)}:#{source_id}:#{key}"
 
   defp pending_value(%{node: node, hook_id: hook_id}), do: "pending:#{node}:#{hook_id}"
+
+  defp quota_key(namespace, tenant, window), do: "#{namespace}:qt:{#{tenant}}:#{window}"
+
+  defp quota_parts(_namespace, nil), do: {[], ["0", "0", "0", "0", "0", "0", "0"]}
+
+  defp quota_parts(namespace, quota) do
+    {[quota_key(namespace, quota.tenant, quota.window)],
+     [
+       "1",
+       cap(quota.hooks),
+       cap(quota.bytes),
+       Integer.to_string(quota.size),
+       cap(quota.ttl_ms),
+       Integer.to_string(quota.warn_percent),
+       Integer.to_string(quota.lease_ms)
+     ]}
+  end
+
+  # `0` is "none" to the script.
+  defp cap(nil), do: "0"
+  defp cap(value), do: Integer.to_string(value)
+
+  defp count(nil), do: 0
+  defp count(value), do: String.to_integer(value)
+
+  defp since(nil), do: nil
+  defp since(value), do: String.to_integer(value)
 
   defp claim_parts(_namespace, nil), do: {[], ["0", "", "0", "0"]}
 

@@ -54,7 +54,20 @@ defmodule Ankusa.TenantTest do
     def start_link(_opts), do: :ignore
 
     @impl true
-    def hit(_instance, _charges, _claim, _timeout_ms), do: :ok
+    def hit(_instance, _charges, _quota, _claim, _timeout_ms), do: :ok
+
+    @impl true
+    def quota_refund(_instance, _quota, _timeout_ms), do: :ok
+
+    @impl true
+    def quota_usage(_instance, _tenant, _window, _timeout_ms),
+      do: {:ok, %{hooks: 0, bytes: 0, counted_since: nil}}
+
+    @impl true
+    def quota_reset(_instance, _tenant, _window, _timeout_ms), do: :ok
+
+    @impl true
+    def quota_announced(_instance, _tenant, _window, _threshold, _timeout_ms), do: :ok
 
     @impl true
     def reset(_instance, tenant, _timeout_ms) do

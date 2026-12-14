@@ -328,6 +328,222 @@ defmodule Ankusa.RateLimiter.Store.RedisTest do
     end
   end
 
+  describe "fleet quota" do
+    # The store module called directly (core passes no quota until FLT-2), on a
+    # node whose store processes hold the connections.
+    alias Ankusa.RateLimiter.Store.Redis, as: Store
+
+    @budget 1_000
+
+    defp quota_node(ns) do
+      node = start_node(ns)
+
+      eventually(fn ->
+        match?({:ok, _}, Store.quota_usage(node, "probe", "manual", @budget))
+      end)
+
+      node
+    end
+
+    defp quota(overrides) do
+      Map.merge(
+        %{
+          tenant: "acme",
+          window: "manual",
+          hooks: 3,
+          bytes: nil,
+          size: 2,
+          ttl_ms: nil,
+          warn_percent: 99,
+          lease_ms: 30_000
+        },
+        Map.new(overrides)
+      )
+    end
+
+    defp quota_hit(node, quota, charges \\ [], claim \\ nil),
+      do: Store.hit(node, charges, quota, claim, @budget)
+
+    defp usage(node, quota) do
+      {:ok, usage} = Store.quota_usage(node, quota.tenant, quota.window, @budget)
+      usage
+    end
+
+    defp admitted?(result), do: result in [:ok, {:ok, :warning}]
+
+    test "three admissions, then the refusal that takes the lease, then one that does not" do
+      node = quota_node(namespace())
+      q = quota(hooks: 3)
+
+      results = for _ <- 1..5, do: quota_hit(node, q)
+
+      assert Enum.count(Enum.take(results, 3), &admitted?/1) == 3
+      assert Enum.drop(results, 3) == [{:quota_exceeded, true}, {:quota_exceeded, false}]
+      assert %{hooks: 3, bytes: 6, counted_since: since} = usage(node, q)
+      assert is_integer(since)
+    end
+
+    test "a refusal's lease that runs out is taken again, and quota_announced ends it" do
+      node = quota_node(namespace())
+      q = quota(hooks: 1, lease_ms: 200)
+
+      assert admitted?(quota_hit(node, q))
+      assert quota_hit(node, q) == {:quota_exceeded, true}
+      assert quota_hit(node, q) == {:quota_exceeded, false}
+
+      Process.sleep(300)
+      assert quota_hit(node, q) == {:quota_exceeded, true}
+
+      assert :ok = Store.quota_announced(node, q.tenant, q.window, :exceeded, @budget)
+      Process.sleep(300)
+      assert quota_hit(node, q) == {:quota_exceeded, false}
+      assert quota_hit(node, q) == {:quota_exceeded, false}
+    end
+
+    test "the warning is answered to exactly one hit, again after its lease, never after it is announced" do
+      node = quota_node(namespace())
+
+      once = quota(tenant: "warn-once", hooks: 4, warn_percent: 50)
+      assert for(_ <- 1..4, do: quota_hit(node, once)) == [:ok, {:ok, :warning}, :ok, :ok]
+
+      leased = quota(tenant: "warn-lease", hooks: 10, warn_percent: 10, lease_ms: 200)
+      assert quota_hit(node, leased) == {:ok, :warning}
+      assert quota_hit(node, leased) == :ok
+      Process.sleep(300)
+      assert quota_hit(node, leased) == {:ok, :warning}
+
+      assert :ok = Store.quota_announced(node, "warn-lease", "manual", :warning, @budget)
+      Process.sleep(300)
+      assert quota_hit(node, leased) == :ok
+    end
+
+    test "the byte cap counts body bytes, and a first hook bigger than it is refused" do
+      node = quota_node(namespace())
+      conn = redis()
+
+      q = quota(tenant: "bytes-co", hooks: nil, bytes: 10)
+      assert quota_hit(node, %{q | size: 6}) == :ok
+      assert quota_hit(node, %{q | size: 6}) == {:quota_exceeded, true}
+      assert %{hooks: 1, bytes: 6} = usage(node, q)
+
+      # The refusal created the key (its lease): it still expires.
+      big =
+        quota(tenant: "big", window: "d1", hooks: nil, bytes: 10, size: 20, ttl_ms: 172_800_000)
+
+      assert quota_hit(node, big) == {:quota_exceeded, true}
+      key = "#{elem(Ankusa.config(node).fleet.store, 1)[:namespace]}:qt:{big}:d1"
+      assert Redix.command!(conn, ["PTTL", key]) > 0
+      assert %{hooks: 0, bytes: 0} = usage(node, big)
+    end
+
+    test "a refund gives one hook back, never below zero, and creates no count" do
+      node = quota_node(namespace())
+      conn = redis()
+      q = quota(hooks: 3)
+
+      for _ <- 1..3, do: assert(admitted?(quota_hit(node, q)))
+      assert :ok = Store.quota_refund(node, q, @budget)
+      assert %{hooks: 2, bytes: 4} = usage(node, q)
+
+      for _ <- 1..3, do: assert(:ok = Store.quota_refund(node, q, @budget))
+      assert %{hooks: 0, bytes: 0} = usage(node, q)
+
+      gone = quota(tenant: "nobody")
+      assert :ok = Store.quota_refund(node, gone, @budget)
+      ns = elem(Ankusa.config(node).fleet.store, 1)[:namespace]
+      assert Redix.command!(conn, ["EXISTS", "#{ns}:qt:{nobody}:manual"]) == 0
+    end
+
+    test "a reset begins a new count with a later counted_since; hits, refunds and refusals keep it" do
+      node = quota_node(namespace())
+      q = quota(hooks: 2)
+
+      assert admitted?(quota_hit(node, q))
+      %{counted_since: first} = usage(node, q)
+
+      Process.sleep(2)
+      assert admitted?(quota_hit(node, q))
+      assert {:quota_exceeded, _} = quota_hit(node, q)
+      assert :ok = Store.quota_refund(node, q, @budget)
+      assert %{counted_since: ^first} = usage(node, q)
+
+      assert :ok = Store.quota_reset(node, q.tenant, q.window, @budget)
+      assert %{hooks: 0, bytes: 0, counted_since: nil} = usage(node, q)
+
+      Process.sleep(2)
+      assert admitted?(quota_hit(node, q))
+      assert %{hooks: 1, counted_since: renewed} = usage(node, q)
+      assert renewed > first
+    end
+
+    test "a duplicate, a claim in flight, an empty bucket and a refusal leave the count alone" do
+      node = quota_node(namespace())
+      ns = elem(Ankusa.config(node).fleet.store, 1)[:namespace]
+      conn = redis()
+      q = quota(hooks: 2)
+
+      claim = fn key, hook_id ->
+        %{
+          tenant: "acme",
+          source_id: "demo",
+          key: key,
+          hook_id: hook_id,
+          node: node(),
+          ttl_ms: 60_000,
+          pending_ttl_ms: 30_000
+        }
+      end
+
+      assert :ok = quota_hit(node, q, [], claim.("evt-1", "hook-1"))
+      assert {:pending, _} = quota_hit(node, q, [], claim.("evt-1", "hook-2"))
+      assert :ok = Store.settle(node, [{:promote, claim.("evt-1", "hook-1"), "hook-1"}], @budget)
+      assert {:duplicate, "hook-1"} = quota_hit(node, q, [], claim.("evt-1", "hook-3"))
+      assert %{hooks: 1} = usage(node, q)
+
+      # One token, refilled in 1 000 s: the second hit is denied by its bucket.
+      bucket = [{:hooks, "acme", 1_000_000_000, 1_000_000_000}]
+      assert {:ok, :warning} = quota_hit(node, q, bucket)
+      assert {:rate_limited, _} = quota_hit(node, q, bucket)
+      assert %{hooks: 2} = usage(node, q)
+
+      # Past the quota the claim is never made.
+      assert {:quota_exceeded, true} = quota_hit(node, q, [], claim.("evt-2", "hook-4"))
+      assert Redix.command!(conn, ["EXISTS", "#{ns}:dd:{acme}:4:demo:evt-2"]) == 0
+      assert %{hooks: 2} = usage(node, q)
+    end
+
+    test "a day's count expires within two days, a manual one never, and no quota writes no count" do
+      node = quota_node(namespace())
+      ns = elem(Ankusa.config(node).fleet.store, 1)[:namespace]
+      conn = redis()
+
+      assert :ok = quota_hit(node, quota(tenant: "day-co", window: "d20436", ttl_ms: 172_800_000))
+      assert :ok = quota_hit(node, quota(tenant: "manual-co"))
+
+      day_ttl = Redix.command!(conn, ["PTTL", "#{ns}:qt:{day-co}:d20436"])
+      assert day_ttl > 0 and day_ttl <= 172_800_000
+      assert Redix.command!(conn, ["PTTL", "#{ns}:qt:{manual-co}:manual"]) == -1
+
+      assert :ok = Store.hit(node, [], nil, nil, @budget)
+      assert length(Redix.command!(conn, ["KEYS", ns <> ":qt:*"])) == 2
+    end
+
+    test "concurrent hits never pass the quota" do
+      node = quota_node(namespace())
+      q = quota(hooks: 20)
+
+      results =
+        1..50
+        |> Task.async_stream(fn _ -> quota_hit(node, q) end, max_concurrency: 50)
+        |> Enum.map(fn {:ok, result} -> result end)
+
+      assert Enum.count(results, &admitted?/1) == 20
+      assert Enum.count(results, &match?({:quota_exceeded, _}, &1)) == 30
+      assert Enum.count(results, &(&1 == {:quota_exceeded, true})) == 1
+      assert %{hooks: 20} = usage(node, q)
+    end
+  end
+
   describe "scripts" do
     test "a flushed script cache is answered with EVAL inside the same call" do
       ns = namespace()
