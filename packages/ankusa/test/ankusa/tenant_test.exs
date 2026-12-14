@@ -31,6 +31,7 @@ defmodule Ankusa.TenantTest do
   alias Ankusa.Storage.Compactor
   alias Ankusa.Store.Keys
   alias Ankusa.Tenant.Gate
+  alias Ankusa.Tenant.Suspension
 
   # ── sinks ──────────────────────────────────────────────────────────────────
 
@@ -307,6 +308,9 @@ defmodule Ankusa.TenantTest do
       override = %{"rate" => 5, "burst" => 10, "quota" => %{"period" => "day", "hooks" => 100}}
       {:ok, _} = RateLimiter.put_override(inst, "acme", override)
       {:ok, _} = RateLimiter.put_override(inst, "globex", override)
+      # Both suspended too: the suspension shares the `p:` row.
+      {:ok, _} = Suspension.put(inst, "acme", %{"mode" => "reject"})
+      {:ok, globex_suspension} = Suspension.put(inst, "globex", %{"mode" => "reject"})
       assert :ok = Quarantine.put(inst, envelope("acme", "acme.billing"), :bad_signature)
       assert :ok = Quarantine.put(inst, envelope("globex", "globex.orders"), :bad_signature)
 
@@ -369,6 +373,10 @@ defmodule Ankusa.TenantTest do
       assert {:ok, _} = Store.get(inst, :default, Keys.tenant_policy("globex"))
       assert leftovers(inst, "acme", ord) == []
 
+      # The erased tenant's suspension is lifted; the neighbour's stands.
+      assert Suspension.get(inst, "acme") == nil
+      assert Suspension.get(inst, "globex") == globex_suspension
+
       # The pen counts only the neighbour's entry now, and only its hold.
       assert {:ok, [%{tenant_id: "globex", size: globex_size}]} = Quarantine.recent(inst, 10)
       assert {:ok, %{entries: 1, bytes: ^globex_size}} = Quarantine.held(inst)
@@ -403,6 +411,10 @@ defmodule Ankusa.TenantTest do
       assert [row] = Enum.filter(audit_rows(inst), &(&1.action == "tenant.delete"))
       assert row.tenant == "acme"
       assert row.actor == "tester"
+
+      # The suspension was lifted like any other, with a row of its own.
+      assert [%{tenant: "acme", actor: "tester"}] =
+               Enum.filter(audit_rows(inst), &(&1.action == "tenant.resume"))
 
       assert %{
                "sources" => 2,

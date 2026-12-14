@@ -32,6 +32,9 @@ defmodule Ankusa.Metrics.Gauges do
       (the quota counter's rows), from `Ankusa.Edge.Quota.states/1`: the
       counter keeps the first two as it detects a crossing, so nothing is
       scanned; on an `:edge` node.
+    * `[:ankusa, :suspension, :state]` — `tenants`, how many tenants are
+      suspended on this node (`Ankusa.Tenant.Suspension.count/1`, the size of
+      its table); on an `:edge` node.
     * `[:ankusa, :disk, :state]` — `free_bytes` and `total_bytes` of the file
       system holding `data_dir`, only while `:disksup` (`:os_mon`) runs. Core
       does not start `:os_mon`; `ankusa_server` does.
@@ -95,6 +98,7 @@ defmodule Ankusa.Metrics.Gauges do
     if Config.role?(config, :edge), do: probe(instance, :quarantine, &quarantine/1)
     if Config.role?(config, :edge), do: probe(instance, :sources, &sources(&1, config))
     if Config.role?(config, :edge), do: probe(instance, :quota, &quota/1)
+    if Config.role?(config, :edge), do: probe(instance, :suspension, &suspension/1)
     probe(instance, :disk, &disk(&1, config))
     probe(instance, :http, &http_pools/1)
     probe(instance, :sink_batch, &sink_batch/1)
@@ -258,6 +262,9 @@ defmodule Ankusa.Metrics.Gauges do
   end
 
   defp quota(instance), do: emit(instance, :quota, Ankusa.Edge.Quota.states(instance))
+
+  defp suspension(instance),
+    do: emit(instance, :suspension, %{tenants: Ankusa.Tenant.Suspension.count(instance)})
 
   defp vm(instance) do
     emit(instance, :vm, %{memory_bytes: :erlang.memory(:total)})

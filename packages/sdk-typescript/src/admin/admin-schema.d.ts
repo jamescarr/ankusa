@@ -444,6 +444,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/tenants/{tenant}/suspension": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The tenant id, as it appears in the catch URL. */
+                tenant: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Suspend a tenant, or change its suspension
+         * @description Every hook the tenant sends is then refused or held, whatever its usage,
+         *     until the suspension is lifted (ADR 0007 §6). `mode: reject`: every hook
+         *     is `403 tenant_suspended`. `mode: quarantine`: a hook that verified is
+         *     held in the tenant's share of the quarantine pen (`reason: suspended`;
+         *     `GET /v1/quarantine?class=policy`, released with a `quarantine` replay
+         *     of `class: policy`) and answered `202`, and is `403` when it cannot be
+         *     held; a hook accepted flagged is always `403`. It is read after
+         *     verification, so a forged hook is still `401`, and before routing, rate
+         *     and quota, so a suspended tenant's hooks spend none of its budget. Hooks
+         *     already accepted are delivered as usual.
+         *
+         *     A `PUT` on a suspended tenant changes its mode or reason and keeps
+         *     `since`. Every write, the lift included, takes a `revision` higher than
+         *     the tenant's last. The change and one `tenant.suspend` audit row are one
+         *     synced batch, so it survives a restart. Needs `tenants:write` and
+         *     `tenant:*`: a tenant's own token cannot set or lift it. This node's.
+         */
+        put: operations["suspendTenant"];
+        post?: never;
+        /**
+         * Lift a tenant's suspension
+         * @description The tenant's next hook is answered as before the suspension. What was
+         *     held for it stays held until it is released or purged. One
+         *     `tenant.resume` audit row, in the batch of the change, with a
+         *     `revision` higher than the suspension's. Needs `tenants:write` and
+         *     `tenant:*`.
+         */
+        delete: operations["resumeTenant"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/tenants/{tenant}/erase": {
         parameters: {
             query?: never;
@@ -1156,6 +1202,29 @@ export interface components {
             started_at?: string;
             /** Format: date-time */
             erased_at?: string;
+        };
+        SuspensionRequest: {
+            /**
+             * @description `reject` refuses every hook with `403 tenant_suspended`; `quarantine` holds every verified one (needs `wal.type` `disk` or `dual`).
+             * @enum {string}
+             */
+            mode: "reject" | "quarantine";
+            /** @description Why, for the operator and the audit trail. At most 256 bytes. */
+            reason?: string | null;
+        };
+        /**
+         * @description A tenant's suspension. `since` is when it became suspended (kept by a
+         *     later change); `revision` orders the tenant's suspension writes, the
+         *     lift included: each is higher than the one before.
+         */
+        Suspension: {
+            tenant: string;
+            /** @enum {string} */
+            mode: "reject" | "quarantine";
+            reason: string | null;
+            /** Format: date-time */
+            since: string;
+            revision: number;
         };
         /**
          * @description One tenant's limit, and whether it came from config or an override. The
@@ -2346,6 +2415,97 @@ export interface operations {
                 };
             };
             503: components["responses"]["NodeStoreUnavailable"];
+        };
+    };
+    suspendTenant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The tenant id, as it appears in the catch URL. */
+                tenant: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SuspensionRequest"];
+            };
+        };
+        responses: {
+            /** @description The suspension in force. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Suspension"];
+                };
+            };
+            /** @description `invalid_tenant`, or `invalid_suspension` with the parser's `message`: `mode must be one of reject, quarantine`, `reason must be a string of at most 256 bytes`, `unknown field "<key>"`, `mode: quarantine needs wal.type disk or dual`, or `body must be a JSON object`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["RoleNotEnabled"];
+            /** @description `store_unavailable`: this node's store could not be written, so nothing changed. `audit_backlog` (with `Retry-After: 60`): the audit trail is over its ceiling, so the change is not made. Both are transient: retry. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    resumeTenant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The tenant id, as it appears in the catch URL. */
+                tenant: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Lifted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["InvalidTenant"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description `404`. `not_suspended`: the tenant is not suspended on this node. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            409: components["responses"]["RoleNotEnabled"];
+            /** @description `store_unavailable` or `audit_backlog` (with `Retry-After: 60`): nothing changed. Transient: retry. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     getTenantErase: {

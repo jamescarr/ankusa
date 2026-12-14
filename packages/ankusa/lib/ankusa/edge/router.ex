@@ -308,6 +308,11 @@ defmodule Ankusa.Edge.Router do
     conn |> retry_after(retry_after_ms) |> send_json(429, %{error: "quota_exceeded"})
   end
 
+  # The tenant is suspended (ADR 0007 §6): refused until the control plane lifts
+  # it, so there is no retry to suggest.
+  defp respond(conn, {:error, :tenant_suspended}),
+    do: send_json(conn, 403, %{error: "tenant_suspended"})
+
   # The tenant holds its whole share of this node's batchers: its own `429`, so
   # the `503 overload` below stays for the tenants within theirs.
   defp respond(conn, {:error, {:tenant_overload, retry_after_ms}}) do

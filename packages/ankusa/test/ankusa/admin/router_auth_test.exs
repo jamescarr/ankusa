@@ -44,7 +44,10 @@ defmodule Ankusa.Admin.RouterAuthTest do
     # A confirmation naming another tenant: the operator's request is a `400`
     # that erases nothing.
     {:delete, "/v1/tenants/acme?confirm=globex", "tenants:write", :global},
-    {:get, "/v1/tenants/acme/erase", "tenants:write", :global}
+    {:get, "/v1/tenants/acme/erase", "tenants:write", :global},
+    # A suspension: a tenant's own token can neither set nor lift it.
+    {:put, "/v1/tenants/acme/suspension", "tenants:write", :global},
+    {:delete, "/v1/tenants/acme/suspension", "tenants:write", :global}
   ]
 
   @every_scope Principal.scopes()

@@ -18,6 +18,7 @@ defmodule Ankusa.Tenant.Erase do
   alias Ankusa.Queue.Deliveries.Counters
   alias Ankusa.Store.{Keys, Sweep}
   alias Ankusa.Tenant
+  alias Ankusa.Tenant.Suspension
 
   @stages [
     :sources,
@@ -83,8 +84,10 @@ defmodule Ankusa.Tenant.Erase do
   end
 
   def run(:rate_limit, %{instance: instance, tenant: tenant, context: context}) do
+    limiter? = Ankusa.whereis(instance, :rate_limiter) != nil
+
     override =
-      if Ankusa.whereis(instance, :rate_limiter) do
+      if limiter? do
         case RateLimiter.delete_override(instance, tenant, audit: context) do
           :ok -> {:ok, 1}
           {:error, :not_found} -> {:ok, 0}
@@ -94,7 +97,8 @@ defmodule Ankusa.Tenant.Erase do
         {:ok, 0}
       end
 
-    # The rows themselves too (`r:` and the override's quota in `p:`), whether
+    # The rows themselves too (`r:`, and in `p:` the override's quota and the
+    # suspension), whether
     # or not a limiter was there to forget them, and
     # the tenant's fleet buckets (a no-op unless `rate_limits.scope: :fleet`;
     # best effort, the buckets expire once full again). Fleet dedupe claims
@@ -102,6 +106,7 @@ defmodule Ankusa.Tenant.Erase do
     # The quota counter forgets the tenant before its `q:` row goes, so no
     # checkpoint can write the row back.
     with {:ok, n} <- override,
+         :ok <- lift_suspension(instance, tenant, context, limiter?),
          :ok <- Quota.forget(instance, tenant),
          :ok <-
            Store.write(
@@ -295,6 +300,20 @@ defmodule Ankusa.Tenant.Erase do
         true ->
           delete_routes(instance, tenant, context, deleted + Enum.count(results, &(&1 == :ok)))
       end
+    end
+  end
+
+  # ── rate limit ─────────────────────────────────────────────────────────────
+
+  # A suspension is lifted like any other (its own `tenant.resume` row), so the
+  # limiter's table forgets it before the `p:` row goes.
+  defp lift_suspension(_instance, _tenant, _context, false), do: :ok
+
+  defp lift_suspension(instance, tenant, context, true) do
+    case Suspension.delete(instance, tenant, audit: context) do
+      :ok -> :ok
+      {:error, :not_found} -> :ok
+      {:error, reason} -> {:error, reason}
     end
   end
 
