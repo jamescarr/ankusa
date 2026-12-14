@@ -1623,11 +1623,12 @@ restarts. A request for a source that does not exist never carries a label
 (`ankusa_ingest_refused_total{reason="unknown_source"}`), whatever the setting.
 
 Worst case, a scrape has up to `max_series_per_metric` series for each of the
-eleven identity-carrying counters (`ankusa_ingest_requests_total`,
+twelve identity-carrying counters (`ankusa_ingest_requests_total`,
 `ankusa_ingest_event_type_missing_total`,
 `ankusa_verify_failures_total`, `ankusa_verifier_weak_hash_total`,
 `ankusa_quarantine_rate_limited_total`, `ankusa_quarantine_full_total`,
-`ankusa_rate_limit_rejected_total`, `ankusa_dispatch_deliveries_total`,
+`ankusa_rate_limit_rejected_total`, `ankusa_quota_exceeded_total`,
+`ankusa_dispatch_deliveries_total`,
 `ankusa_dispatch_dead_lettered_total`, `ankusa_dispatch_filtered_total`,
 `ankusa_dispatch_filter_unevaluable_total`) and each of the two gauges, whatever the
 number of tenants. The platform's budget is 10 000 series per node: with many
@@ -2034,6 +2035,40 @@ share does not shed the tenants still within theirs. The share is counted when
 the hook is handed to the batcher and given back when the call returns, so a
 batcher that crashes leaks nothing. Leave them unset and a tenant is bounded by
 the partition's `batcher.max_queue` alone, which it can fill for everybody.
+
+A limit may also carry a **period quota** on top of its rate: hooks and/or
+body bytes per UTC day, per UTC month, or until it is reset
+([ADR 0007](https://github.com/jamescarr/ankusa/blob/main/docs/adr/0007-tenant-quotas-and-policy-quarantine.md) §1, §2). For now
+it is set in the Elixir config, on `rate_limits.default` and
+`rate_limits.tenants` (the YAML key and the admin API's override follow):
+
+```elixir
+rate_limits: %{
+  default: %{rate: 50, burst: 100, quota: %{period: :month, hooks: 100_000}},
+  tenants: %{
+    "acme" => %{rate: 500, burst: 1000, quota: %{period: :day, hooks: 50_000, bytes: 5_000_000_000}}
+  }
+}
+```
+
+`period` is `:day`, `:month` or `:manual` and is required, with at least one of
+`hooks` and `bytes` (integers of at least 1); a bad value refuses the boot
+with the key's name (`rate_limits.default.quota.period must be one of day,
+month, manual, got :week`). One hook is one charge of 1 hook and its body's
+bytes, made after the rate buckets admitted it, for a hook that verified
+cleanly and that a sink selects: a forged hook, one accepted flagged, one
+quarantined for verification, one no sink selects (`201 filtered`) and one the
+rate refused are not counted. The charge is given back when the commit did
+not make the hook durable, and for a duplicate. Past the quota the sender gets
+`429 quota_exceeded` and nothing is stored; its `Retry-After` is the seconds to
+the window's end (a day at most) plus 0 to 899 seconds of the tenant's own, so
+the senders of every capped tenant do not all come back in the second the
+window turns, and 3 600 for a `:manual` quota. Each refusal is counted on
+`ankusa_quota_exceeded_total{tenant_id, action="rejected"}`. The count is this
+node's (`Ankusa.Edge.Quota`), checkpointed to its store every second and on
+stop, so it survives a restart; a quota is refused at boot under
+`rate_limits.scope: fleet`, and a runtime override cannot carry one yet
+(`400 invalid_rate_limit`, `unknown field "quota"`).
 
 The checks cost one ETS compare-and-swap per bucket per request, and a denial
 writes nothing; the `[:ankusa, :rate_limit, :rejected]` event and its

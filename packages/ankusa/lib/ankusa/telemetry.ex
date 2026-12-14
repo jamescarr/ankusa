@@ -23,6 +23,7 @@ defmodule Ankusa.Telemetry do
   | `[:ankusa, :quarantine, :rate_limited]` | — | `:instance`, `:source_id`, `:tenant_id` |
   | `[:ankusa, :quarantine, :full]` | — | `:instance`, `:source_id`, `:tenant_id` |
   | `[:ankusa, :rate_limit, :rejected]` | — | `:instance`, `:tenant_id`, `:source_id` |
+  | `[:ankusa, :quota, :exceeded]` | — | `:instance`, `:tenant_id`, `:source_id`, `:action` (`:rejected`: answered `429 quota_exceeded`). One per hook past its tenant's period quota; `ankusa_quota_exceeded_total` |
   | `[:ankusa, :fleet, :degraded]` | `:degraded` (`1` while the kind is answered from this node alone, else `0`; every second, per kind that is `:fleet`-scoped) | `:instance`, `:kind` (`:rate_limit`, `:dedupe`) |
   | `[:ankusa, :fleet, :breaker]` | — | `:instance`, `:state` (`:open`, `:closed`) |
   | `[:ankusa, :fleet, :fallback]` | — | `:instance`, `:kind`, `:reason` (`:breaker_open`, `:error`). One per hook a fleet call did not answer |
@@ -90,7 +91,7 @@ defmodule Ankusa.Telemetry do
   | `[:ankusa, :audit, :state]` | `:rows`, `:bytes`, `:outbox_backlog` | `:instance`. The trail's size and the lifecycle outbox's lag |
 
   `:outcome` on `:ingest` is one of `:committed`, `:duplicate`, `:filtered`, `:quarantined`,
-  `:rejected`, `:rate_limited`, `:tenant_overload`, `:quarantine_rate_limited`,
+  `:rejected`, `:rate_limited`, `:quota_exceeded`, `:tenant_overload`, `:quarantine_rate_limited`,
   `:dedupe_pending`, `:quarantine_full`, `:overload` or `:store_unavailable`. `:source_id` on
   `[:ankusa, :ingest]` is
   always a configured source's id: a request for a source that does not exist

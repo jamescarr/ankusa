@@ -64,7 +64,7 @@ defmodule Ankusa.Metrics do
   rendered as numbers (only ever a store index or an HTTP status, both
   bounded), and anything else becomes `:other`. `:outcome` on ingest is already
   one of a fixed set (`:committed`, `:duplicate`, `:filtered`, `:quarantined`, `:rejected`,
-  `:rate_limited`, `:tenant_overload`, `:quarantine_rate_limited`,
+  `:rate_limited`, `:quota_exceeded`, `:tenant_overload`, `:quarantine_rate_limited`,
   `:dedupe_pending`, `:quarantine_full`, `:overload`, `:tenant_limit`,
   `:dedupe_quota`, `:tenant_erasing`, `:store_unavailable`, and under `wal: :dual`
   `:intake_unavailable` or `:intake_pending`) because `Ankusa.Edge.Ingest` tags it before emitting.
@@ -247,6 +247,15 @@ defmodule Ankusa.Metrics do
         scoped(own,
           event_name: [:ankusa, :rate_limit, :rejected],
           tags: [:instance | ids]
+        )
+      ),
+      # A hook past its tenant's period quota (`Ankusa.Edge.Quota`), by what
+      # happened to it: `rejected` is the `429 quota_exceeded`.
+      counter(
+        "ankusa.quota.exceeded.total",
+        scoped(own,
+          event_name: [:ankusa, :quota, :exceeded],
+          tags: [:instance] ++ ids ++ [:action]
         )
       ),
       last_value(

@@ -59,6 +59,23 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 
 ### Added
 
+- **A period quota on a configured tenant limit, enforced at ingest: `429
+  quota_exceeded`** (ADR 0007 §1, §2, §4). `rate_limits.default` and
+  `rate_limits.tenants.<t>` may carry `quota: %{period: :day | :month |
+  :manual, hooks: n, bytes: n}`, checked at boot with ADR 0007's messages and
+  refused under `rate_limits.scope: :fleet`. Once the rate buckets admit a
+  verified hook a sink selects, it is charged to the tenant's count on this
+  node; past the quota it is `429 {"error":"quota_exceeded"}` with a
+  `Retry-After` of the window's end plus the tenant's spread (an hour for
+  `manual`), and nothing is stored. A hook whose commit does not make it
+  durable, and a duplicate, are given their charge back. New counter
+  `ankusa_quota_exceeded_total{tenant_id, action}` (`[:ankusa, :quota,
+  :exceeded]`) and ingest outcome `quota_exceeded`. A runtime override cannot
+  carry a quota yet (`unknown field "quota"`).
+  `Ankusa.Edge.Fleet.admit/3` answers `{:ok, claim, receipt}` (the quota's
+  charge, for `Ankusa.Edge.Quota.settle/3`) and `{:error, {:quota_exceeded, ms,
+  :reject}}`; `Ankusa.Edge.RateLimiter.hit_limit/4` charges a limit already
+  read with `effective/2`.
 - **`Ankusa.Edge.Quota`: exact per-tenant counts over a UTC day, a UTC month or
   until reset** (ADR 0007 §2–§3; nothing calls it yet). `charge/4` counts a
   hook and its body bytes against a quota and refuses past `hooks` or `bytes`
