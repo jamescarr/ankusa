@@ -72,6 +72,18 @@ defmodule Ankusa.Edge.RateLimiter do
     2. `rate_limits.tenants[tenant]`;
     3. `rate_limits.default`.
 
+  A write that changes nothing does nothing (ADR 0007 §8): a `put_override/4`
+  of the limit already in force, or a suspension `put` of the mode and reason
+  already in force, writes no store row and no audit row and resets no bucket,
+  so a control plane that reconciles on a timer hands nobody a fresh burst.
+  `put_overrides/3` sets or deletes up to 1 000 tenants' overrides in one
+  synced batch with one `rate_limit.bulk` audit row, all of them or none.
+  `page/4` lists the overrides and the config's tenants in name order, a page at
+  a time, from an ordered index of the override tenants kept beside the
+  overrides table, so a page costs its own size whatever the number of
+  overrides (the config's tenants, a list the operator wrote, are sorted per
+  page).
+
   No limit at all (`default: nil` with no tenant entry, the default config)
   means unlimited. There is no "unlimited" value — exempt a single tenant from a
   default by giving it a high limit. A tenant-carrying URL scheme
@@ -162,6 +174,13 @@ defmodule Ankusa.Edge.RateLimiter do
 
   @optional_keys [:bytes_per_second, :burst_bytes, :max_body_bytes, :max_queue, :max_queue_bytes]
 
+  # A bulk write is one synced batch and one audit row: at most this many
+  # tenants, so the batch and the row stay bounded.
+  @max_bulk 1_000
+  # A bulk write waits for its audit commit (`Ankusa.Audit`'s own call allows
+  # 15 s), so its call to this process allows longer than that.
+  @bulk_call_timeout 20_000
+
   # What an override stores beside its rate keys, in `p:<tenant>` (ADR 0007 §7):
   # `r:<tenant>` keeps exactly the keys a release without quotas parses.
   @policy_keys [:quota, :hold]
@@ -208,13 +227,22 @@ defmodule Ankusa.Edge.RateLimiter do
     instance = Keyword.fetch!(opts, :instance)
     config = Ankusa.config(instance)
 
-    overrides =
-      :ets.new(overrides_table(instance), [
-        :named_table,
-        :protected,
-        :set,
-        read_concurrency: true
-      ])
+    :ets.new(overrides_table(instance), [
+      :named_table,
+      :protected,
+      :set,
+      read_concurrency: true
+    ])
+
+    # `{tenant}`, one row per override, in name order: what `page/4` walks, so a
+    # page of the listing never reads the whole overrides table. Written with
+    # the overrides table and nowhere else (`put_row/3`, `drop_row/2`).
+    :ets.new(index_table(instance), [
+      :named_table,
+      :protected,
+      :ordered_set,
+      read_concurrency: true
+    ])
 
     # What the per-IP limiter reads on every request, once, at boot: the parsed
     # `routes.trusted_proxies` and the salt that makes bucket collisions
@@ -269,7 +297,7 @@ defmodule Ankusa.Edge.RateLimiter do
       write_concurrency: true
     ])
 
-    case load_persisted(instance, overrides) do
+    case load_persisted(instance) do
       :ok ->
         timer = Process.send_after(self(), :sweep, @sweep_tick_ms)
 
@@ -766,26 +794,95 @@ defmodule Ankusa.Edge.RateLimiter do
   end
 
   @doc """
-  Every limit this node knows: the config's tenants unioned with the runtime
-  overrides, sorted by tenant id, plus the configured default.
+  One page of the limits this node knows, in tenant name order: the runtime
+  overrides merged with the config's tenants (an override wins), plus the
+  configured default. `after_tenant` is the last tenant of the previous page
+  (`nil` for the first); `limit` is the page's size. `next` is the page's last
+  tenant when more follow, `nil` on the last page.
+
+  `only` (a list of tenants, or `nil` for all) limits the page to those
+  tenants, as a tenant-limited caller of the admin API is limited. The
+  overrides are read from an ordered index, so a page costs its own size, not
+  the number of overrides.
   """
-  @spec list(atom()) :: %{
+  @spec page(atom(), String.t() | nil, pos_integer(), [String.t()] | nil) :: %{
           default: limit() | nil,
-          tenants: [{String.t(), limit(), :override | :config}]
+          tenants: [{String.t(), limit(), :override | :config}],
+          next: String.t() | nil
         }
-  def list(instance) do
-    %{default: default, tenants: tenants} = Ankusa.config(instance).rate_limits
-    overrides = Map.new(:ets.tab2list(overrides_table(instance)))
+  def page(instance, after_tenant, limit, only \\ nil) when is_integer(limit) and limit > 0 do
+    %{default: default, tenants: configured} = Ankusa.config(instance).rate_limits
 
-    entries =
-      tenants
-      |> Map.merge(overrides)
-      |> Enum.map(fn {tenant, limit} ->
-        {tenant, limit, if(Map.has_key?(overrides, tenant), do: :override, else: :config)}
-      end)
-      |> Enum.sort_by(&elem(&1, 0))
+    {entries, rest} =
+      instance |> gather(after_tenant, limit + 1, configured, only, []) |> Enum.split(limit)
 
-    %{default: default, tenants: entries}
+    next = if rest != [], do: entries |> List.last() |> elem(0)
+    %{default: default, tenants: entries, next: next}
+  end
+
+  # `n` entries after `cursor`, in name order. A name whose limit is gone by
+  # the time it is read (an override deleted meanwhile, or a tenant of `only`
+  # with no limit of its own) is skipped and the walk goes on past it, so a
+  # page is short only at the end.
+  defp gather(instance, cursor, n, configured, only, acc) do
+    want = n - length(acc)
+    names = names_after(instance, cursor, want, configured, only)
+    acc = acc ++ Enum.flat_map(names, &page_entry(instance, &1, configured))
+
+    if length(names) < want or length(acc) >= n,
+      do: acc,
+      else: gather(instance, List.last(names), n, configured, only, acc)
+  end
+
+  defp names_after(instance, cursor, n, configured, nil) do
+    instance
+    |> index_after(cursor, n)
+    |> merge_names(configured |> Map.keys() |> sorted_after(cursor, n))
+    |> Enum.take(n)
+  end
+
+  defp names_after(_instance, cursor, n, _configured, only), do: sorted_after(only, cursor, n)
+
+  defp sorted_after(names, cursor, n) do
+    names
+    |> Enum.filter(&(cursor == nil or &1 > cursor))
+    |> Enum.sort()
+    |> Enum.dedup()
+    |> Enum.take(n)
+  end
+
+  # `:ets.next/2` on an ordered set answers the next key whether or not
+  # `cursor` is still in the table.
+  defp index_after(instance, cursor, n) do
+    table = index_table(instance)
+    first = if cursor == nil, do: :ets.first(table), else: :ets.next(table, cursor)
+    walk_index(table, first, n, [])
+  end
+
+  defp walk_index(_table, :"$end_of_table", _n, acc), do: Enum.reverse(acc)
+  defp walk_index(_table, _key, 0, acc), do: Enum.reverse(acc)
+
+  defp walk_index(table, key, n, acc),
+    do: walk_index(table, :ets.next(table, key), n - 1, [key | acc])
+
+  # Two sorted lists of names as one, each name once.
+  defp merge_names([a | as], [b | _] = bs) when a < b, do: [a | merge_names(as, bs)]
+  defp merge_names([a | _] = as, [b | bs]) when a > b, do: [b | merge_names(as, bs)]
+  defp merge_names([a | as], [_b | bs]), do: [a | merge_names(as, bs)]
+  defp merge_names(as, []), do: as
+  defp merge_names([], bs), do: bs
+
+  defp page_entry(instance, tenant, configured) do
+    case :ets.lookup(overrides_table(instance), tenant) do
+      [{^tenant, limit}] ->
+        [{tenant, limit, :override}]
+
+      [] ->
+        case Map.fetch(configured, tenant) do
+          {:ok, limit} -> [{tenant, limit, :config}]
+          :error -> []
+        end
+    end
   end
 
   @doc """
@@ -1110,12 +1207,16 @@ defmodule Ankusa.Edge.RateLimiter do
     max(1, div(micro + 999, 1000))
   end
 
-  # A tenant's buckets: its hooks and its bytes.
+  # A tenant's buckets: its hooks and its bytes, here and in the fleet store.
   defp reset_buckets(instance, tenant_id) do
+    reset_local_buckets(instance, tenant_id)
+    Ankusa.Edge.Fleet.reset_tenants(instance, [tenant_id])
+  end
+
+  defp reset_local_buckets(instance, tenant_id) do
     table = table_for(instance, tenant_id)
     :ets.delete(table, tenant_id)
     :ets.delete(table, {:bytes, tenant_id})
-    Ankusa.Edge.Fleet.reset_tenant(instance, tenant_id)
   end
 
   # ── overrides ───────────────────────────────────────────────────────────────
@@ -1124,7 +1225,9 @@ defmodule Ankusa.Edge.RateLimiter do
   Set `tenant_id`'s runtime override, resetting its buckets on success: without
   the reset a raised limit would stay blocked until the old limit's accumulated
   debt drained. The override replaces the tenant's limit whole, optional keys
-  included. Options: `audit:`, the `Ankusa.Audit.Context` of the change.
+  included. A limit equal to the override in force changes nothing: no store
+  write, no audit row, no bucket reset. Options: `audit:`, the
+  `Ankusa.Audit.Context` of the change.
   """
   @spec put_override(atom(), term(), term(), keyword()) ::
           {:ok, limit()} | {:error, :invalid, String.t()} | {:error, :store_unavailable}
@@ -1164,45 +1267,110 @@ defmodule Ankusa.Edge.RateLimiter do
     )
   end
 
+  @doc """
+  Set or delete the runtime overrides of up to 1 000 tenants at once.
+  `entries` is `[{tenant, attrs | nil}]`: `attrs` is a limit as
+  `put_override/4` takes it, `nil` deletes the tenant's override.
+
+  Every entry is checked first, in tenant order, and the first that is not
+  valid fails the call with nothing applied: `{:error, :invalid, tenant,
+  message}` (`tenant` is `nil` when the call itself is refused: more than 1 000
+  entries). The entries that change something are then one synced batch with
+  one `rate_limit.bulk` audit row (its `detail`: how many were put and deleted,
+  and their tenants), and only those tenants' buckets are reset. An entry
+  equal to the override in force, or a delete of a tenant without one, is
+  `unchanged`; a call that changes nothing writes nothing. Options: `audit:`.
+  """
+  @spec put_overrides(atom(), [{term(), term()}], keyword()) ::
+          {:ok,
+           %{put: non_neg_integer(), deleted: non_neg_integer(), unchanged: non_neg_integer()}}
+          | {:error, :invalid, String.t() | nil, String.t()}
+          | {:error, :store_unavailable | :audit_backlog}
+  def put_overrides(instance, entries, opts \\ []) when is_list(entries) do
+    if length(entries) > @max_bulk do
+      {:error, :invalid, nil, "at most #{@max_bulk} tenants per call"}
+    else
+      with {:ok, parsed} <- parse_entries(entries, Ankusa.config(instance)),
+           {:ok, counts, changed} <-
+             GenServer.call(
+               Ankusa.via(instance, :rate_limiter),
+               {:put_many, parsed, Context.from_opts(opts)},
+               @bulk_call_timeout
+             ) do
+        # In the caller, not the limiter: one fleet store call per tenant.
+        Ankusa.Edge.Fleet.reset_tenants(instance, changed)
+        {:ok, counts}
+      end
+    end
+  end
+
+  defp parse_entries(entries, config) do
+    entries
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.reduce_while({:ok, [], nil}, fn {tenant, attrs}, {:ok, acc, last} ->
+      case parse_entry(tenant, attrs, last, config) do
+        {:ok, entry} -> {:cont, {:ok, [entry | acc], tenant}}
+        {:error, message} -> {:halt, {:error, :invalid, tenant, message}}
+      end
+    end)
+    |> case do
+      {:ok, parsed, _last} -> {:ok, Enum.reverse(parsed)}
+      {:error, :invalid, _tenant, _message} = invalid -> invalid
+    end
+  end
+
+  defp parse_entry(tenant, attrs, last, config) do
+    cond do
+      not Ankusa.ClaimCheck.Ref.valid_tenant?(tenant) ->
+        {:error, "tenant #{inspect(tenant)} must match [A-Za-z0-9_-]{1,64}"}
+
+      tenant == last ->
+        {:error, "tenant appears more than once"}
+
+      attrs == nil ->
+        {:ok, {tenant, nil}}
+
+      not is_map(attrs) ->
+        {:error, "limit must be a JSON object or null"}
+
+      true ->
+        with {:ok, limit} <- parse_limit(attrs, config.max_body_bytes),
+             :ok <- node_allows(limit, config) do
+          {:ok, {tenant, limit}}
+        else
+          {:error, :invalid, message} -> {:error, message}
+        end
+    end
+  end
+
   @impl true
   def handle_call({:put, tenant_id, limit, context}, _from, state) do
-    table = overrides_table(state.instance)
-
-    before =
-      case :ets.lookup(table, tenant_id) do
-        [{^tenant_id, current}] -> current
-        [] -> nil
-      end
-
-    suspension = Suspension.get(state.instance, tenant_id)
-
-    case persist_put(state.instance, context, tenant_id, before, limit, suspension) do
-      :ok ->
-        :ets.insert(table, {tenant_id, limit})
-        reset_buckets(state.instance, tenant_id)
+    case override(state.instance, tenant_id) do
+      # The limit in force: nothing to write, nothing to audit, no bucket to
+      # reset (ADR 0007 §8).
+      ^limit ->
         {:reply, {:ok, limit}, state}
 
-      {:error, reason} ->
-        Logger.error("[ankusa] could not persist rate limits: #{inspect(reason)}")
-        {:reply, {:error, :store_unavailable}, state}
+      before ->
+        case persist_put(state.instance, context, tenant_id, before, limit) do
+          :ok ->
+            put_row(state.instance, tenant_id, limit)
+            reset_buckets(state.instance, tenant_id)
+            {:reply, {:ok, limit}, state}
+
+          {:error, reason} ->
+            Logger.error("[ankusa] could not persist rate limits: #{inspect(reason)}")
+            {:reply, {:error, :store_unavailable}, state}
+        end
     end
   end
 
   def handle_call({:delete, tenant_id, context}, _from, state) do
-    table = overrides_table(state.instance)
-
-    case :ets.lookup(table, tenant_id) do
-      [] ->
+    case override(state.instance, tenant_id) do
+      nil ->
         {:reply, {:error, :not_found}, state}
 
-      [{^tenant_id, current}] ->
-        # The `p:` row stays when the tenant is suspended: the suspension is
-        # not the override's.
-        ops = [
-          {:delete, :default, Keys.rate_limit(tenant_id)},
-          policy_op(tenant_id, %{}, Suspension.get(state.instance, tenant_id))
-        ]
-
+      current ->
         attrs = %{
           action: "rate_limit.delete",
           tenant: tenant_id,
@@ -1211,9 +1379,14 @@ defmodule Ankusa.Edge.RateLimiter do
           detail: limit_detail(current)
         }
 
-        case Audit.commit(state.instance, context, attrs, ops) do
+        case Audit.commit(
+               state.instance,
+               context,
+               attrs,
+               override_ops(state.instance, tenant_id, nil)
+             ) do
           :ok ->
-            :ets.delete(table, tenant_id)
+            drop_row(state.instance, tenant_id)
             reset_buckets(state.instance, tenant_id)
             {:reply, :ok, state}
 
@@ -1224,46 +1397,52 @@ defmodule Ankusa.Edge.RateLimiter do
     end
   end
 
+  # `put_overrides/3`, parsed: the entries that change something, in one synced
+  # batch with one audit row; the tables change only once it is durable.
+  def handle_call({:put_many, entries, context}, _from, state) do
+    %{instance: instance} = state
+
+    {changes, unchanged} =
+      Enum.reduce(entries, {[], 0}, fn {tenant, limit}, {changes, unchanged} ->
+        case override(instance, tenant) do
+          ^limit -> {changes, unchanged + 1}
+          before -> {[{tenant, before, limit} | changes], unchanged}
+        end
+      end)
+
+    changes = Enum.reverse(changes)
+    {deletes, puts} = Enum.split_with(changes, fn {_tenant, _before, limit} -> limit == nil end)
+    counts = %{put: length(puts), deleted: length(deletes), unchanged: unchanged}
+
+    case commit_many(instance, context, changes, puts, deletes) do
+      :ok ->
+        Enum.each(changes, fn {tenant, _before, limit} ->
+          if limit, do: put_row(instance, tenant, limit), else: drop_row(instance, tenant)
+          reset_local_buckets(instance, tenant)
+        end)
+
+        {:reply, {:ok, counts, Enum.map(changes, &elem(&1, 0))}, state}
+
+      {:error, :audit_backlog} = refused ->
+        {:reply, refused, state}
+
+      {:error, reason} ->
+        Logger.error("[ankusa] could not persist rate limits: #{inspect(reason)}")
+        {:reply, {:error, :store_unavailable}, state}
+    end
+  end
+
   # ── suspensions ─────────────────────────────────────────────────────────────
 
   # `Ankusa.Tenant.Suspension.put/4`, parsed: set or change. `since` is kept
   # from a suspension in force; the row and its `tenant.suspend` audit row are
-  # one synced batch, and the table changes only once it is durable.
+  # one synced batch, and the table changes only once it is durable. The mode
+  # and reason already in force change nothing: no row, no audit row, no new
+  # revision (ADR 0007 §8).
   def handle_call({:suspend, tenant_id, %{mode: mode, reason: reason}, context}, _from, state) do
-    %{instance: instance} = state
-    before = Suspension.get(instance, tenant_id)
-    revision = next_revision(state, before)
-
-    suspension = %{
-      mode: mode,
-      reason: reason,
-      since: if(before, do: before.since, else: System.os_time(:millisecond)),
-      revision: revision
-    }
-
-    attrs =
-      Map.merge(
-        %{
-          action: "tenant.suspend",
-          tenant: tenant_id,
-          resource: tenant_id,
-          before_hash: Audit.digest(instance, before),
-          after_hash: Audit.digest(instance, suspension),
-          revision: revision,
-          detail: %{"mode" => Atom.to_string(mode), "reason" => reason}
-        },
-        Lifecycle.outbox(instance, fn -> Suspension.event(tenant_id, suspension) end)
-      )
-
-    ops = [policy_op(tenant_id, override_policy(instance, tenant_id), suspension)]
-
-    case suspension_commit(instance, context, attrs, ops) do
-      :ok ->
-        :ets.insert(Suspension.table(instance), {tenant_id, suspension})
-        {:reply, {:ok, suspension}, %{state | revision: revision}}
-
-      {:error, _reason} = error ->
-        {:reply, error, state}
+    case Suspension.get(state.instance, tenant_id) do
+      %{mode: ^mode, reason: ^reason} = current -> {:reply, {:ok, current}, state}
+      before -> suspend(state, tenant_id, mode, reason, before, context)
     end
   end
 
@@ -1302,6 +1481,42 @@ defmodule Ankusa.Edge.RateLimiter do
     end
   end
 
+  defp suspend(%{instance: instance} = state, tenant_id, mode, reason, before, context) do
+    revision = next_revision(state, before)
+
+    suspension = %{
+      mode: mode,
+      reason: reason,
+      since: if(before, do: before.since, else: System.os_time(:millisecond)),
+      revision: revision
+    }
+
+    attrs =
+      Map.merge(
+        %{
+          action: "tenant.suspend",
+          tenant: tenant_id,
+          resource: tenant_id,
+          before_hash: Audit.digest(instance, before),
+          after_hash: Audit.digest(instance, suspension),
+          revision: revision,
+          detail: %{"mode" => Atom.to_string(mode), "reason" => reason}
+        },
+        Lifecycle.outbox(instance, fn -> Suspension.event(tenant_id, suspension) end)
+      )
+
+    ops = [policy_op(tenant_id, override_policy(instance, tenant_id), suspension)]
+
+    case suspension_commit(instance, context, attrs, ops) do
+      :ok ->
+        :ets.insert(Suspension.table(instance), {tenant_id, suspension})
+        {:reply, {:ok, suspension}, %{state | revision: revision}}
+
+      {:error, _reason} = error ->
+        {:reply, error, state}
+    end
+  end
+
   # ADR 0007 §6: a number higher than the tenant's last, and than any this node
   # handed out, and the write's time when the clock is past both.
   defp next_revision(state, current) do
@@ -1325,10 +1540,29 @@ defmodule Ankusa.Edge.RateLimiter do
 
   # What the tenant's override keeps in its `p:` row: its quota and hold.
   defp override_policy(instance, tenant_id) do
-    case :ets.lookup(overrides_table(instance), tenant_id) do
-      [{^tenant_id, limit}] -> Map.take(limit, @policy_keys)
-      [] -> %{}
+    case override(instance, tenant_id) do
+      nil -> %{}
+      limit -> Map.take(limit, @policy_keys)
     end
+  end
+
+  # The tenant's override in force, `nil` without one.
+  defp override(instance, tenant_id) do
+    case :ets.lookup(overrides_table(instance), tenant_id) do
+      [{^tenant_id, limit}] -> limit
+      [] -> nil
+    end
+  end
+
+  # The overrides table and its ordered index change together, and only here.
+  defp put_row(instance, tenant_id, limit) do
+    :ets.insert(overrides_table(instance), {tenant_id, limit})
+    :ets.insert(index_table(instance), {tenant_id})
+  end
+
+  defp drop_row(instance, tenant_id) do
+    :ets.delete(overrides_table(instance), tenant_id)
+    :ets.delete(index_table(instance), tenant_id)
   end
 
   # ── persistence ─────────────────────────────────────────────────────────────
@@ -1339,9 +1573,7 @@ defmodule Ankusa.Edge.RateLimiter do
   # would drop the whole override), and the quota and hold in `p:<tenant>`
   # beside the tenant's suspension, deleted when it has none of them (ADR 0007
   # §7).
-  defp persist_put(instance, context, tenant_id, before, limit, suspension) do
-    {policy, rate} = Map.split(limit, @policy_keys)
-
+  defp persist_put(instance, context, tenant_id, before, limit) do
     attrs = %{
       action: "rate_limit.put",
       tenant: tenant_id,
@@ -1351,10 +1583,48 @@ defmodule Ankusa.Edge.RateLimiter do
       detail: limit_detail(limit)
     }
 
-    Audit.commit(instance, context, attrs, [
+    Audit.commit(instance, context, attrs, override_ops(instance, tenant_id, limit))
+  end
+
+  # The store ops that make `limit` (`nil`: none) the tenant's override. A
+  # delete keeps the `p:` row when the tenant is suspended: the suspension is
+  # not the override's.
+  defp override_ops(instance, tenant_id, nil) do
+    [
+      {:delete, :default, Keys.rate_limit(tenant_id)},
+      policy_op(tenant_id, %{}, Suspension.get(instance, tenant_id))
+    ]
+  end
+
+  defp override_ops(instance, tenant_id, limit) do
+    {policy, rate} = Map.split(limit, @policy_keys)
+
+    [
       {:put, :default, Keys.rate_limit(tenant_id), JSON.encode!(limit_detail(rate))},
-      policy_op(tenant_id, policy, suspension)
-    ])
+      policy_op(tenant_id, policy, Suspension.get(instance, tenant_id))
+    ]
+  end
+
+  # A bulk write: every changed tenant's ops and one `rate_limit.bulk` audit row
+  # in one synced batch. Nothing changed is nothing written.
+  defp commit_many(_instance, _context, [], _puts, _deletes), do: :ok
+
+  defp commit_many(instance, context, changes, puts, deletes) do
+    names = fn changes -> Enum.map(changes, &elem(&1, 0)) end
+
+    attrs = %{
+      action: "rate_limit.bulk",
+      before_hash: Audit.digest(instance, for({t, before, _} <- changes, do: {t, before})),
+      after_hash: Audit.digest(instance, for({t, _, limit} <- changes, do: {t, limit})),
+      detail: %{
+        "put" => length(puts),
+        "deleted" => length(deletes),
+        "tenants" => %{"put" => names.(puts), "deleted" => names.(deletes)}
+      }
+    }
+
+    ops = Enum.flat_map(changes, fn {t, _before, limit} -> override_ops(instance, t, limit) end)
+    Audit.commit(instance, context, attrs, ops)
   end
 
   # The whole `p:<tenant>` row, rebuilt on every write to any of its keys: the
@@ -1387,11 +1657,11 @@ defmodule Ankusa.Edge.RateLimiter do
   # a tenant's raised or lowered limit would quietly revert to the config's.
   # The `p:` rows are read first and each is merged into its tenant's `r:` row;
   # one with no `r:` row is left over and skipped.
-  defp load_persisted(instance, table) do
+  defp load_persisted(instance) do
     config = Ankusa.config(instance)
 
     with {:ok, policies} <- load_policies(instance),
-         {:ok, orphans} <- load_overrides(instance, table, policies, config) do
+         {:ok, orphans} <- load_overrides(instance, policies, config) do
       Enum.each(orphans, fn {tenant, _policy} ->
         skip_policy(tenant, "it has no rate-limit override")
       end)
@@ -1422,18 +1692,18 @@ defmodule Ankusa.Edge.RateLimiter do
   end
 
   # Folds the `r:` rows with the policies not yet claimed; answers what is left.
-  defp load_overrides(instance, table, policies, config) do
+  defp load_overrides(instance, policies, config) do
     %{lo: lo, hi: hi} = Keys.family(:rate_limits)
 
     Store.fold(instance, :rate_limits, {lo, hi}, policies, fn key, value, policies ->
       tenant = Keys.decode_rate_limit(key)
       {policy, policies} = Map.pop(policies, tenant, {:ok, %{}})
-      load_entry(tenant, value, policy, table, config)
+      load_entry(instance, tenant, value, policy, config)
       {:cont, policies}
     end)
   end
 
-  defp load_entry(tenant, value, policy, table, config) do
+  defp load_entry(instance, tenant, value, policy, config) do
     result =
       with :ok <- stored_tenant(tenant),
            {:ok, attrs} <- stored_attrs(value),
@@ -1443,7 +1713,7 @@ defmodule Ankusa.Edge.RateLimiter do
 
     case result do
       {:ok, limit} ->
-        :ets.insert(table, {tenant, limit})
+        put_row(instance, tenant, limit)
 
       {:error, :invalid, message} ->
         Logger.warning(
@@ -1522,6 +1792,10 @@ defmodule Ankusa.Edge.RateLimiter do
   # The instance name is operator config: one atom per instance, never request input.
   # sobelow_skip ["DOS.BinToAtom"]
   defp overrides_table(instance), do: :"ankusa_rate_limits_#{instance}"
+
+  # The instance name is operator config: one atom per instance, never request input.
+  # sobelow_skip ["DOS.BinToAtom"]
+  defp index_table(instance), do: :"ankusa_rate_limit_index_#{instance}"
 
   # The instance name is operator config: one atom per instance, never request input.
   # sobelow_skip ["DOS.BinToAtom"]

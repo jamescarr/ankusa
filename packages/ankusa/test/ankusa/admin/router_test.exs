@@ -181,6 +181,7 @@ defmodule Ankusa.Admin.RouterTest do
   test "the rate-limit routes are edge-only, like the quarantine pen", %{inst: inst} do
     for {method, path} <- [
           get: "/v1/rate-limits",
+          put: "/v1/rate-limits",
           post: "/v1/tenants/acme/quota/reset",
           get: "/v1/tenants/acme/usage",
           get: "/v1/quarantine",
@@ -1894,7 +1895,8 @@ defmodule Ankusa.Admin.RouterTest do
                "default" => %{"rate" => 5, "burst" => 10},
                "tenants" => [
                  %{"tenant" => "acme", "rate" => 2.5, "burst" => 4, "source" => "override"}
-               ]
+               ],
+               "next_cursor" => nil
              }
 
       # 204 carries no body.
@@ -2045,6 +2047,206 @@ defmodule Ankusa.Admin.RouterTest do
         assert conn.status == 400, "#{method} returned #{conn.status}"
         assert %{"error" => "invalid_tenant"} = JSON.decode!(conn.resp_body)
       end
+    end
+
+    defp audit_actions(inst) do
+      %{"entries" => entries} = JSON.decode!(call(inst, :get, "/v1/audit").resp_body)
+      Enum.map(entries, & &1["action"])
+    end
+
+    defp page_tenants(conn),
+      do: for(%{"tenant" => t} <- JSON.decode!(conn.resp_body)["tenants"], do: t)
+
+    test "a PUT of the limit in force is 200 and writes nothing", %{inst: inst} do
+      body = ~s({"rate":2,"burst":4,"quota":{"period":"day","hooks":3}})
+      assert call(inst, :put, "/v1/tenants/acme/rate-limit", body).status == 200
+      rows = audit_actions(inst)
+
+      again = call(inst, :put, "/v1/tenants/acme/rate-limit", body)
+      assert again.status == 200
+      assert JSON.decode!(again.resp_body)["source"] == "override"
+      assert audit_actions(inst) == rows
+    end
+
+    test "the listing is paged in name order, the config's tenants among the overrides", %{
+      inst: inst
+    } do
+      for tenant <- ["bravo", "delta", "echo"],
+          do:
+            assert(
+              call(inst, :put, "/v1/tenants/#{tenant}/rate-limit", ~s({"rate":1,"burst":1})).status ==
+                200
+            )
+
+      first = call(inst, :get, "/v1/rate-limits?limit=2")
+      assert first.status == 200
+      assert page_tenants(first) == ["acme", "bravo"]
+
+      assert %{"default" => %{"rate" => 5, "burst" => 10}, "next_cursor" => "bravo"} =
+               JSON.decode!(first.resp_body)
+
+      second = call(inst, :get, "/v1/rate-limits?limit=2&cursor=bravo")
+      assert page_tenants(second) == ["delta", "echo"]
+      assert JSON.decode!(second.resp_body)["next_cursor"] == nil
+
+      last = call(inst, :get, "/v1/rate-limits?limit=2&cursor=echo")
+
+      assert JSON.decode!(last.resp_body) == %{
+               "default" => %{"rate" => 5, "burst" => 10},
+               "tenants" => [],
+               "next_cursor" => nil
+             }
+
+      # A cursor naming a tenant that is gone still pages on from its place.
+      assert call(inst, :delete, "/v1/tenants/bravo/rate-limit").status == 204
+      assert page_tenants(call(inst, :get, "/v1/rate-limits?limit=1&cursor=bravo")) == ["delta"]
+
+      # Out of range is clamped: 0 is a page of one.
+      assert page_tenants(call(inst, :get, "/v1/rate-limits?limit=0")) == ["acme"]
+
+      for {query, field} <- [{"limit=x", "limit"}, {"cursor=bad.name", "cursor"}] do
+        conn = call(inst, :get, "/v1/rate-limits?" <> query)
+        assert conn.status == 400, query
+        assert JSON.decode!(conn.resp_body) == %{"error" => "invalid_filter", "field" => field}
+      end
+    end
+
+    test "PUT /v1/rate-limits sets and deletes many overrides in one audited write", %{
+      inst: inst
+    } do
+      assert call(inst, :put, "/v1/tenants/gone/rate-limit", ~s({"rate":1,"burst":1})).status ==
+               200
+
+      assert call(inst, :put, "/v1/tenants/same/rate-limit", ~s({"rate":1,"burst":1})).status ==
+               200
+
+      rows = length(audit_actions(inst))
+
+      body =
+        JSON.encode!(%{
+          "tenants" => %{
+            "acme" => %{
+              "rate" => 7,
+              "burst" => 7,
+              "quota" => %{"period" => "month", "hooks" => 9}
+            },
+            "new" => %{"rate" => 2, "burst" => 3},
+            "same" => %{"rate" => 1, "burst" => 1},
+            "gone" => nil,
+            "never" => nil
+          }
+        })
+
+      conn = call(inst, :put, "/v1/rate-limits", body)
+      assert conn.status == 200
+      assert JSON.decode!(conn.resp_body) == %{"put" => 2, "deleted" => 1, "unchanged" => 2}
+
+      assert [%{"action" => "rate_limit.bulk", "tenant" => nil} = row | _] =
+               JSON.decode!(call(inst, :get, "/v1/audit").resp_body)["entries"]
+
+      assert row["detail"] == %{
+               "put" => 2,
+               "deleted" => 1,
+               "tenants" => %{"put" => ["acme", "new"], "deleted" => ["gone"]}
+             }
+
+      assert length(audit_actions(inst)) == rows + 1
+
+      assert %{
+               "source" => "override",
+               "rate" => 7,
+               "quota" => %{"period" => "month", "hooks" => 9}
+             } =
+               JSON.decode!(call(inst, :get, "/v1/tenants/acme/rate-limit").resp_body)
+
+      assert JSON.decode!(call(inst, :get, "/v1/tenants/gone/rate-limit").resp_body)["source"] ==
+               "default"
+
+      # The same body again changes nothing and writes nothing.
+      again = call(inst, :put, "/v1/rate-limits", body)
+      assert JSON.decode!(again.resp_body) == %{"put" => 0, "deleted" => 0, "unchanged" => 5}
+      assert length(audit_actions(inst)) == rows + 1
+    end
+
+    test "PUT /v1/rate-limits with one bad limit is 400 naming it, and changes nothing", %{
+      inst: inst
+    } do
+      rows = audit_actions(inst)
+
+      body =
+        JSON.encode!(%{
+          "tenants" => %{
+            "aaa" => %{"rate" => 1, "burst" => 1},
+            "bbb" => %{"rate" => 0, "burst" => 1},
+            "ccc" => %{"rate" => 1, "burst" => 1}
+          }
+        })
+
+      conn = call(inst, :put, "/v1/rate-limits", body)
+      assert conn.status == 400
+
+      assert JSON.decode!(conn.resp_body) == %{
+               "error" => "invalid_rate_limit",
+               "tenant" => "bbb",
+               "message" => "rate must be a number greater than 0, got 0"
+             }
+
+      for tenant <- ["aaa", "ccc"] do
+        assert JSON.decode!(call(inst, :get, "/v1/tenants/#{tenant}/rate-limit").resp_body)[
+                 "source"
+               ] ==
+                 "default"
+      end
+
+      assert audit_actions(inst) == rows
+
+      for {body, tenant, message} <- [
+            {~s({"tenants":{"bad.name":{"rate":1,"burst":1}}}), "bad.name",
+             ~s(tenant "bad.name" must match [A-Za-z0-9_-]{1,64})},
+            {~s({"tenants":{"acme":[1]}}), "acme", "limit must be a JSON object or null"}
+          ] do
+        conn = call(inst, :put, "/v1/rate-limits", body)
+        assert conn.status == 400, body
+
+        assert JSON.decode!(conn.resp_body) == %{
+                 "error" => "invalid_rate_limit",
+                 "tenant" => tenant,
+                 "message" => message
+               }
+      end
+
+      too_many = JSON.encode!(%{"tenants" => Map.new(1..1001, &{"t#{&1}", nil})})
+
+      for {body, message} <- [
+            {too_many, "at most 1000 tenants per call"},
+            {~s({"tenants":[]}), "tenants must be an object of tenant id to limit or null"},
+            {~s({}), "tenants must be an object of tenant id to limit or null"},
+            {~s({"tenants":{},"dry_run":true}), ~s(unknown field "dry_run")},
+            {"[1]", "body must be a JSON object"},
+            {String.duplicate(" ", 1_048_577), "body must be at most 1048576 bytes"}
+          ] do
+        conn = call(inst, :put, "/v1/rate-limits", body)
+        assert conn.status == 400, message
+
+        assert JSON.decode!(conn.resp_body) == %{
+                 "error" => "invalid_rate_limit",
+                 "message" => message
+               }
+      end
+    end
+
+    @tag :capture_log
+    test "PUT /v1/rate-limits the node cannot persist is 503 and changes nothing", %{inst: inst} do
+      :ok = Supervisor.terminate_child(Ankusa.via(inst, :instance), {Ankusa.Store, inst})
+
+      conn =
+        call(inst, :put, "/v1/rate-limits", ~s({"tenants":{"acme":{"rate":100,"burst":100}}}))
+
+      assert conn.status == 503
+      assert JSON.decode!(conn.resp_body) == %{"error" => "store_unavailable"}
+
+      assert JSON.decode!(call(inst, :get, "/v1/tenants/acme/rate-limit").resp_body)["source"] ==
+               "config"
     end
   end
 
@@ -3169,9 +3371,19 @@ defmodule Ankusa.Admin.RouterTest do
       inst = config.instance
       wait_for_cursor(inst)
 
+      # Two changes fill the trail (a PUT of the limit in force writes no row).
       body = ~s({"rate":2.5,"burst":4})
       assert tcall(inst, :put, "/v1/tenants/acme/rate-limit", "operator", body).status == 200
-      assert tcall(inst, :put, "/v1/tenants/acme/rate-limit", "operator", body).status == 200
+
+      assert tcall(
+               inst,
+               :put,
+               "/v1/tenants/acme/rate-limit",
+               "operator",
+               ~s({"rate":2.5,"burst":5})
+             ).status ==
+               200
+
       assert %{"entries" => before} = json(tcall(inst, :get, "/v1/audit", "operator"))
 
       conn = tcall(inst, :put, "/v1/tenants/acme/rate-limit", "operator", body)
@@ -3361,6 +3573,23 @@ defmodule Ankusa.Admin.RouterTest do
                json(tcall(inst, :get, "/v1/rate-limits?tenant=globex", "operator"))
 
       assert tcall(inst, :get, "/v1/rate-limits?tenant=globex", "acme").status == 403
+
+      # A tenant-limited page holds its own tenants only, and pages them.
+      assert %{"tenants" => [%{"tenant" => "acme"}], "next_cursor" => "acme"} =
+               json(tcall(inst, :get, "/v1/rate-limits?limit=1", "both"))
+
+      assert %{"tenants" => [%{"tenant" => "globex"}], "next_cursor" => nil} =
+               json(tcall(inst, :get, "/v1/rate-limits?limit=1&cursor=acme", "both"))
+
+      # The bulk write needs tenant:*, whatever tenants its body names.
+      body = ~s({"tenants":{"acme":{"rate":9,"burst":9}}})
+      conn = tcall(inst, :put, "/v1/rate-limits", "acme", body)
+      assert conn.status == 403
+      assert %{"scope" => "tenant:*"} = json(conn)
+      assert tcall(inst, :put, "/v1/rate-limits", "operator", body).status == 200
+
+      assert [%{"action" => "rate_limit.bulk", "actor" => "operator"} | _] =
+               json(tcall(inst, :get, "/v1/audit", "operator"))["entries"]
     end
   end
 end

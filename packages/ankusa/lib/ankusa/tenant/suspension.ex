@@ -19,7 +19,10 @@ defmodule Ankusa.Tenant.Suspension do
   tenant became suspended, kept by a later `put/4` that changes the mode or the
   reason. `revision` orders the tenant's suspension writes (set, change, lift):
   every write takes `max(System.os_time(:millisecond), last + 1)`, so the
-  numbers rise even when the clock does not move between two writes.
+  numbers rise even when the clock does not move between two writes. A `put/4`
+  of the mode and reason already in force is no write: it answers the
+  suspension in force, its `revision` unchanged, and writes no row and no audit
+  row, so it announces nothing.
 
   The state lives with the rate-limit overrides: `Ankusa.Edge.RateLimiter`'s
   process owns the ETS table (one row per suspended tenant, read by the

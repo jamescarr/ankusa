@@ -322,14 +322,31 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Every limit this node enforces
+         * Every limit this node enforces, a page at a time
          * @description The configured default and the configured tenants, unioned with this
-         *     node's runtime overrides (an override wins). Sorted by tenant id.
-         *     `default` is `null` when the config sets none, which with no tenant
-         *     entry means unlimited.
+         *     node's runtime overrides (an override wins), in tenant id order, a page
+         *     at a time: at most `limit` tenants (1 000, which is also the default),
+         *     and `next_cursor`, the last tenant of the page, to pass as `cursor` for
+         *     the next one (`null` on the last page). A caller that does not follow
+         *     `next_cursor` sees the first 1 000 tenants only. `default` is `null`
+         *     when the config sets none, which with no tenant entry means unlimited.
+         *     A caller limited to some tenants gets only those, paged the same way.
          */
         get: operations["listRateLimits"];
-        put?: never;
+        /**
+         * Set or delete many tenants' overrides in one write
+         * @description Up to 1 000 tenants' overrides, each a whole limit as
+         *     `PUT /v1/tenants/{tenant}/rate-limit` takes it, or `null` to delete
+         *     the tenant's override. Every limit is checked first, and the first one
+         *     that is not valid (in tenant id order) is a `400` naming its tenant,
+         *     with nothing applied. The tenants whose limit changes are then written
+         *     in one synced batch with one `rate_limit.bulk` audit row, and only their
+         *     buckets are reset; a limit equal to the override in force, and a
+         *     `null` for a tenant without one, count as `unchanged`. A write that
+         *     changes nothing writes nothing. Needs `rate_limits:write` and
+         *     `tenant:*`. The body is at most 1 MiB.
+         */
+        put: operations["putRateLimits"];
         post?: never;
         delete?: never;
         options?: never;
@@ -360,7 +377,8 @@ export interface paths {
          *     survives a restart of this node. Takes effect at once: the tenant's
          *     bucket is reset, so a raised limit is not held back by the old limit's
          *     accumulated debt. A `{rate, burst}` pair is required whole — neither key
-         *     is inferred.
+         *     is inferred. A limit equal to the override in force changes nothing: it
+         *     is answered `200` with no store write, no audit row and no bucket reset.
          */
         put: operations["putTenantRateLimit"];
         post?: never;
@@ -1359,6 +1377,18 @@ export interface components {
             since: string;
             revision: number;
         };
+        /** @description Many tenants' overrides, by tenant id. `null` deletes the tenant's override. */
+        RateLimitsBulk: {
+            tenants: {
+                [key: string]: components["schemas"]["RateLimit"] | null;
+            };
+        };
+        /** @description How many tenants' overrides were set, deleted, and left as they were. */
+        RateLimitsBulkResult: {
+            put: number;
+            deleted: number;
+            unchanged: number;
+        };
         /**
          * @description One tenant's limit, and whether it came from config or an override. The
          *     optional keys of a `RateLimit` appear only when the limit sets them.
@@ -1390,8 +1420,10 @@ export interface components {
              *     none. It is never an override: overrides are per tenant.
              */
             default: components["schemas"]["RateLimit"] | null;
-            /** @description Sorted by tenant id. */
+            /** @description Sorted by tenant id; at most `limit` of them. */
             tenants: components["schemas"]["TenantRateLimit"][];
+            /** @description The last tenant of this page, to pass as `cursor` for the next; `null` on the last page. */
+            next_cursor: string | null;
         };
         /**
          * @description `GET /health` on the `routes.admin.port` listener: how many route
@@ -1638,6 +1670,8 @@ export interface components {
             field?: string;
             /** @description Human-readable reason, on the `invalid_*` codes that carry one. */
             message?: string;
+            /** @description Present on an `invalid_rate_limit` of `PUT /v1/rate-limits` that one tenant's entry caused; the tenant whose limit was refused. */
+            tenant?: string;
             /** @description Present on `role_not_enabled`; the role this node does not run. */
             role?: string;
             /** @description Present on `duplicate_route`; the route already holding that path and method. */
@@ -1670,7 +1704,7 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description `400`. `invalid_rate_limit`: the body is not a JSON object, or not a limit — `rate` and `burst` are both required, `rate` is a number greater than 0, `burst` an integer of at least 1, the optional keys are in range (`burst_bytes` needs `bytes_per_second`; `max_body_bytes` is at most the instance's; `quota.on_exceed: quarantine` needs `wal.type` `disk` or `dual`; `quota.warn_percent` is an integer from 1 to 99), and unknown fields are refused. `message` says which. */
+        /** @description `400`. `invalid_rate_limit`: the body is not a JSON object, or not a limit — `rate` and `burst` are both required, `rate` is a number greater than 0, `burst` an integer of at least 1, the optional keys are in range (`burst_bytes` needs `bytes_per_second`; `max_body_bytes` is at most the instance's; `quota.on_exceed: quarantine` needs `wal.type` `disk` or `dual`; `quota.warn_percent` is an integer from 1 to 99), and unknown fields are refused. `message` says which. On `PUT /v1/rate-limits` the body must be `{"tenants": {...}}` of at most 1 000 tenants and 1 MiB, and a refused entry (a bad limit, a tenant id that does not match `[A-Za-z0-9_-]{1,64}`, a value neither an object nor `null`) is named by `tenant`; nothing in the body was applied. */
         InvalidRateLimit: {
             headers: {
                 [name: string]: unknown;
@@ -2343,14 +2377,21 @@ export interface operations {
     };
     listRateLimits: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Most tenants in the page. Values outside 1..1000 are clamped to that range. */
+                limit?: number;
+                /** @description The `next_cursor` of the previous page; the page starts after that tenant. */
+                cursor?: string;
+                /** @description Narrow the page to this tenant (it must be one the caller holds). */
+                tenant?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description The default, if any, and every tenant with a limit — configured or overridden. */
+            /** @description The default, if any, and a page of the tenants with a limit — configured or overridden. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2359,9 +2400,47 @@ export interface operations {
                     "application/json": components["schemas"]["RateLimits"];
                 };
             };
+            400: components["responses"]["InvalidFilter"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             409: components["responses"]["RoleNotEnabled"];
+        };
+    };
+    putRateLimits: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RateLimitsBulk"];
+            };
+        };
+        responses: {
+            /** @description What the write did. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RateLimitsBulkResult"];
+                };
+            };
+            400: components["responses"]["InvalidRateLimit"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["RoleNotEnabled"];
+            /** @description `store_unavailable`: this node's store could not be written, so nothing changed. `audit_backlog` (with `Retry-After: 60`): the audit trail is over its ceiling, so the change is not made. Both are transient: retry. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     getTenantRateLimit: {

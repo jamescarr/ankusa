@@ -371,7 +371,7 @@ defmodule Ankusa.TenantTest do
       assert leftovers(inst, "acme", ord) == []
       refute File.exists?(Path.join([root, "claims", "tenant=acme"]))
       assert {:ok, %{routes: []}} = Routes.list(inst, tenant: "acme")
-      assert %{tenants: tenants} = RateLimiter.list(inst)
+      assert %{tenants: tenants, next: nil} = RateLimiter.page(inst, nil, 1_000)
       refute Enum.any?(tenants, fn {tenant, _limit, _source} -> tenant == "acme" end)
       assert Tenants.name(inst, ord) == :not_found
 

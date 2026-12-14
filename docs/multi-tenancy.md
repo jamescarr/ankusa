@@ -312,6 +312,36 @@ enforces no quota until it is upgraded again. The keys, their checks and the
 `400` messages are in
 [`configuration.md#rate-limits`](configuration.md#rate-limits).
 
+A `PUT` of the limit a tenant already has changes nothing: it answers `200`
+and writes no store row and no audit row, and the tenant's buckets are left as
+they are. A control plane can therefore reconcile every tenant's plan on a
+timer without handing each one a fresh burst on every pass.
+
+### Changing a plan for many tenants
+
+When a plan's numbers change, every tenant on it changes at once. One
+`PUT /v1/rate-limits` writes up to 1 000 tenants' limits, `null` deleting a
+tenant's override:
+
+```sh
+curl -X PUT http://127.0.0.1:4002/v1/rate-limits \
+  -H "authorization: Bearer $ADMIN_TOKEN" \
+  -d '{"tenants": {"acme": {"rate": 500, "burst": 1000, "quota": {"period": "month", "hooks": 200000}},
+                   "globex": {"rate": 500, "burst": 1000, "quota": {"period": "month", "hooks": 200000}},
+                   "initech": null}}'
+# {"put":2,"deleted":1,"unchanged":0}
+```
+
+Every limit is checked before anything is written: one bad entry is
+`400 invalid_rate_limit` with its `tenant` and `message`, and no tenant of the
+body changes. The tenants whose limit changes are written together, in one
+synced batch with one `rate_limit.bulk` audit row naming them, and only their
+buckets are reset; a tenant whose limit is already the one sent counts as
+`unchanged`. The call needs `rate_limits:write` and `tenant:*`. To read the
+limits back, page `GET /v1/rate-limits` with `limit` and `cursor` until
+`next_cursor` is `null`. Like every override, the write is this node's: in a
+fleet, send it to every edge node.
+
 ### Billing cycles that are not calendar months
 
 A `day` quota starts again at midnight UTC and a `month` quota on the first,
@@ -418,7 +448,10 @@ holds, with `"reason":"suspended"` to release only these
 does not release them. `mode: quarantine` needs `wal.type` `disk` or `dual`,
 which can release a held hook (`400 invalid_suspension` otherwise).
 
-A `PUT` on a suspended tenant changes its mode or reason and keeps `since`.
+A `PUT` on a suspended tenant changes its mode or reason and keeps `since`;
+one with the mode and reason already in force changes nothing: it answers the
+suspension as it is, with the same `revision`, and writes no audit row and no
+event.
 Every write, the lift included, carries a `revision` higher than the tenant's
 last (the write's time in milliseconds, or one more than the last when the clock has not moved past it), and is one synced batch with its audit row,
 `tenant.suspend` (with the mode and reason) or `tenant.resume`, which with

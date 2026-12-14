@@ -458,10 +458,12 @@ defmodule Ankusa.Admin.AuditTest do
     test "a request id that is not a plain token is replaced, and the id is answered", %{
       inst: inst
     } do
-      for bad <- ["has space", String.duplicate("a", 129), "semi;colon"] do
+      # A different limit each time: a PUT of the limit in force writes no row.
+      for {bad, rate} <-
+            Enum.with_index(["has space", String.duplicate("a", 129), "semi;colon"], 1) do
         conn =
           admin(inst, :put, "/v1/tenants/acme/rate-limit",
-            body: %{"rate" => 1, "burst" => 1},
+            body: %{"rate" => rate, "burst" => 1},
             headers: [{"x-request-id", bad}]
           )
 

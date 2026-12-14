@@ -37,6 +37,8 @@ defmodule Ankusa.Admin.RouterAuthTest do
     {:put, "/v1/tenants/acme/sources/billing", "sources:write", {:tenant, "acme"}},
     {:delete, "/v1/tenants/acme/sources/billing", "sources:write", {:tenant, "acme"}},
     {:get, "/v1/rate-limits", "rate_limits:read", :filtered},
+    # Many tenants' overrides at once: `tenant:*`, whatever tenants it names.
+    {:put, "/v1/rate-limits", "rate_limits:write", :global},
     {:get, "/v1/tenants/acme/rate-limit", "rate_limits:read", {:tenant, "acme"}},
     {:put, "/v1/tenants/acme/rate-limit", "rate_limits:write", {:tenant, "acme"}},
     {:delete, "/v1/tenants/acme/rate-limit", "rate_limits:write", {:tenant, "acme"}},
