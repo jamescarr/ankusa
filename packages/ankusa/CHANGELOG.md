@@ -199,7 +199,7 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
   last tenant, to pass as `cursor` for the next page (`null` on the last). A
   caller that does not follow `next_cursor` sees the first 1 000 tenants only.
   A page is read from an ordered index of the overrides, so its cost no longer
-  grows with the number of tenants. `Ankusa.Edge.RateLimiter.list/1` is
+  grows with the number of overrides. `Ankusa.Edge.RateLimiter.list/1` is
   replaced by `page/4`.
 - **A `PUT` that changes nothing does nothing.** A
   `PUT /v1/tenants/{tenant}/rate-limit` of the limit already in force, and a

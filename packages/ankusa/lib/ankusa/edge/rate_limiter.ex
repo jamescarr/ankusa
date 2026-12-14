@@ -80,7 +80,9 @@ defmodule Ankusa.Edge.RateLimiter do
   synced batch with one `rate_limit.bulk` audit row, all of them or none.
   `page/4` lists the overrides and the config's tenants in name order, a page at
   a time, from an ordered index of the override tenants kept beside the
-  overrides table, so a page costs its own size whatever the number of tenants.
+  overrides table, so a page costs its own size whatever the number of
+  overrides (the config's tenants, a list the operator wrote, are sorted per
+  page).
 
   No limit at all (`default: nil` with no tenant entry, the default config)
   means unlimited. There is no "unlimited" value — exempt a single tenant from a
@@ -801,7 +803,7 @@ defmodule Ankusa.Edge.RateLimiter do
   `only` (a list of tenants, or `nil` for all) limits the page to those
   tenants, as a tenant-limited caller of the admin API is limited. The
   overrides are read from an ordered index, so a page costs its own size, not
-  the number of tenants.
+  the number of overrides.
   """
   @spec page(atom(), String.t() | nil, pos_integer(), [String.t()] | nil) :: %{
           default: limit() | nil,
