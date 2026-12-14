@@ -7,6 +7,14 @@ own ([`docs/releasing.md`](../../docs/releasing.md)).
 
 ## [Unreleased]
 
+### Added
+
+- `quarantine.hold_total_bytes`, `quarantine.hold_max_hooks` and
+  `quarantine.hold_max_bytes` (defaults 1 GiB, 10000 and 64 MiB): the ceiling
+  and each tenant's default share of the pen's policy class, the hooks held for
+  a tenant (ADR 0007 §5). Read at boot; `config-examples/reference.yml`
+  documents them.
+
 ## [0.8.0] - 2026-12-04
 
 ### Changed

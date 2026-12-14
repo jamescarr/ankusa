@@ -190,6 +190,18 @@ defmodule Ankusa.Store.Keys do
   def quarantine_body(received_at, id) when is_binary(id),
     do: <<?b, received_at::64, id::binary>>
 
+  # The pen's policy class (ADR 0007 §5): hooks held for a tenant, one
+  # contiguous range per tenant, oldest first. A tenant id never holds a 0 byte
+  # (`Ankusa.Tenant`'s identity pattern), so the 0 ends it and `acme` sorts
+  # wholly before `acme-2`. `?h` is the summary, `?g` the envelope.
+  def hold_summary(tenant, received_at, id) when is_binary(tenant) and is_binary(id),
+    do: <<?h, tenant::binary, 0, received_at::64, id::binary>>
+
+  def hold_body(tenant, received_at, id) when is_binary(tenant) and is_binary(id),
+    do: <<?g, tenant::binary, 0, received_at::64, id::binary>>
+
+  def hold_prefix(tenant) when is_binary(tenant), do: <<?h, tenant::binary, 0>>
+
   # Replay jobs (`Ankusa.Dispatch.Replayer`); `id` is a UUIDv7 string.
   def replay_job(id) when is_binary(id), do: "j:" <> id
 
@@ -261,6 +273,11 @@ defmodule Ankusa.Store.Keys do
   def decode_quota_usage(<<"q:", tenant::binary>>), do: tenant
   def decode_tenant_policy(<<"p:", tenant::binary>>), do: tenant
 
+  def decode_hold_summary(<<?h, rest::binary>>) do
+    [tenant, <<received_at::64, id::binary>>] = :binary.split(rest, <<0>>)
+    {tenant, received_at, id}
+  end
+
   # ── scan families and sentinels ───────────────────────────────────────────
 
   # `lo` sorts below every real key of the family and `hi` above every one.
@@ -296,6 +313,7 @@ defmodule Ankusa.Store.Keys do
     segments: %{cf: :archive, lo: <<?S>>, hi: <<?S, @ff8::binary>>},
     legacy_locations: %{cf: :archive, lo: <<?L>>, hi: <<?L, 0xFF>>},
     quarantine: %{cf: :quarantine, lo: <<?s>>, hi: <<?s, @ff8::binary>>},
+    holds: %{cf: :quarantine, lo: <<?h>>, hi: <<?h, 0xFF>>},
     sources: %{cf: :default, lo: "s:", hi: <<"s:", 0xFF>>},
     rate_limits: %{cf: :default, lo: "r:", hi: <<"r:", 0xFF>>},
     quota_usage: %{cf: :default, lo: "q:", hi: <<"q:", 0xFF>>},

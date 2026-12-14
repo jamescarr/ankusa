@@ -1765,6 +1765,38 @@ tenant being erased, so that release commits nothing.
 | Metric | `ankusa_quarantine_pending` (writes waiting), `ankusa_quarantine_bytes`, `ankusa_quarantine_entries`: all three read from counters the pen keeps (a write and a release update them; a purge, the retention sweep and an erase are counted inside the pen as they delete), never from a scan; `ankusa_quarantine_max_bytes` is the cap they are compared with. `AnkusaQuarantineNearFull` warns above 80 % of it for 15 minutes and `AnkusaQuarantineRefusing` pages once `503 quarantine_full` has gone on for 5. `ankusa_quarantine_claims` is the entries releases hold claimed: at most 10 000 a node (a page that would pass it fails and its tick retries it), and back to 0 whenever no `quarantine` job runs |
 | Refusal | the 1 001st waiting write is `503 overload` with `Retry-After: 1`, and spends no token and no bytes; a write the pen does not answer within 5 s is `503 store_unavailable` (it may still land afterwards, so it keeps its token and its bytes counted) |
 
+**Two classes.** Everything above is the pen's *verification* class: hooks
+that failed verification, keyed by when they arrived, bounded per source and by
+`max_bytes`. The pen has a second class, *policy*, for hooks that verified and
+are held for their tenant (past its quota, or while it is suspended; [ADR
+0007](https://github.com/jamescarr/ankusa/blob/main/docs/adr/0007-tenant-quotas-and-policy-quarantine.md)
+§5). Its keys lead with the tenant, so a tenant's holds are one range of the
+store, oldest first, and it is bounded per tenant and by a ceiling of its own.
+The two classes share the pen's process, its group commit and its 1 000
+waiting writes, and nothing else: `max_bytes` counts only the verification
+class, so tenants past their quotas cannot take the room a bad secret rotation
+needs, and a forged flood cannot take theirs. A hold is refused, in this
+order, by:
+
+1. the tenant's share, `quarantine.hold_max_hooks` (default 10 000) and
+   `quarantine.hold_max_bytes` (default 64 MiB). A hook bigger than the share's
+   bytes on its own is held when the tenant holds nothing, as in the batchers;
+2. the class's ceiling, `quarantine.hold_total_bytes` (default 1 GiB) for the
+   node;
+3. the pen's 1 000 waiting writes.
+
+Each is charged, compared and undone in the request's own process, and a
+refusal gives back what the steps before it took. Nothing holds a hook yet:
+the quota's `on_exceed: quarantine` and a suspension with `mode: quarantine`
+are what will.
+
+| | Policy class |
+| --- | --- |
+| Cap | per tenant `quarantine.hold_max_hooks` and `hold_max_bytes`; for the node `quarantine.hold_total_bytes` and the pen's 1 000 waiting writes. The share table has one row per tenant that holds something, rebuilt at boot by one fold of the class's keys |
+| Sweep | a share row goes when its tenant holds nothing |
+| Metric | `ankusa_quarantine_held_hooks`, `ankusa_quarantine_held_bytes`, `ankusa_quarantine_held_tenants`, read from the pen's counters and the share table's size, never a scan; `ankusa_quarantine_hold_total_bytes` is the ceiling they are compared with |
+| Refusal | a full share or a full class refuses the hold and spends nothing; the hook gets its reason's answer (`429 quota_exceeded` or `403 tenant_suspended`) |
+
 **Inspect** with `GET /v1/quarantine` on the admin port (newest first, no
 bodies) or `Ankusa.Edge.Quarantine.recent/2`.
 

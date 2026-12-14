@@ -132,7 +132,7 @@ Settled with the owner on 2026-12-08. A bullet does not reopen them.
   *Proof:* `cd packages/ankusa && CASE=quota_reset MIX_ENV=test mix run bench/tenant_policy_drill.exs` → `PASS quota_reset: before=429 reset=200 previous_hooks=3 after=201 no_quota=409`; `MIX_ENV=test mix run bench/quota_bench.exs` → last line `PASS`.
   *Anchors:* ADR 0007 §3, §8; `packages/ankusa/lib/ankusa/admin/router.ex:207-236,885-924,1293-1294`, `test/ankusa/admin/router_auth_test.exs:21-47`, `audit.ex:18-28`, `bench/routes_bench.exs` (a self-asserting bench with budgets), `.mise/tasks/bench/tenants`.
 
-- [ ] **HLD-1 — The pen's policy class: a tenant-keyed shelf with a share per tenant and a ceiling of its own** (after: 2, 6, 29)
+- [x] **HLD-1 — The pen's policy class: a tenant-keyed shelf with a share per tenant and a ceiling of its own** (after: 2, 6, 29)
   *Why:* the pen's keys lead with time (`Keys.quarantine_summary/2`, `store/keys.ex:177-181`), it is bounded per source and per node (`edge/quarantine.ex:9-20`), and every per-tenant operation is a scan with a filter (`matches?/2`, `:673-684`). A hook held for a tenant's quota needs the opposite: a bound per tenant and a range per tenant. And it must not take the room the verification class needs, nor the other way round. ADR 0007 §5 decides the second class; this bullet builds its storage and accounting, with no caller yet.
   *Change:*
   - `Keys`: `hold_summary(tenant, received_at, id)` → `<<?h, tenant::binary, 0, received_at::64, id::binary>>`, `hold_body/3` with `?g`, `decode_hold_summary/1`, `hold_prefix(tenant)` → `<<?h, tenant::binary, 0>>`, and the family `holds: %{cf: :quarantine, lo: <<?h>>, hi: <<?h, 0xFF>>}` right after `quarantine:`.

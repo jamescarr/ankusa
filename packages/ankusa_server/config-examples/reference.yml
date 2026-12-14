@@ -455,6 +455,15 @@ quarantine:
   # Days a quarantined hook is held (default 14): an hourly sweep deletes older
   # entries unless a running or paused quarantine replay job can still reach them.
   retention_days: 14
+  # The pen's second class: verified hooks held for a tenant (ADR 0007). It has a
+  # ceiling of its own, so tenants' holds never take the room `max_bytes` keeps
+  # for failed verifications, nor the other way round: `hold_total_bytes` is
+  # the most this node holds for every tenant together (default 1 GiB), and
+  # `hold_max_hooks` / `hold_max_bytes` the share each tenant may fill (defaults
+  # 10000 hooks and 64 MiB). Read at boot.
+  hold_total_bytes: 1073741824
+  hold_max_hooks: 10000
+  hold_max_bytes: 67108864
 
 # The queue's store. `queue.dlq` has its own keys (`retention_days`, `max_rows`,
 # `max_bytes`; see the docs); `queue.rocksdb` is the RocksDB settings of this node's
