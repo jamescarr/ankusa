@@ -142,8 +142,9 @@ defmodule Ankusa.Edge.RateLimiter do
   within about a second; the `r:` and `p:` rows are then this node's cache of
   the fleet's records, written unsynced, which it serves at boot until the
   store answers. A suspension's `revision` is the version the store gave its
-  write. A tenant's record is written whole, so two nodes writing one tenant
-  at the same moment leave the later write's record.
+  write. A tenant's record is written whole from this node's copy, so a write
+  here undoes a change to the same tenant another node made in the last
+  second or so, before this node read it: the later write wins.
   """
 
   use GenServer

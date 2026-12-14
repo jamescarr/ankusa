@@ -630,7 +630,9 @@ Redis (`dedupe.scope: fleet`) are not
 removed, they expire on their own TTL (Redis has no prefix delete to take them
 by). With `rate_limits.overrides: fleet` its override and suspension are
 deleted through the fleet store and its record there is removed, so no node
-mirrors it again; each node drops its own copy when it runs the erase. The
+mirrors it again; each node drops its own copy when it runs the erase, so
+erase the tenant on every edge node as before (a node that has not keeps its
+copy until it restarts). The
 sources and routes of a Redis source or route store are erased, because they
 go through the same store API. Proof:
 `test/ankusa/tenant_test.exs` (`erase leaves no trace`, `resumes after kill -9`,

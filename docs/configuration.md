@@ -2356,9 +2356,15 @@ to each:
   deleted just before the loss can come back from a node that had not yet
   seen the delete. With the store it followed, a node's boot drops what the
   store no longer holds.
-- A tenant's record is written whole: two nodes changing one tenant at the
-  same moment leave the later write's record. A tenant erase removes the
-  tenant's record from the store too.
+- A tenant's record (its limit and its suspension) is written whole, from the
+  writing node's own copy: a change to the same tenant made on another node
+  in the last second or so, which this node has not read yet, is undone by
+  its write (the later write wins). Send a tenant's writes to one node, or a
+  second apart.
+- A tenant erase deletes the tenant's override and suspension through the
+  store and then removes its record there; a node that has not read the
+  delete by then keeps the tenant's copy until it runs the erase itself (an
+  erase is per node, as before) or restarts.
 - The key is not reloadable: a node keeps the value it booted with.
 
 **The claim is two-phase.** The key is claimed *pending* ahead of the commit and
