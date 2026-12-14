@@ -19,6 +19,14 @@ own ([`docs/releasing.md`](../../docs/releasing.md)).
   and back to back (ADR 0007 §5). Read at boot; `config-examples/reference.yml`
   documents them.
 
+- `quota` on a tenant limit (`rate_limits.default`, `rate_limits.tenants.<id>`):
+  `{period: day | month | manual, hooks, bytes}`, a period quota on top of the
+  rate; past it a hook is `429 quota_exceeded` (ADR 0007 §1, §2). A bad one
+  fails `check-config` naming `rate_limits.<…>.quota`. Reloadable like the rest
+  of `rate_limits`: a reload that changes its numbers applies with no restart
+  and keeps the counts already made. `config-examples/reference.yml` documents
+  it.
+
 ## [0.8.0] - 2026-12-04
 
 ### Changed

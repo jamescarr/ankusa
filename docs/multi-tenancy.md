@@ -198,8 +198,20 @@ hooks and/or body bytes per UTC day, per UTC month, or `manual` (until it is
 reset), on top of its rate, never instead of it
 ([ADR 0007](https://github.com/jamescarr/ankusa/blob/main/docs/adr/0007-tenant-quotas-and-policy-quarantine.md)). Give
 `rate_limits.default` the quota every tenant starts on and a tenant in
-`rate_limits.tenants` a plan of its own; the keys and their checks are in
-[`configuration.md#rate-limits`](configuration.md#rate-limits).
+`rate_limits.tenants` a plan of its own:
+
+```yaml
+rate_limits:
+  default: {rate: 50, burst: 100, quota: {period: month, hooks: 10000}}
+  tenants:
+    acme: {rate: 500, burst: 1000, quota: {period: month, hooks: 1000000}}
+```
+
+The keys and their checks are in
+[`configuration.md#rate-limits`](configuration.md#rate-limits). Changing the
+default plan's cap is a config reload (`SIGHUP` or `POST /v1/config/reload`),
+not a restart: the new numbers apply at once and the counts tenants have
+already used in the window are kept.
 
 What counts is what a tenant got stored: one hook and its body's bytes, charged
 once the rate buckets admitted it, for a hook that verified cleanly and that a
