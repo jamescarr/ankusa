@@ -13,7 +13,7 @@ defmodule Ankusa.TenantTest do
   alias Ankusa.Audit
   alias Ankusa.Audit.Context
   alias Ankusa.Dispatch.Pipeline
-  alias Ankusa.Edge.{Ingest, Quarantine, Quota, RateLimiter}
+  alias Ankusa.Edge.{Hold, Ingest, Quarantine, Quota, RateLimiter}
 
   alias Ankusa.{
     Envelope,
@@ -253,6 +253,10 @@ defmodule Ankusa.TenantTest do
           {:ok, value} = Store.get(inst, :quarantine, key)
           :erlang.binary_to_term(value)[:tenant_id] == tenant
         end),
+      holds:
+        Enum.filter(keys.(:holds, &Keys.decode_hold_summary/1), fn {holder, _at, _id} ->
+          holder == tenant
+        end),
       dedupe_expiry:
         Enum.filter(keys.(:dedupe_expiry, &Keys.decode_dedupe_expiry/1), fn
           {_at, ^tenant, _source, _key} -> true
@@ -306,6 +310,15 @@ defmodule Ankusa.TenantTest do
       assert :ok = Quarantine.put(inst, envelope("acme", "acme.billing"), :bad_signature)
       assert :ok = Quarantine.put(inst, envelope("globex", "globex.orders"), :bad_signature)
 
+      # Hooks held for each (the pen's policy class): two of acme's, one of the
+      # neighbour's.
+      share = %{max_hooks: 10, max_bytes: 1_000_000}
+      acme_holds = for _ <- 1..2, do: envelope("acme", "acme.billing")
+      for env <- acme_holds, do: assert(:ok = Hold.put(inst, env, :quota_exceeded, share))
+      assert :ok = Hold.put(inst, envelope("globex", "globex.orders"), :suspended, share)
+      %{bytes: acme_hold_bytes} = Hold.held(inst, "acme")
+      globex_held = Hold.held(inst, "globex")
+
       # A quota count each, checkpointed to the store.
       quota = %{period: :day, hooks: 100}
       assert {:ok, _} = Quota.charge(inst, "acme", quota, 5)
@@ -356,9 +369,23 @@ defmodule Ankusa.TenantTest do
       assert {:ok, _} = Store.get(inst, :default, Keys.tenant_policy("globex"))
       assert leftovers(inst, "acme", ord) == []
 
-      # The pen counts only the neighbour's entry now.
+      # The pen counts only the neighbour's entry now, and only its hold.
       assert {:ok, [%{tenant_id: "globex", size: globex_size}]} = Quarantine.recent(inst, 10)
       assert {:ok, %{entries: 1, bytes: ^globex_size}} = Quarantine.held(inst)
+
+      for env <- acme_holds do
+        assert :not_found =
+                 Store.get(inst, :quarantine, Keys.hold_body("acme", env.received_at, env.id))
+      end
+
+      assert Hold.held(inst, "acme") == %{hooks: 0, bytes: 0}
+      assert Hold.held(inst, "globex") == globex_held
+      globex_hold_bytes = globex_held.bytes
+
+      assert {:ok, %{held_hooks: 1, held_bytes: ^globex_hold_bytes, held_tenants: 1}} =
+               Quarantine.held(inst)
+
+      assert {:ok, [%{tenant_id: "globex", reason: :suspended}]} = Hold.recent(inst, 10)
 
       # The tombstone is there, and it is the only thing that is.
       assert {:ok, at} = Tenant.erased_at(inst, "acme")
@@ -384,6 +411,8 @@ defmodule Ankusa.TenantTest do
                "pending" => 2,
                "dead" => 3,
                "quarantine" => 1,
+               "holds" => 2,
+               "hold_bytes" => ^acme_hold_bytes,
                "claims" => 1
              } = row.detail
 
@@ -502,22 +531,45 @@ defmodule Ankusa.TenantTest do
 
       %{size: size} = :erlang.binary_to_term(summary)
 
+      # A hold, too, under the policy class's keys.
+      hold = envelope("acme", "acme.billing")
+      hold_bin = Envelope.to_binary(%{hold | seq: nil})
+
+      {hold_summary, hold_size} =
+        Quarantine.sized_summary(
+          %{
+            id: hold.id,
+            source_id: hold.source_id,
+            tenant_id: "acme",
+            received_at: hold.received_at,
+            reason: :quota_exceeded
+          },
+          hold_bin
+        )
+
       :ok =
         Store.write(
           inst,
           [
             {:put, :quarantine, Keys.quarantine_summary(env.received_at, env.id), summary},
-            {:put, :quarantine, Keys.quarantine_body(env.received_at, env.id), held}
+            {:put, :quarantine, Keys.quarantine_body(env.received_at, env.id), held},
+            {:put, :quarantine, Keys.hold_summary("acme", hold.received_at, hold.id),
+             hold_summary},
+            {:put, :quarantine, Keys.hold_body("acme", hold.received_at, hold.id), hold_bin}
           ],
           sync: true
         )
 
       job = %{instance: inst, tenant: "acme", context: Context.system(), counts: %{}}
 
-      assert {:ok, %{quarantine: 1, quarantine_bytes: ^size}} =
+      assert {:ok, %{quarantine: 1, quarantine_bytes: ^size, holds: 1, hold_bytes: ^hold_size}} =
                Ankusa.Tenant.Erase.run(:quarantine, job)
 
       assert {:ok, []} = Quarantine.recent(inst, 10)
+      assert {:ok, []} = Hold.recent(inst, 10)
+
+      assert :not_found =
+               Store.get(inst, :quarantine, Keys.hold_body("acme", hold.received_at, hold.id))
     end
 
     test "a tenant that is being erased takes no hook, and one that was erased is a new tenant" do

@@ -348,7 +348,9 @@ deleted. Then, in order and each recorded before the next: its sources and
 routes (audited, each a `deleted` lifecycle event), its rate-limit override
 with the quota it carries, and its quota count,
 its pending, in-flight and dead rows and archive obligations (reclaiming the
-hooks nobody else holds), its quarantine rows, every object under
+hooks nobody else holds), its quarantine rows of both classes (the hooks that
+failed verification and the hooks held for it; the audit row counts the held
+ones as `holds` and `hold_bytes`), every object under
 `claims/tenant=<tenant>/` in every claim store, its dedupe keys, and the
 redacted entities its lifecycle events carry (after the publisher has
 delivered those events). The last stage is one synced batch: the tombstone

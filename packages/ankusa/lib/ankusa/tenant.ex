@@ -24,7 +24,7 @@ defmodule Ankusa.Tenant do
   | `rate_limit` | the tenant's runtime rate-limit override, with the quota it carries, and its quota count |
   | `queue` | waits for running attempts to settle (the tenant's `inflight` counter reaches 0), then every due, inflight and dead row (`Ankusa.Queue.purge_tenant/3`), reclaiming hooks nobody else holds, and the tenant's active markers |
   | `archive` | the tenant's archive obligations (`?a`), reclaiming their hooks |
-  | `quarantine` | the tenant's held hooks |
+  | `quarantine` | the tenant's entries in the quarantine pen, of both classes: hooks that failed verification and hooks held for it (`Ankusa.Edge.Hold.purge_tenant/2`) |
   | `claims` | every object under `claims/tenant=<tenant>/` in every claim store |
   | `dedupe` | the tenant's dedupe keys (`?u`, a range delete) and their expiry entries |
   | `entities` | the redacted entities of the tenant's lifecycle events, once the lifecycle publisher has delivered them |

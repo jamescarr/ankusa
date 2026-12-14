@@ -568,8 +568,8 @@ defmodule Ankusa.EdgeTest do
     assert {:ok, []} = Ankusa.Edge.Quarantine.delete(inst, :verification, [], nil, context)
     :ok = :sys.resume(pen)
 
-    # The policy class is HLD-4's; until then it is not a class.
-    class = String.to_atom("policy")
+    # The pen has two classes, `:verification` and `:policy`; nothing else is one.
+    class = String.to_atom("holds")
 
     assert_raise FunctionClauseError, fn ->
       Ankusa.Edge.Quarantine.delete(inst, class, [hit], nil, context)

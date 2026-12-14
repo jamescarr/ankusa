@@ -1674,7 +1674,9 @@ the replay jobs API
 is `dlq`, `archive`, `quarantine` or `lifecycle`; a `dlq` job also takes `sink`
 and `error_class`, and every body a `job_id` — and `GET|DELETE /v1/quarantine` (`:edge`
 role: list the pen, or purge entries by `source_id`, `id`, `since`/`until`,
-`limit`) on `admin.port`, independent of the node's roles. Replay jobs are per
+`limit`; `class=policy` lists and purges the hooks held for tenants instead,
+and takes `reason`, `quota_exceeded` or `suspended`, too; [Quarantine](delivery.md#quarantine))
+on `admin.port`, independent of the node's roles. Replay jobs are per
 node, so a fleet replay is one `POST /v1/replays` per dispatch node with one
 `job_id`: `docker-entrypoint replay --nodes … --filter …` does that and follows
 the jobs ([Replaying across a fleet](delivery.md#replaying-across-a-fleet)); a

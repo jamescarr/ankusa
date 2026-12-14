@@ -13,6 +13,22 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 
 ### Added
 
+- **List and purge held hooks; a tenant erase removes them** (ADR 0007 §5,
+  ADR 0008 §1). `GET` and `DELETE /v1/quarantine` take `class`
+  (`verification`, the default, so every existing caller sees what it saw, or
+  `policy`) and, for `policy`, `reason` (`quota_exceeded` or `suspended`);
+  the policy list also takes `since` and `until`. Every entry gains `class`,
+  and a hold's `reason` is its plain name. A `reason` with the verification
+  class, or an unknown `class` or `reason`, is `400 invalid_filter`. New
+  `Ankusa.Edge.Hold.recent/3` (tenants in name order, each newest first),
+  `page/6` (ascending, with a cursor), `purge/4` (oldest first, at most
+  100 000 keys examined a call, one `quarantine.purge` audit row with
+  `"class" => "policy"`) and `purge_tenant/2`. `Ankusa.Edge.Quarantine`'s
+  `delete/5`, `claim/3`, `settle/3` and its claim reconcile take the `:policy`
+  class: the pen gives a deleted or settled hold back to its tenant's share and
+  to the class's counts before it answers, and a claimed hold is not purged. A
+  tenant erase's `quarantine` stage also deletes the tenant's holds, and its
+  `tenant.delete` row counts them as `holds` and `hold_bytes`.
 - **`hold` on a tenant limit: the share, the write bucket and the hold period,
   per tenant** (ADR 0007 §1, §7). `rate_limits.default`,
   `rate_limits.tenants.<t>` and `PUT /v1/tenants/{tenant}/rate-limit` take

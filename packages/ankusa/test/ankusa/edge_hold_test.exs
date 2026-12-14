@@ -376,6 +376,228 @@ defmodule Ankusa.Edge.HoldTest do
            } = Ankusa.Config.new().quarantine
   end
 
+  describe "reading and deleting holds" do
+    alias Ankusa.Audit.Context
+
+    @wide %{max_hooks: 10_000, max_bytes: 100_000_000, rate: 1_000_000, burst: 1_000_000}
+
+    # Holds `{tenant, reason}` received 1 ms apart from `at`, in that order.
+    defp hold_all(inst, specs, at \\ 1_700_000_000_000) do
+      specs
+      |> Enum.with_index()
+      |> Enum.map(fn {{tenant, reason}, i} ->
+        env = %{envelope(tenant) | received_at: at + i}
+        assert :ok = Hold.put(inst, env, reason, @wide)
+        env
+      end)
+    end
+
+    defp ids(entries), do: Enum.map(entries, & &1.id)
+
+    test "recent/3 lists tenants in name order, each newest first, by reason and window" do
+      config = start_edge()
+      inst = config.instance
+
+      [g1, a1, a2, a3, z1] =
+        hold_all(inst, [
+          {"globex", :quota_exceeded},
+          {"acme", :quota_exceeded},
+          {"acme", :suspended},
+          {"acme", :quota_exceeded},
+          {"zeta", :suspended}
+        ])
+
+      assert {:ok, all} = Hold.recent(inst, 100)
+      assert ids(all) == ids([a3, a2, a1, g1, z1])
+      assert %{tenant_id: "acme", reason: :quota_exceeded, source_id: "demo"} = hd(all)
+
+      assert {:ok, two} = Hold.recent(inst, 2)
+      assert ids(two) == ids([a3, a2])
+
+      assert {:ok, listed} = Hold.recent(inst, 100, %{tenants: ["zeta", "acme", "zeta"]})
+      assert ids(listed) == ids([a3, a2, a1, z1])
+
+      assert {:ok, quota} = Hold.recent(inst, 100, %{reason: :quota_exceeded})
+      assert ids(quota) == ids([a3, a1, g1])
+
+      assert {:ok, window} =
+               Hold.recent(inst, 100, %{since: a2.received_at, until: a3.received_at})
+
+      assert ids(window) == ids([a3, a2])
+      assert {:ok, []} = Hold.recent(inst, 100, %{tenants: ["nobody"]})
+      assert {:ok, []} = Hold.recent(inst, 0)
+    end
+
+    test "page/6 walks ascending, resumes after its cursor, and stops at its limit or budget" do
+      config = start_edge()
+      inst = config.instance
+
+      [a1, a2, g1, g2] =
+        hold_all(inst, [
+          {"acme", :quota_exceeded},
+          {"acme", :suspended},
+          {"globex", :quota_exceeded},
+          {"globex", :quota_exceeded}
+        ])
+
+      key = fn env -> Keys.hold_summary(env.tenant_id, env.received_at, env.id) end
+
+      for tenants <- [nil, ["globex", "acme"]] do
+        assert {:ok, [{k1, %{id: id1}}, {k2, _}, {k3, _}], last, false, 3} =
+                 Hold.page(inst, tenants, %{}, nil, 3, 100)
+
+        assert [k1, k2, k3] == Enum.map([a1, a2, g1], key)
+        assert id1 == a1.id
+        assert last == k3
+
+        assert {:ok, [{k4, _}], last, true, 1} = Hold.page(inst, tenants, %{}, last, 3, 100)
+        assert k4 == key.(g2) and last == k4
+      end
+
+      # The filter keeps what matches; the budget counts every key examined.
+      assert {:ok, [{k, _}], _last, true, 4} =
+               Hold.page(inst, nil, %{reason: :suspended}, nil, 10, 100)
+
+      assert k == key.(a2)
+      assert {:ok, [], last, false, 2} = Hold.page(inst, nil, %{id: g2.id}, nil, 10, 2)
+      assert last == key.(a2)
+
+      assert {:ok, [{_, %{id: id}}], _, _exhausted, 2} =
+               Hold.page(inst, nil, %{id: g2.id}, last, 10, 2)
+
+      assert id == g2.id
+
+      assert {:ok, [{k, _}], _last, true, 1} =
+               Hold.page(inst, ["globex"], %{since: g2.received_at}, nil, 10, 100)
+
+      assert k == key.(g2)
+    end
+
+    test "purge/4 deletes the oldest first in the pen, which gives the shares back, audited" do
+      config = start_edge()
+      inst = config.instance
+
+      [a1, _a2, _g1] =
+        hold_all(inst, [
+          {"acme", :quota_exceeded},
+          {"acme", :quota_exceeded},
+          {"globex", :quota_exceeded}
+        ])
+
+      %{bytes: acme_bytes} = Hold.held(inst, "acme")
+      %{held_bytes: total} = held!(inst)
+
+      assert {:ok, %{deleted: 1, bytes: bytes, more: false}} =
+               Hold.purge(inst, %{tenants: ["acme"]}, 1, audit: %Context{actor: "tester"})
+
+      assert :not_found =
+               Store.get(inst, :quarantine, Keys.hold_summary("acme", a1.received_at, a1.id))
+
+      assert :not_found =
+               Store.get(inst, :quarantine, Keys.hold_body("acme", a1.received_at, a1.id))
+
+      assert Hold.held(inst, "acme") == %{hooks: 1, bytes: acme_bytes - bytes}
+      assert %{held_hooks: 2, held_bytes: held_bytes, held_tenants: 2} = held!(inst)
+      assert held_bytes == total - bytes
+      assert shares(inst) == folded(inst)
+
+      assert {:ok, %{entries: [row]}} = Ankusa.Audit.list(inst, action: "quarantine.purge")
+      assert row.actor == "tester"
+
+      assert %{
+               "class" => "policy",
+               "deleted" => 1,
+               "bytes" => ^bytes,
+               "limit" => 1,
+               "filter" => %{"tenants" => ["acme"]}
+             } = row.detail
+
+      # Nothing that matches: no call to the pen, no audit row.
+      assert {:ok, %{deleted: 0, bytes: 0, more: false}} =
+               Hold.purge(inst, %{reason: :suspended}, 10)
+
+      assert {:ok, %{entries: [_one]}} = Ankusa.Audit.list(inst, action: "quarantine.purge")
+
+      # The verification class is not the policy class's to purge.
+      assert :ok = Quarantine.put(inst, envelope("acme"), :bad_signature)
+      assert {:ok, %{deleted: 2}} = Hold.purge(inst, %{}, 10)
+      assert %{held_hooks: 0, held_bytes: 0, held_tenants: 0, entries: 1} = held!(inst)
+      assert shares(inst) == []
+    end
+
+    test "a hold a release has claimed is not purged until its claim ends" do
+      config = start_edge()
+      inst = config.instance
+      hold_all(inst, [{"acme", :quota_exceeded}, {"acme", :quota_exceeded}])
+      {:ok, hits, _last, true, 2} = Hold.page(inst, ["acme"], %{}, nil, 10, 100)
+      sized = for {key, summary} <- hits, do: {key, summary.size}
+      [{k1, _s1}, {k2, s2}] = sized
+
+      assert {:ok, ^sized} = Quarantine.claim(inst, :policy, sized)
+      assert {:ok, %{deleted: 0}} = Hold.purge(inst, %{}, 10)
+      assert %{hooks: 2} = Hold.held(inst, "acme")
+
+      # The release's batch deleted the first, then it settles: the share
+      # gets the first back. The second it gives up, and a purge takes it.
+      :ok = Store.write(inst, Quarantine.delete_ops(k1), sync: true)
+      :ok = Quarantine.settle(inst, :policy, [k1])
+      assert Hold.held(inst, "acme") == %{hooks: 1, bytes: s2}
+      :ok = Quarantine.unclaim(inst, [k2])
+      assert {:ok, %{deleted: 1, bytes: ^s2}} = Hold.purge(inst, %{}, 10)
+      assert %{held_hooks: 0, held_bytes: 0, claims: 0} = held!(inst)
+    end
+
+    test "a claimant of holds that exits is reconciled into the shares" do
+      config = start_edge()
+      inst = config.instance
+      hold_all(inst, [{"acme", :quota_exceeded}, {"acme", :quota_exceeded}])
+      {:ok, hits, _last, true, 2} = Hold.page(inst, ["acme"], %{}, nil, 10, 100)
+      [{gone, _}, {kept, kept_summary}] = hits
+      parent = self()
+
+      pid =
+        spawn(fn ->
+          sized = for {key, summary} <- hits, do: {key, summary.size}
+          send(parent, {:claimed, Quarantine.claim(inst, :policy, sized)})
+          Process.sleep(:infinity)
+        end)
+
+      assert_receive {:claimed, {:ok, [_, _]}}
+      :ok = Store.write(inst, Quarantine.delete_ops(gone), sync: true)
+      Process.exit(pid, :kill)
+      wait_until(fn -> held!(inst).claims == 0 end)
+
+      assert Hold.held(inst, "acme") == %{hooks: 1, bytes: kept_summary.size}
+      assert shares(inst) == folded(inst)
+      assert {:ok, [{^kept, _}], _, true, 1} = Hold.page(inst, ["acme"], %{}, nil, 10, 100)
+    end
+
+    test "purge_tenant/2 removes a tenant's holds in batches, claimed or not, and nobody else's" do
+      config = start_edge()
+      inst = config.instance
+
+      [first | _] =
+        hold_all(inst, List.duplicate({"acme", :quota_exceeded}, 501) ++ [{"acme-2", :suspended}])
+
+      hold_all(inst, [{"globex", :quota_exceeded}])
+      {:ok, [{key, summary}], _, _, _} = Hold.page(inst, ["acme"], %{}, nil, 1, 10)
+      assert {:ok, [_]} = Quarantine.claim(inst, :policy, [{key, summary.size}])
+      %{bytes: acme_bytes} = Hold.held(inst, "acme")
+
+      assert {:ok, %{holds: 501, hold_bytes: ^acme_bytes}} = Hold.purge_tenant(inst, "acme")
+      assert Hold.held(inst, "acme") == %{hooks: 0, bytes: 0}
+      assert %{hooks: 1} = Hold.held(inst, "acme-2")
+      assert %{hooks: 1} = Hold.held(inst, "globex")
+      assert %{held_hooks: 2, held_tenants: 2, claims: 0} = held!(inst)
+      assert shares(inst) == folded(inst)
+
+      assert :not_found =
+               Store.get(inst, :quarantine, Keys.hold_body("acme", first.received_at, first.id))
+
+      assert {:ok, %{holds: 0, hold_bytes: 0}} = Hold.purge_tenant(inst, "acme")
+    end
+  end
+
   defp counter(inst, key),
     do: :ets.lookup_element(:"ankusa_quarantine_counters_#{inst}", key, 2)
 

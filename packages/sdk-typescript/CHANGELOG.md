@@ -23,6 +23,10 @@ this project follows [Semantic Versioning](https://semver.org/).
   (`POST /v1/tenants/{tenant}/quota/reset`) and its `QuotaReset` result
   (`tenant`, `reset`, and the `previous` count's `hooks` and `bytes`); `Error`
   codes gain `no_quota` and `audit_backlog`.
+- The generated admin types: `listQuarantined` and `DELETE /v1/quarantine`
+  take `class` (`verification`, the default, or `policy`, hooks held for a
+  tenant) and `reason` (`quota_exceeded` or `suspended`), and the list takes
+  `since` and `until`; `QuarantineEntry` gains `class`.
 
 ## [0.6.0] - 2026-10-28
 

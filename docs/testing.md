@@ -1907,7 +1907,15 @@ admin router: the `PUT` is `200` and a later `GET` shows it,
 node's five for a tenant without an override), the pen takes that share (two
 holds, then `hold_full`), a hold of 0 days is `400` with ADR 0007's message,
 the `r:` row holds only `burst` and `rate` and the `p:` row only `hold`, and a
-restart keeps the hold and the share.
+restart keeps the hold and the share. `hold_admin` reads and purges holds
+through the admin router: `GET /v1/quarantine?class=policy&tenant=acme` lists
+the tenant's two holds newest first with `"class": "policy"` and the plain
+reason, the list without a class shows none of them, a purge with `limit=1`
+takes the older one, gives its bytes back to the share and the class, and
+writes one `quarantine.purge` row naming the class; a purge whose caller is
+killed while the pen holds its request leaves the shares and the class's
+counts equal to a fold of the holds; and after the tenant is erased its holds
+range is empty and its neighbour's hold is intact.
 
 CI runs the gate as three jobs in `ci.yml` (a fourth, `bench-gateway`, has a scope
 output of its own: [below](#the-gateways-budgets-mise-run-benchgateway)), and

@@ -12,7 +12,7 @@ defmodule Ankusa.Tenant.Erase do
 
   alias Ankusa.{Audit, Config, Lifecycle, Routes, SourceStore, Store}
   alias Ankusa.ClaimCheck.Ref
-  alias Ankusa.Edge.{Quarantine, Quota, RateLimiter}
+  alias Ankusa.Edge.{Hold, Quarantine, Quota, RateLimiter}
   alias Ankusa.Lifecycle.Publisher
   alias Ankusa.Queue.{Deliveries, Tenants}
   alias Ankusa.Queue.Deliveries.Counters
@@ -149,9 +149,16 @@ defmodule Ankusa.Tenant.Erase do
     end
   end
 
+  # Both of the pen's classes: the tenant's entries that failed verification,
+  # found by a scan of the pen, then its holds, which are one range.
   def run(:quarantine, %{instance: instance, tenant: tenant}) do
     {lower, upper} = Quarantine.range(nil, nil)
-    sweep_pen(instance, tenant, lower, upper, %{quarantine: 0, quarantine_bytes: 0})
+
+    with {:ok, counts} <-
+           sweep_pen(instance, tenant, lower, upper, %{quarantine: 0, quarantine_bytes: 0}),
+         {:ok, held} <- Hold.purge_tenant(instance, tenant) do
+      {:ok, Map.merge(counts, held)}
+    end
   end
 
   def run(:claims, %{instance: instance, tenant: tenant}) do
