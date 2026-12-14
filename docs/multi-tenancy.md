@@ -189,6 +189,37 @@ or set aside a hook that was not verified, and the tenant it names with it.
 Under tenant routing, give a shared source `reject` or `quarantine` instead if
 nothing downstream checks the flag.
 
+## Quotas
+
+A tenant's limit is a rate (hooks and bytes per second, with a burst). A
+product that sells plans also needs a cap over a period, "100 000 hooks a
+month", and a rate cannot say that. A limit may therefore carry a `quota`:
+hooks and/or body bytes per UTC day, per UTC month, or `manual` (until it is
+reset), on top of its rate, never instead of it
+([ADR 0007](https://github.com/jamescarr/ankusa/blob/main/docs/adr/0007-tenant-quotas-and-policy-quarantine.md)). Give
+`rate_limits.default` the quota every tenant starts on and a tenant in
+`rate_limits.tenants` a plan of its own; the keys and their checks are in
+[`configuration.md#rate-limits`](configuration.md#rate-limits).
+
+What counts is what a tenant got stored: one hook and its body's bytes, charged
+once the rate buckets admitted it, for a hook that verified cleanly and that a
+sink selects. A forged hook spends nothing, so nobody can use up another
+tenant's quota by posting to its URL, and a hook whose commit fails, or that is
+a duplicate of one already stored, is given back. Windows are fixed, in UTC: a
+`day` quota starts again at midnight UTC and a `month` quota on the first.
+
+Past the quota the sender gets `429 {"error":"quota_exceeded"}` and nothing is
+stored. `Retry-After` points at the window's end plus up to 899 seconds that
+depend on the tenant, so the senders of a thousand capped tenants do not all
+come back in the same second. Each refusal is counted on
+`ankusa_quota_exceeded_total{tenant_id, action="rejected"}`.
+
+The count is kept per node, in memory, and written to the node's store every
+second and when the node stops: a restart keeps it, and a `kill -9` loses at
+most the last second's charges, in the tenant's favour. A fleet of N edge nodes
+counts N quotas; a quota under `rate_limits.scope: fleet` is refused at boot
+until the fleet store counts it too.
+
 ## Routes are owned by a tenant and bound to a source
 
 With route management on (`routes.enabled`), the route that admitted a request

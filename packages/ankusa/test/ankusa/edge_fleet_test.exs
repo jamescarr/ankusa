@@ -201,6 +201,28 @@ defmodule Ankusa.Edge.FleetTest do
       assert stored_ids(config.instance) == []
     end
 
+    test "quota: a duplicate, or a key in flight on another node, is given its charge back" do
+      table = new_table()
+
+      config =
+        start_edge(table,
+          rate_limits: %{
+            default: %{rate: 1_000, burst: 1_000, quota: %{period: :day, hooks: 5}}
+          }
+        )
+
+      quota = %{period: :day}
+      :ets.insert(table, {{"default", "demo", "evt-q1"}, {:committed, "hook-on-node-b"}})
+      :ets.insert(table, {{"default", "demo", "evt-q2"}, {:pending, :other@node, "hook-x"}})
+
+      assert post(config, "evt-q1").status == 201
+      assert post(config, "evt-q2").status == 409
+      assert Ankusa.Edge.Quota.usage(config.instance, "default", quota).hooks == 0
+
+      assert post(config, "evt-q3").status == 201
+      assert Ankusa.Edge.Quota.usage(config.instance, "default", quota).hooks == 1
+    end
+
     test "a key another node has claimed but not committed is a 409 with Retry-After, never a duplicate 2xx" do
       table = new_table()
       config = start_edge(table)

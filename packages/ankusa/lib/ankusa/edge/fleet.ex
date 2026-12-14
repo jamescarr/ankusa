@@ -4,12 +4,16 @@ defmodule Ankusa.Edge.Fleet do
   provider event claim (`dedupe.scope: :fleet`), counted in `fleet.store` so N
   edge nodes enforce one limit and one dedupe window instead of N.
 
-  `admit/3` is the request path's one entry: with both scopes `:node` (the
-  default) it is the node's own `Ankusa.Edge.RateLimiter.hit/3` and nothing
-  else. With a fleet scope it makes **one** store call for the hook — the
-  tenant's charges and the dedupe claim together
-  (`c:Ankusa.RateLimiter.Store.hit/4`) — ahead of the queue writer's local dedupe
-  check, which still runs.
+  `admit/3` is the request path's one entry, in the order ADR 0007 §4 gives:
+  the tenant's rate buckets, then its period quota (`Ankusa.Edge.Quota`, when
+  its limit carries one), then the dedupe claim. With both scopes `:node` (the
+  default) it is the node's own buckets and quota and nothing else. With a fleet
+  scope it makes **one** store call for the hook — the tenant's charges and the
+  dedupe claim together (`c:Ankusa.RateLimiter.Store.hit/4`) — ahead of the
+  queue writer's local dedupe check, which still runs. The quota is counted on
+  this node (a limit with a quota does not boot under `rate_limits.scope:
+  :fleet`), and a hook the claim then refuses (a duplicate, or one in flight on
+  another node) is given back its charge: it spends nothing.
 
   ## A limiter outage never refuses a hook
 
@@ -45,13 +49,16 @@ defmodule Ankusa.Edge.Fleet do
 
   require Logger
 
-  alias Ankusa.Edge.RateLimiter
+  alias Ankusa.Edge.{Quota, RateLimiter}
   alias Ankusa.{Envelope, Source}
 
   @type admitted ::
-          {:ok, Ankusa.RateLimiter.Store.claim() | nil}
+          {:ok, Ankusa.RateLimiter.Store.claim() | nil, Quota.receipt() | nil}
           | {:duplicate, String.t()}
-          | {:error, {:rate_limited, pos_integer()} | {:dedupe_pending, pos_integer()}}
+          | {:error,
+             {:rate_limited, pos_integer()}
+             | {:dedupe_pending, pos_integer()}
+             | {:quota_exceeded, pos_integer(), :reject}}
 
   @settle_max 50_000
   @flush_ms 5
@@ -70,11 +77,15 @@ defmodule Ankusa.Edge.Fleet do
   # ── the request path ────────────────────────────────────────────────────────
 
   @doc """
-  Charge the tenant's quota and claim the hook's event key, in whatever scope the
-  config says. `{:ok, claim}` admits the hook (`claim` is `nil` when nothing was
-  claimed: pass it to `settle/3` either way); `{:duplicate, hook_id}` is a hook
-  another node already stored; `{:error, {:rate_limited, ms}}` and
-  `{:error, {:dedupe_pending, ms}}` are refusals the sender retries.
+  Charge the tenant's rate and period quota and claim the hook's event key, in
+  whatever scope the config says. `{:ok, claim, receipt}` admits the hook
+  (`claim` is `nil` when nothing was claimed: pass it to `settle/3` either way;
+  `receipt` is the quota's charge, `nil` without a quota: pass it to
+  `Ankusa.Edge.Quota.settle/3` with the commit's result); `{:duplicate, hook_id}`
+  is a hook another node already stored; `{:error, {:rate_limited, ms}}`,
+  `{:error, {:dedupe_pending, ms}}` and `{:error, {:quota_exceeded, ms,
+  :reject}}` are refusals the sender retries. Nothing is left charged to the
+  quota by a hook this does not admit.
   """
   @spec admit(atom(), Source.t(), Envelope.t()) :: admitted()
   def admit(instance, %Source{} = source, %Envelope{} = env) do
@@ -89,12 +100,27 @@ defmodule Ankusa.Edge.Fleet do
     end
   end
 
+  # The node's own buckets, then its quota: one read of the effective limit.
   defp local(instance, env) do
-    case RateLimiter.hit(instance, env.tenant_id, env.size) do
-      :ok -> {:ok, nil}
-      {:error, {:rate_limited, _ms}} = limited -> limited
+    case RateLimiter.effective(instance, env.tenant_id) do
+      {nil, :none} ->
+        {:ok, nil, nil}
+
+      {limit, _source} ->
+        with :ok <- RateLimiter.hit_limit(instance, env.tenant_id, limit, env.size) do
+          charge_quota(instance, env, limit)
+        end
     end
   end
+
+  defp charge_quota(instance, env, %{quota: quota}) do
+    case Quota.charge(instance, env.tenant_id, quota, env.size) do
+      {:ok, receipt} -> {:ok, nil, receipt}
+      {:exceeded, ms} -> {:error, {:quota_exceeded, ms, :reject}}
+    end
+  end
+
+  defp charge_quota(_instance, _env, _limit), do: {:ok, nil, nil}
 
   defp claim(config, source, env) do
     if config.dedupe.scope == :fleet and source.dedupe != nil and is_binary(env.dedupe_key) do
@@ -110,41 +136,50 @@ defmodule Ankusa.Edge.Fleet do
     end
   end
 
-  # The node-scoped half of the limiter is charged first when the quota is not
-  # fleet-scoped: a refusal then never leaves a claim behind.
+  # The node-scoped half of the limiter (the buckets, then the quota) is charged
+  # first when the rate is not fleet-scoped: a refusal then never leaves a claim
+  # behind, and a claim that refuses gives the quota's charge back.
   defp fleet(instance, config, env, fleet_rate?, claim) do
-    with :ok <- node_quota(instance, env, fleet_rate?) do
+    with {:ok, receipt} <- node_limit(instance, env, fleet_rate?) do
       charges =
         if fleet_rate?, do: RateLimiter.fleet_charges(instance, env.tenant_id, env.size), else: []
 
       if charges == [] and claim == nil do
         # A fleet quota and this tenant has no limit: nothing to count anywhere.
-        {:ok, nil}
+        {:ok, nil, receipt}
       else
         case call(instance, config, charges, claim) do
-          :ok -> {:ok, claim}
-          {:duplicate, hook_id} -> {:duplicate, hook_id}
-          {:pending, ms} -> {:error, {:dedupe_pending, ms}}
-          {:rate_limited, ms} -> {:error, {:rate_limited, ms}}
-          {:fallback, reason} -> fallback(instance, env, fleet_rate?, claim, reason)
+          :ok ->
+            {:ok, claim, receipt}
+
+          {:fallback, reason} ->
+            fallback(instance, env, fleet_rate?, claim, receipt, reason)
+
+          refused ->
+            Quota.refund(instance, receipt)
+            refusal(refused)
         end
       end
     end
   end
 
-  defp node_quota(_instance, _env, true), do: :ok
+  defp refusal({:duplicate, hook_id}), do: {:duplicate, hook_id}
+  defp refusal({:pending, ms}), do: {:error, {:dedupe_pending, ms}}
+  defp refusal({:rate_limited, ms}), do: {:error, {:rate_limited, ms}}
 
-  defp node_quota(instance, env, false) do
-    case RateLimiter.hit(instance, env.tenant_id, env.size) do
-      :ok -> :ok
-      {:error, {:rate_limited, _ms}} = limited -> limited
+  defp node_limit(_instance, _env, true), do: {:ok, nil}
+
+  defp node_limit(instance, env, false) do
+    case local(instance, env) do
+      {:ok, nil, receipt} -> {:ok, receipt}
+      {:error, _refused} = refused -> refused
     end
   end
 
-  # The store could not answer in time: this node's own limiter (when the quota
+  # The store could not answer in time: this node's own limiter (when the rate
   # was fleet-scoped; the node-scoped one was already charged) and its writer's
   # dedupe index stand in, and no claim exists to settle.
-  defp fallback(instance, env, fleet_rate?, claim, reason) do
+  defp fallback(instance, env, fleet_rate?, claim, receipt, reason) do
     for kind <- kinds(fleet_rate?, claim) do
       Ankusa.Telemetry.emit([:fleet, :fallback], %{}, %{
         instance: instance,
@@ -153,7 +188,7 @@ defmodule Ankusa.Edge.Fleet do
       })
     end
 
-    if fleet_rate?, do: local(instance, env), else: {:ok, nil}
+    if fleet_rate?, do: local(instance, env), else: {:ok, nil, receipt}
   end
 
   defp kinds(fleet_rate?, claim) do

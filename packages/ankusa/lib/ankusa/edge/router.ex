@@ -297,6 +297,12 @@ defmodule Ankusa.Edge.Router do
     conn |> retry_after(retry_after_ms) |> send_json(429, %{error: "rate_limited"})
   end
 
+  # The tenant used its period quota (ADR 0007 §2): the wait is to the window's
+  # end plus the tenant's own spread, an hour for a `manual` quota.
+  defp respond(conn, {:error, {:quota_exceeded, retry_after_ms}}) do
+    conn |> retry_after(retry_after_ms) |> send_json(429, %{error: "quota_exceeded"})
+  end
+
   # The tenant holds its whole share of this node's batchers: its own `429`, so
   # the `503 overload` below stays for the tenants within theirs.
   defp respond(conn, {:error, {:tenant_overload, retry_after_ms}}) do

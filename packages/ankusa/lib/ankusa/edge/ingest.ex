@@ -37,10 +37,13 @@ defmodule Ankusa.Edge.Ingest do
   per-address, per-node and per-source limits — is the HTTP edge's, after the
   lookup and before the read (`Ankusa.Edge.Router`,
   `Ankusa.Edge.RateLimiter.pre_read/4`). What needs the verified hook is here:
-  the tenant's hooks and bytes per second (`{:error, {:rate_limited, ms}}`), and
-  its share of the batchers, charged by `Ankusa.Edge.Batcher.commit/4`
-  (`{:error, {:tenant_overload, ms}}`). Both are `429`s, and neither is the
-  node's `503 overload`. With `rate_limits.scope: :fleet` / `dedupe.scope: :fleet`
+  the tenant's hooks and bytes per second (`{:error, {:rate_limited, ms}}`),
+  its period quota when its limit carries one (`Ankusa.Edge.Quota`,
+  `{:error, {:quota_exceeded, ms}}`; the charge is given back when the commit
+  does not make the hook durable, ADR 0007 §2), and its share of the batchers,
+  charged by `Ankusa.Edge.Batcher.commit/4` (`{:error, {:tenant_overload, ms}}`).
+  All three are `429`s, and none is the node's `503 overload`. With
+  `rate_limits.scope: :fleet` / `dedupe.scope: :fleet`
   the quota and the provider event key are counted fleet-wide
   (`Ankusa.Edge.Fleet`): an event key another node has claimed but not yet made
   durable is `{:error, {:dedupe_pending, ms}}` (`409`, retried by the sender), and
@@ -67,6 +70,7 @@ defmodule Ankusa.Edge.Ingest do
     Fleet,
     Publish,
     Quarantine,
+    Quota,
     StoredHeaders
   }
 
@@ -91,6 +95,7 @@ defmodule Ankusa.Edge.Ingest do
              | :quarantine_full
              | {:invalid_header, String.t() | nil}
              | {:rate_limited, pos_integer()}
+             | {:quota_exceeded, pos_integer()}
              | {:tenant_overload, pos_integer()}
              | {:quarantine_rate_limited, pos_integer()}
              | {:dedupe_pending, pos_integer()}}
@@ -354,7 +359,7 @@ defmodule Ankusa.Edge.Ingest do
 
           if r.selected == [],
             do: {{:filtered, env}, 0},
-            else: commit_stored(instance, source, env, nil, r)
+            else: commit_stored(instance, source, env, nil, nil, r)
 
         {:rate_limited, ms} ->
           {{:error, {:quarantine_rate_limited, ms}}, 0}
@@ -377,8 +382,8 @@ defmodule Ankusa.Edge.Ingest do
         {{:filtered, env}, 0}
       else
         case Fleet.admit(instance, source, env) do
-          {:ok, claim} ->
-            commit_stored(instance, source, env, claim, r)
+          {:ok, claim, receipt} ->
+            commit_stored(instance, source, env, claim, receipt, r)
 
           {:duplicate, hook_id} ->
             {{:duplicate, %{env | id: hook_id, seq: nil}}, 0}
@@ -386,6 +391,10 @@ defmodule Ankusa.Edge.Ingest do
           {:error, {:rate_limited, _}} = limited ->
             rate_limit_rejected(instance, env)
             {limited, 0}
+
+          {:error, {:quota_exceeded, ms, :reject}} ->
+            quota_exceeded(instance, env, :rejected)
+            {{:error, {:quota_exceeded, ms}}, 0}
 
           {:error, {:dedupe_pending, _}} = pending ->
             {pending, 0}
@@ -399,6 +408,15 @@ defmodule Ankusa.Edge.Ingest do
       instance: instance,
       tenant_id: env.tenant_id,
       source_id: env.source_id
+    })
+  end
+
+  defp quota_exceeded(instance, env, action) do
+    Ankusa.Telemetry.emit([:quota, :exceeded], %{}, %{
+      instance: instance,
+      tenant_id: env.tenant_id,
+      source_id: env.source_id,
+      action: action
     })
   end
 
@@ -429,10 +447,15 @@ defmodule Ankusa.Edge.Ingest do
   # that persisted in only one of the places `wal: :dual` promises
   # (`{:error, {:half, reason, id}}`) is carried to completion by the reconciler,
   # so its claim is neither promoted nor released: the reconciler promotes it when
-  # both halves are confirmed, and the provider's retry meets it pending.
-  defp commit_stored(instance, source, env, claim, routing) do
+  # both halves are confirmed, and the provider's retry meets it pending. The
+  # quota's charge is settled with the same raw result: kept for a durable hook
+  # and a half-committed one, given back for anything else (a duplicate the
+  # writer found included).
+  defp commit_stored(instance, source, env, claim, receipt, routing) do
     {env, dropped} = store_headers(instance, source, env)
-    {settle(instance, claim, commit(instance, source, env, routing)), dropped}
+    result = commit(instance, source, env, routing)
+    Quota.settle(instance, receipt, result)
+    {settle(instance, claim, result), dropped}
   end
 
   defp settle(instance, claim, {:error, {:half, reason, id}}) do
@@ -630,6 +653,7 @@ defmodule Ankusa.Edge.Ingest do
   defp tag({:quarantined, _}), do: :quarantined
   defp tag({:rejected, _}), do: :rejected
   defp tag({:error, {:rate_limited, _retry_after_ms}}), do: :rate_limited
+  defp tag({:error, {:quota_exceeded, _retry_after_ms}}), do: :quota_exceeded
   defp tag({:error, {:tenant_overload, _retry_after_ms}}), do: :tenant_overload
   defp tag({:error, {:quarantine_rate_limited, _retry_after_ms}}), do: :quarantine_rate_limited
   defp tag({:error, {:dedupe_pending, _retry_after_ms}}), do: :dedupe_pending
@@ -646,6 +670,7 @@ defmodule Ankusa.Edge.Ingest do
 
       if outcome not in [
            :rate_limited,
+           :quota_exceeded,
            :tenant_overload,
            :quarantine_rate_limited,
            :dedupe_pending
