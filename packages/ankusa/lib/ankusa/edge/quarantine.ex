@@ -60,6 +60,20 @@ defmodule Ankusa.Edge.Quarantine do
   batch: a small summary (id, source, tenant, time, reason, size) that
   `recent/2` and `page/5` list, and the whole envelope, which `envelope/2`
   reads back. `put/3` answers `:ok` only once both are on disk.
+
+  ## Two classes (ADR 0007 §5)
+
+  Everything above is the *verification* class: hooks that failed
+  verification, keyed by time, bounded per source and by `max_bytes`. The
+  *policy* class holds verified hooks for a tenant (`Ankusa.Edge.Hold`): keyed
+  by tenant (`Keys.hold_summary/3`, family `holds`), so a tenant's holds are one
+  range, and bounded by a share per tenant and by a ceiling of its own,
+  `quarantine.hold_total_bytes`. The two classes share the pen's process, its
+  group commit and its #{1_000} waiting writes (`write/4`), and nothing else:
+  neither's bytes count against the other's ceiling. The pen counts the policy
+  class in `:held_bytes` and `:held_hooks`, and each tenant's share in a table of
+  `{tenant, hooks, bytes, full}` rows (`shares_table/1`), all rebuilt at boot by
+  one fold of the family.
   """
 
   use GenServer
@@ -123,7 +137,9 @@ defmodule Ankusa.Edge.Quarantine do
 
   @doc "Check `config.quarantine`; raises `ArgumentError` naming the bad key."
   @spec validate_config!(Config.t()) :: :ok
-  def validate_config!(%Config{quarantine: %{burst: burst, rate: rate, max_bytes: max_bytes}}) do
+  def validate_config!(%Config{
+        quarantine: %{burst: burst, rate: rate, max_bytes: max_bytes} = quarantine
+      }) do
     unless is_integer(burst) and burst >= 1 do
       raise ArgumentError, "quarantine.burst must be a positive integer, got #{inspect(burst)}"
     end
@@ -135,6 +151,15 @@ defmodule Ankusa.Edge.Quarantine do
     unless is_integer(max_bytes) and max_bytes >= 1 do
       raise ArgumentError,
             "quarantine.max_bytes must be a positive integer, got #{inspect(max_bytes)}"
+    end
+
+    for key <- [:hold_total_bytes, :hold_max_hooks, :hold_max_bytes] do
+      value = Map.get(quarantine, key)
+
+      unless is_integer(value) and value >= 1 do
+        raise ArgumentError,
+              "quarantine.#{key} must be a positive integer, got #{inspect(value)}"
+      end
     end
 
     :ok
@@ -181,7 +206,7 @@ defmodule Ankusa.Edge.Quarantine do
         {:rate_limited, retry_after_ms}
 
       {:ok, increment} ->
-        case reserve_and_write(instance, env, reason, limits.max_bytes) do
+        case reserve_and_write(instance, env, reason) do
           :ok ->
             :ok
 
@@ -278,7 +303,7 @@ defmodule Ankusa.Edge.Quarantine do
         end
       end)
 
-    released(instance, bytes, entries)
+    released(instance, :verification, bytes, entries)
   rescue
     ArgumentError -> :ok
   end
@@ -433,9 +458,13 @@ defmodule Ankusa.Edge.Quarantine do
   against), `entries` and `pending` (writes waiting for the pen's disk write),
   beside `max_bytes`, the configured `quarantine.max_bytes` (so a gauge can
   show how full the pen is), and `claims`, the entries a release has claimed
-  and not yet settled or given up. Reads of the pen's tables in the caller and
-  the instance's config: no scan, no call to the pen. A pen that is not
-  running (its tables went with it) is `{:error, :store_unavailable}`.
+  and not yet settled or given up. Those are the verification class; the
+  policy class is `held_hooks` and `held_bytes` (the count
+  `quarantine.hold_total_bytes`, also returned, is enforced against) and
+  `held_tenants`, the tenants holding something. Reads of the pen's tables in
+  the caller and the instance's config: no scan, no call to the pen. A pen
+  that is not running (its tables went with it) is `{:error,
+  :store_unavailable}`.
   """
   @spec held(atom()) ::
           {:ok,
@@ -444,25 +473,35 @@ defmodule Ankusa.Edge.Quarantine do
              entries: non_neg_integer(),
              pending: non_neg_integer(),
              max_bytes: pos_integer(),
-             claims: non_neg_integer()
+             claims: non_neg_integer(),
+             held_hooks: non_neg_integer(),
+             held_bytes: non_neg_integer(),
+             held_tenants: non_neg_integer(),
+             hold_total_bytes: pos_integer()
            }}
           | {:error, :store_unavailable}
   def held(instance) do
     counters = counters_table(instance)
 
-    case :ets.info(claims_table(instance), :size) do
-      :undefined ->
-        {:error, :store_unavailable}
+    case {:ets.info(claims_table(instance), :size), :ets.info(shares_table(instance), :size)} do
+      {claims, tenants} when is_integer(claims) and is_integer(tenants) ->
+        limits = Ankusa.config(instance).quarantine
 
-      claims ->
         {:ok,
          %{
            bytes: :ets.lookup_element(counters, :bytes, 2),
            entries: :ets.lookup_element(counters, :entries, 2),
            pending: :ets.lookup_element(counters, :pending, 2),
-           max_bytes: Ankusa.config(instance).quarantine.max_bytes,
-           claims: claims
+           max_bytes: limits.max_bytes,
+           claims: claims,
+           held_hooks: :ets.lookup_element(counters, :held_hooks, 2),
+           held_bytes: :ets.lookup_element(counters, :held_bytes, 2),
+           held_tenants: tenants,
+           hold_total_bytes: limits.hold_total_bytes
          }}
+
+      _missing ->
+        {:error, :store_unavailable}
     end
   rescue
     ArgumentError -> {:error, :store_unavailable}
@@ -588,7 +627,10 @@ defmodule Ankusa.Edge.Quarantine do
     end
   end
 
-  @doc "The store ops that delete the entry under `summary_key`: both of its keys."
+  @doc """
+  The store ops that delete the entry under `summary_key`: both of its keys,
+  for either class (a policy hold's envelope is its `?g` key).
+  """
   @spec delete_ops(binary()) :: [Store.op()]
   def delete_ops(<<?s, received_at::64, id::binary>> = summary_key) do
     [
@@ -597,14 +639,23 @@ defmodule Ankusa.Edge.Quarantine do
     ]
   end
 
+  def delete_ops(<<?h, rest::binary>> = summary_key) do
+    [{:delete, :quarantine, summary_key}, {:delete, :quarantine, <<?g, rest::binary>>}]
+  end
+
   @doc false
   # The summary as stored, with `:size` — the bytes the entry's two keys hold,
   # to within the few that `:size` itself adds. `Ankusa.Store.Migrate` uses it
   # so imported entries count against the cap like written ones.
   @spec encode_summary(map(), binary()) :: binary()
-  def encode_summary(summary, held_bin), do: summary |> sized(held_bin) |> elem(0)
+  def encode_summary(summary, held_bin), do: summary |> sized_summary(held_bin) |> elem(0)
 
-  defp sized(summary, held_bin) do
+  @doc false
+  # `encode_summary/2` and the size it recorded, which is what the entry is
+  # charged against its class's ceiling (`Ankusa.Edge.Hold` builds a hold's
+  # summary with it).
+  @spec sized_summary(map(), binary()) :: {binary(), non_neg_integer()}
+  def sized_summary(summary, held_bin) do
     size = byte_size(:erlang.term_to_binary(summary)) + byte_size(held_bin)
     {:erlang.term_to_binary(Map.put(summary, :size, size)), size}
   end
@@ -639,13 +690,11 @@ defmodule Ankusa.Edge.Quarantine do
     })
   end
 
-  # Charge first, compare, undo on refusal: two racers at the edge of a cap see
-  # different counts, so the pen never passes `max_bytes` or `@max_pending`.
-  defp reserve_and_write(instance, env, reason, max_bytes) do
+  defp reserve_and_write(instance, env, reason) do
     held = Envelope.to_binary(%{env | seq: nil})
 
     {summary, size} =
-      sized(
+      sized_summary(
         %{
           id: env.id,
           source_id: env.source_id,
@@ -656,40 +705,68 @@ defmodule Ankusa.Edge.Quarantine do
         held
       )
 
+    ops = [
+      {:put, :quarantine, Keys.quarantine_summary(env.received_at, env.id), summary},
+      {:put, :quarantine, Keys.quarantine_body(env.received_at, env.id), held}
+    ]
+
+    write(instance, :verification, ops, size)
+  end
+
+  @doc false
+  # The reservation and the group-commit call, for either class: `size` bytes
+  # against the class's ceiling (`:verification`: `:bytes` against
+  # `quarantine.max_bytes`; `:policy`: `:held_bytes` against
+  # `quarantine.hold_total_bytes`), then one of the pen's 1 000 waiting
+  # writes, then the class's entry count (`:entries` or `:held_hooks`), then the
+  # write. Charge first, compare, undo on refusal: two racers at the edge of a
+  # cap see different counts, so the pen never passes a ceiling or
+  # `@max_pending`, and a refusal leaves every count as it found it (`:full`,
+  # `{:error, :overload}`, or `{:error, :store_unavailable}` when the store
+  # refused the batch).
+  #
+  # A pen that does not answer within 5 s exits the caller,
+  # with the bytes and the entry still counted: the write may land afterwards.
+  # The pen takes the write off `pending` once it has answered it, so a caller
+  # that gave up still counts while its message is queued. A pen that is not
+  # running raises `ArgumentError` (its tables went with it).
+  @spec write(atom(), :verification | :policy, [Store.op()], non_neg_integer()) ::
+          :ok | :full | {:error, :overload | :store_unavailable}
+  def write(instance, class, ops, size) when class in [:verification, :policy] do
+    {bytes_key, entries_key} = class_counters(class)
+    ceiling = ceiling(Ankusa.config(instance).quarantine, class)
     counters = counters_table(instance)
 
     cond do
-      :ets.update_counter(counters, :bytes, {2, size}) > max_bytes ->
-        give_back(counters, :bytes, size)
+      :ets.update_counter(counters, bytes_key, {2, size}) > ceiling ->
+        give_back(counters, bytes_key, size)
         :full
 
       :ets.update_counter(counters, :pending, {2, 1}) > @max_pending ->
         give_back(counters, :pending, 1)
-        give_back(counters, :bytes, size)
+        give_back(counters, bytes_key, size)
         {:error, :overload}
 
       true ->
-        :ets.update_counter(counters, :entries, {2, 1})
+        :ets.update_counter(counters, entries_key, {2, 1})
 
-        ops = [
-          {:put, :quarantine, Keys.quarantine_summary(env.received_at, env.id), summary},
-          {:put, :quarantine, Keys.quarantine_body(env.received_at, env.id), held}
-        ]
-
-        # The pen takes this write off `pending` once it has answered it, so a
-        # caller that gave up (the exit goes to `put/3`) still counts while its
-        # message is queued, and keeps its bytes and its entry counted.
         case GenServer.call(Ankusa.via(instance, :quarantine), {:write, ops}, @write_timeout_ms) do
           :ok ->
             :ok
 
           {:error, _reason} ->
-            give_back(counters, :bytes, size)
-            give_back(counters, :entries, 1)
+            give_back(counters, bytes_key, size)
+            give_back(counters, entries_key, 1)
             {:error, :store_unavailable}
         end
     end
   end
+
+  defp class_counters(:verification), do: {:bytes, :entries}
+  defp class_counters(:policy), do: {:held_bytes, :held_hooks}
+
+  defp ceiling(limits, :verification), do: limits.max_bytes
+  defp ceiling(limits, :policy), do: limits.hold_total_bytes
 
   # ── server ────────────────────────────────────────────────────────────────
 
@@ -699,22 +776,36 @@ defmodule Ankusa.Edge.Quarantine do
 
     # The cap is only as good as the count: refuse to start rather than guess
     # an empty pen.
-    case held_totals(instance) do
-      {:ok, {bytes, entries}} ->
-        new_table(buckets_table(instance))
-        new_table(claims_table(instance))
-        counters = new_table(counters_table(instance))
-        :ets.insert(counters, [{:bytes, bytes}, {:entries, entries}, {:pending, 0}])
+    with {:ok, {bytes, entries}} <- held_totals(instance),
+         {:ok, shares} <- hold_totals(instance) do
+      new_table(buckets_table(instance))
+      new_table(claims_table(instance))
+      shares_table = new_table(shares_table(instance))
 
-        schedule_sweep()
-        schedule_retention(@retention_interval_ms)
+      {held_hooks, held_bytes} =
+        Enum.reduce(shares, {0, 0}, fn {tenant, {hooks, bytes}}, {all_hooks, all_bytes} ->
+          :ets.insert(shares_table, {tenant, hooks, bytes, 0})
+          {all_hooks + hooks, all_bytes + bytes}
+        end)
 
-        # `claimants`: pid => monitor ref; `reconciling`: a reconcile process's
-        # monitor ref => its job.
-        {:ok, %{instance: instance, pruning: nil, claimants: %{}, reconciling: %{}}}
+      counters = new_table(counters_table(instance))
 
-      {:error, reason} ->
-        {:stop, {:quarantine_init_failed, reason}}
+      :ets.insert(counters, [
+        {:bytes, bytes},
+        {:entries, entries},
+        {:pending, 0},
+        {:held_bytes, held_bytes},
+        {:held_hooks, held_hooks}
+      ])
+
+      schedule_sweep()
+      schedule_retention(@retention_interval_ms)
+
+      # `claimants`: pid => monitor ref; `reconciling`: a reconcile process's
+      # monitor ref => its job.
+      {:ok, %{instance: instance, pruning: nil, claimants: %{}, reconciling: %{}}}
+    else
+      {:error, reason} -> {:stop, {:quarantine_init_failed, reason}}
     end
   end
 
@@ -752,7 +843,7 @@ defmodule Ankusa.Edge.Quarantine do
 
     case reply do
       {:ok, deleted} ->
-        released(state.instance, hits_bytes(deleted), length(deleted))
+        released(state.instance, class, hits_bytes(deleted), length(deleted))
 
         if claims == :override,
           do: Enum.each(deleted, fn {key, _size} -> :ets.delete(table, key) end)
@@ -852,13 +943,18 @@ defmodule Ankusa.Edge.Quarantine do
     end
   end
 
-  # Tell the counts that `entries` entries holding `bytes` left the pen.
-  defp released(_instance, 0, 0), do: :ok
+  @doc false
+  # Tell the class's counts that `entries` entries holding `bytes` left the
+  # pen. For `:policy` the tenants' shares are `Ankusa.Edge.Hold.released/2`'s,
+  # which calls this for the class's totals.
+  @spec released(atom(), :verification | :policy, non_neg_integer(), non_neg_integer()) :: :ok
+  def released(_instance, _class, 0, 0), do: :ok
 
-  defp released(instance, bytes, entries) do
+  def released(instance, class, bytes, entries) do
+    {bytes_key, entries_key} = class_counters(class)
     counters = counters_table(instance)
-    give_back(counters, :bytes, bytes)
-    give_back(counters, :entries, entries)
+    give_back(counters, bytes_key, bytes)
+    give_back(counters, entries_key, entries)
   end
 
   # ── claim reconcile (ADR 0008 §3) ─────────────────────────────────────────
@@ -929,7 +1025,7 @@ defmodule Ankusa.Edge.Quarantine do
         end
       end)
 
-    released(instance, bytes, entries)
+    released(instance, :verification, bytes, entries)
   end
 
   defp has_claims?(table, claimant),
@@ -1040,6 +1136,19 @@ defmodule Ankusa.Edge.Quarantine do
 
     Store.fold(instance, :quarantine, {lo, hi}, {0, 0}, fn _key, value, {bytes, entries} ->
       {:cont, {bytes + summary_size(decode_summary(value)), entries + 1}}
+    end)
+  end
+
+  # The policy class's shares, in one fold of the `holds` family: `%{tenant =>
+  # {hooks, bytes}}`. The tenant is the key's; a summary that does not decode
+  # is a hook of 0 bytes, as in the verification class.
+  defp hold_totals(instance) do
+    %{lo: lo, hi: hi} = Keys.family(:holds)
+
+    Store.fold(instance, :holds, {lo, hi}, %{}, fn key, value, shares ->
+      {tenant, _received_at, _id} = Keys.decode_hold_summary(key)
+      size = summary_size(decode_summary(value))
+      {:cont, Map.update(shares, tenant, {1, size}, fn {h, b} -> {h + 1, b + size} end)}
     end)
   end
 
@@ -1174,6 +1283,16 @@ defmodule Ankusa.Edge.Quarantine do
   # The instance name is operator config: one atom per instance, never request input.
   # sobelow_skip ["DOS.BinToAtom"]
   defp claims_table(instance), do: :"ankusa_quarantine_claims_#{instance}"
+
+  @doc false
+  # The policy class's shares, `{tenant, hooks, bytes, full}` (ADR 0007 §5): one
+  # row per tenant holding something, charged and given back by
+  # `Ankusa.Edge.Hold` in the caller, owned (and rebuilt from the store at a
+  # restart) by the pen. `full` is EVT-1's flag, 0 until then.
+  # The instance name is operator config: one atom per instance, never request input.
+  # sobelow_skip ["DOS.BinToAtom"]
+  @spec shares_table(atom()) :: atom()
+  def shares_table(instance), do: :"ankusa_quarantine_shares_#{instance}"
 
   defp new_table(name),
     do:

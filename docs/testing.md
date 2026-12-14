@@ -449,7 +449,14 @@ The always-on tests cover:
   (including past a writer stalled beyond the 5 s barrier, an unregistered
   writer and an unreadable store, after which hooks are still acked), an erase
   after a release's claim delivers nothing, and a pen restart mid-release leaves
-  no claim behind and the counts equal to a fold.
+  no claim behind and the counts equal to a fold. `edge_hold_test.exs` covers the
+  pen's policy class (`Ankusa.Edge.Hold`): a tenant's keys are one range apart
+  from its neighbours', a share of two answers `:ok, :ok, :hold_full`, 200
+  concurrent holds against a share of 50 admit exactly 50, a hook bigger than
+  the share's bytes is held only when the tenant holds nothing, each class's
+  ceiling refuses its own hooks and never the other's, a hold refused at 1 000
+  waiting writes or for a tenant being erased gives back everything it took,
+  and the counts and share rows a restart rebuilds equal what was held.
   Admission (`edge_rate_limit_test.exs`): the per-address limit answers `429`
   over a real socket before a declared 1 000-byte body is read, an IPv6 address
   is its `/64`, `X-Forwarded-For` counts only behind a trusted proxy, an address
@@ -1824,7 +1831,12 @@ configured quota: five hooks of a tenant on `hooks: 3` a day are
 `201, 201, 201, 429, 429` with `quota_exceeded` and three stored, another
 tenant is `201`, a byte quota admits one 6-byte body and refuses the next, a
 duplicate and a forged hook spend nothing, `ankusa_quota_exceeded_total`
-counts the two refusals, and the count survives a restart.
+counts the two refusals, and the count survives a restart. `hold_shelf` calls
+the pen's policy class directly: a share of two hooks answers
+`ok, ok, hold_full`, the class's counts equal a fold of its keys while the
+verification class's stay at 0, a restart keeps them, another tenant's hold is
+admitted, and each class's ceiling, set below one hook, refuses its own and
+admits the other's.
 
 CI runs the gate as three jobs in `ci.yml` (a fourth, `bench-gateway`, has a scope
 output of its own: [below](#the-gateways-budgets-mise-run-benchgateway)), and

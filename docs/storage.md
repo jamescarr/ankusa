@@ -28,7 +28,7 @@ Column families, all in that one database:
 | `deliveries` | one delivery row per hook and sink |
 | `index` | due `?D`, claimed `?F` and dead `?x`/`?X` rows, active-tenant markers `?A`, archive obligations, cleared markers, claim-check refs, ingest dedupe keys (`?u`) and their expiry index (`?e`); see [Tenants, counters and the active index](#tenants-counters-and-the-active-index) |
 | `archive` | the segment catalogue, and locations imported from a 0.3 node's index |
-| `quarantine` | the quarantine pen: one summary and one body key per held envelope |
+| `quarantine` | the quarantine pen: one summary and one body key per held envelope. Hooks that failed verification are `?s`/`?b` keys led by the time they arrived; hooks held for a tenant are `<<?h, tenant, 0, received_at::64, id>>` (the summary) and `?g` (the envelope), so a tenant's holds are one range ([ADR 0007](https://github.com/jamescarr/ankusa/blob/main/docs/adr/0007-tenant-quotas-and-policy-quarantine.md) §5) |
 | `audit` | the audit trail, `<<?a, seq::64, at::64>>` → a versioned row (`<<"AA", 1, term>>`), in commit order; and the rows of changes still in flight, `<<?p, seq::64>>` (see [Architecture](architecture.md#guarantees-by-component)). Pruned by `audit.retention_days` |
 | `tenants` | tenant ordinal ↔ tenant id: `<<?t, ord::32>>` → id, `<<?n, id>>` → `<<ord::32>>` |
 | `counters` | per-tenant queue counters, `<<ord::32, field::8>>` → an integer, written only as merge operands; ordinal 0 is the node's total |
@@ -345,7 +345,7 @@ migration sums the delivery rows of the `?x` keys, resumable in batches of 500).
 | | Cap | Sweep | Refusal |
 | --- | --- | --- | --- |
 | **DLQ** | `queue.dlq.max_rows`, `max_bytes`, `retention_days` | `Ankusa.Queue.DlqReaper`, only archived rows (an `?a` obligation is gone and a segment index holds the id) | `503 dlq_full` + `Retry-After: 60` ingest back-pressure, never a delete |
-| **Quarantine** | `quarantine.max_bytes`, `retention_days` | hourly, skipping what a live replay job reaches | `503 quarantine_full` |
+| **Quarantine** | `quarantine.max_bytes`, `retention_days`; for hooks held for a tenant `quarantine.hold_total_bytes` and each tenant's share (`hold_max_hooks`, `hold_max_bytes`) | hourly, skipping what a live replay job reaches | `503 quarantine_full`; a hold the share or the ceiling has no room for is refused with its reason's answer |
 | **Catalogue** (`?S`, `?L`) | `storage.catalogue_retention_days`, `archive.retention_days` | hourly in the compactor's sibling process | none; a segment with an owed delivery row or a live archive replay stays |
 | **Audit** (+ `?o` entities) | `audit.max_rows`, `max_bytes`, `outbox_max_backlog` | hourly, and before a change is accepted; never past `m:lifecycle_cursor` | `503 audit_backlog` + `Retry-After: 60` on admin mutations |
 

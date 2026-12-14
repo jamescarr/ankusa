@@ -116,6 +116,7 @@ defmodule Ankusa.MixProject do
           Ankusa.Edge.Batcher,
           Ankusa.Edge.BatcherSupervisor,
           Ankusa.Edge.Quarantine,
+          Ankusa.Edge.Hold,
           Ankusa.Edge.Quota,
           Ankusa.Storage.Compactor,
           Ankusa.Store,

@@ -563,7 +563,19 @@ defmodule Ankusa.Config do
             # pen's total bytes (a full pen refuses with 503, it never evicts a
             # held hook for room) and `retention_days`: an entry held longer is
             # deleted by an hourly sweep, unless a live replay job still needs it.
-            quarantine: %{burst: 100, rate: 20, max_bytes: 1_073_741_824, retention_days: 14},
+            # The `hold_*` keys bound the pen's policy class (ADR 0007 §5), hooks
+            # held for a tenant: `hold_total_bytes` is its ceiling on the node, of
+            # its own (`max_bytes` is the verification class's alone), and
+            # `hold_max_hooks`/`hold_max_bytes` a tenant's default share of it.
+            quarantine: %{
+              burst: 100,
+              rate: 20,
+              max_bytes: 1_073_741_824,
+              retention_days: 14,
+              hold_total_bytes: 1_073_741_824,
+              hold_max_hooks: 10_000,
+              hold_max_bytes: 67_108_864
+            },
             # where lifecycle events (a source or route created/updated/deleted,
             # as CloudEvents) are delivered: `[{module, opts}]` implementing
             # Ankusa.Sink, run through the WAL and dispatch like a hook. `[]`
