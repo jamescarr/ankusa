@@ -181,7 +181,7 @@ Settled with the owner on 2026-12-08. A bullet does not reopen them.
   *Proof:* `cd packages/ankusa && CASE=hold_admin MIX_ENV=test mix run bench/tenant_policy_drill.exs` → `PASS hold_admin: listed=2 default_class=0 purged=1 left=1 erased=0 neighbour=1`.
   *Anchors:* ADR 0007 §5, §8; `packages/ankusa/lib/ankusa/edge/quarantine.ex:271-373`, `admin/router.ex:457-520,1240-1253`, `tenant/erase.ex:139-142,318-341`, `test/ankusa/tenant_test.exs`.
 
-- [ ] **HLD-5 — Release held hooks with a replay job; expire them after the tenant's hold period** (after: 14)
+- [x] **HLD-5 — Release held hooks with a replay job; expire them after the tenant's hold period** (after: 14)
   *Why:* a `kind: quarantine` replay re-verifies every entry against its source's current verifier (`dispatch/replayer.ex:996-1084`). A held hook already verified, and a secret rotated since would strand it. And the retention sweep (`Quarantine.prune/1`) only knows the verification shelf: a held hook nobody releases would stay for good.
   *Change:*
   - `Ankusa.Replay`: `@quarantine_keys` gains `:class` and `:reason`; `validate_spec/2` accepts `class` `:verification` | `:policy` and `reason` `:quota_exceeded` | `:suspended` (a `reason` without `class: :policy` is `{:invalid, "reason"}`); `class: :verification` is dropped from the stored filter, so an existing job's filter is unchanged. `live_floor/3` becomes `live_floor(instance, kind, key, class \\ nil)`: for `:quarantine` it counts only jobs of that class (`:verification` matches a filter with no `class`).

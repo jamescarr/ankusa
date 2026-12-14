@@ -459,11 +459,14 @@ defmodule Ankusa.Edge.Quarantine do
   Delete the entries held longer than `quarantine.retention_days`, oldest first,
   in synced batches of at most #{1_000}, each with its audit row
   (`quarantine.retention`) and each through the pen (`delete/5`), which settles
-  its counts before it answers. An entry a live `kind: :quarantine` replay job can
-  still reach (received at or after the earliest `since` of one) stays; so does
-  everything while the replayer cannot say. Runs hourly, in a process of its own;
-  callable on its own. `more` says a pass's budget, not the end of the pen,
-  stopped it. Emits `[:ankusa, :quarantine, :pruned]` (`count`, `bytes`) per batch.
+  its counts before it answers. An entry a live `kind: :quarantine` replay job of
+  this class can still reach (received at or after the earliest `since` of one)
+  stays; so does everything while the replayer cannot say. Runs hourly, in a
+  process of its own, followed by the policy class's expiry
+  (`Ankusa.Edge.Hold.expire/1`: each tenant's holds older than its hold
+  period); callable on its own. `more` says a pass's budget, not the end of the
+  pen, stopped it. Emits `[:ankusa, :quarantine, :pruned]` (`count`, `bytes`;
+  `class: :verification`) per batch.
   """
   @spec prune(atom()) ::
           {:ok, %{deleted: non_neg_integer(), bytes: non_neg_integer(), more: boolean()}}
@@ -472,7 +475,7 @@ defmodule Ankusa.Edge.Quarantine do
     days = Ankusa.config(instance).quarantine.retention_days
     cutoff = System.system_time(:millisecond) - days * 86_400_000
 
-    with {:ok, floor} <- Ankusa.Replay.live_floor(instance, :quarantine, :since) do
+    with {:ok, floor} <- Ankusa.Replay.live_floor(instance, :quarantine, :since, :verification) do
       prune_chunks(instance, range(nil, min(cutoff, floor) - 1), @retention_chunks, %{
         deleted: 0,
         bytes: 0,
@@ -1154,14 +1157,20 @@ defmodule Ankusa.Edge.Quarantine do
     {:noreply, state}
   end
 
-  # The retention sweep runs in a process of its own (`prune/1`): it asks the
-  # replayer for its jobs, which the pen must never wait on.
+  # The retention sweep runs in a process of its own (`prune/1`, then the policy
+  # class's `Hold.expire/1`): both ask the replayer for its jobs, which the pen
+  # must never wait on.
   def handle_info(:retention, %{pruning: nil} = state) do
     instance = state.instance
 
     {_pid, ref} =
       spawn_monitor(fn ->
-        case prune(instance) do
+        pruned = prune(instance)
+
+        with {:error, reason} <- Hold.expire(instance),
+             do: Logger.warning("[ankusa] hold expiry failed, retrying: #{inspect(reason)}")
+
+        case pruned do
           {:ok, %{more: true}} ->
             exit({:shutdown, :more})
 
@@ -1464,7 +1473,8 @@ defmodule Ankusa.Edge.Quarantine do
 
       if deleted != [] do
         Ankusa.Telemetry.emit([:quarantine, :pruned], %{count: length(deleted), bytes: bytes}, %{
-          instance: instance
+          instance: instance,
+          class: :verification
         })
       end
 

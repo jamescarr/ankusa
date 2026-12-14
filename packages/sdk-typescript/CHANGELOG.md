@@ -27,6 +27,9 @@ this project follows [Semantic Versioning](https://semver.org/).
   take `class` (`verification`, the default, or `policy`, hooks held for a
   tenant) and `reason` (`quota_exceeded` or `suspended`), and the list takes
   `since` and `until`; `QuarantineEntry` gains `class`.
+- The generated admin types: `ReplaySpec` gains `class` (`verification` or
+  `policy`: a `quarantine` job that releases the hooks held for tenants) and
+  `reason` (`quota_exceeded` or `suspended`).
 
 ## [0.6.0] - 2026-10-28
 

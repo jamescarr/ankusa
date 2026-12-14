@@ -13,6 +13,14 @@ defmodule Ankusa.Replay do
   second, and only while the Pipeline's oldest-due lag is at most `max_lag_ms`
   and its in-flight window is not full.
 
+  A `kind: :quarantine` job with `class: :policy` releases the pen's other
+  class instead (ADR 0007 §5): verified hooks held for a tenant
+  (`Ankusa.Edge.Hold`), optionally only those held for one `reason`
+  (`:quota_exceeded` or `:suspended`). Nothing is verified again: the hook's
+  current source decides its sinks, filters and lanes, the hook keeps its `id`,
+  `dedupe_key` and `event_type`, and its tenant's share of the pen is given
+  back. A hook whose source is gone stays held and counts as `skipped`.
+
   A fourth kind, `kind: :lifecycle`, re-emits lifecycle events
   (`Ankusa.Lifecycle`) from the audit trail over a `since`/`until` window of
   the change's time, optionally for some `tenants` (route events belong to
@@ -45,7 +53,9 @@ defmodule Ankusa.Replay do
     6. A `kind: :quarantine` job, like `:dlq`, only touches entries quarantined
        at or before its own creation. Fix the source's secret first (or add the
        new one: `secret: [new, old]`), then start the job; an entry that still
-       fails verification stays in the pen and counts as `skipped`.
+       fails verification stays in the pen and counts as `skipped`. With
+       `class: :policy` it releases what was held for tenants: start it once the
+       tenant's plan allows the hooks, `tenants: [tenant]` for one of them.
     7. A `kind: :lifecycle` job covers the events the trail held when it was
        created, in `since`/`until`. It is the way back for a lifecycle sink
        that was down for longer than `dispatch.retry` waits, or that lost
@@ -74,7 +84,21 @@ defmodule Ankusa.Replay do
     :rate,
     :max_lag_ms
   ]
-  @quarantine_keys [:kind, :source_id, :id, :since, :until, :tenants, :job_id, :rate, :max_lag_ms]
+  @quarantine_keys [
+    :kind,
+    :class,
+    :reason,
+    :source_id,
+    :id,
+    :since,
+    :until,
+    :tenants,
+    :job_id,
+    :rate,
+    :max_lag_ms
+  ]
+  @classes [:verification, :policy]
+  @reasons [:quota_exceeded, :suspended]
   @archive_keys [:kind, :from, :to, :source_id, :tenants, :sinks, :job_id, :rate, :max_lag_ms]
   @lifecycle_keys [:kind, :since, :until, :tenants, :job_id, :rate, :max_lag_ms]
   @patch_keys [:state, :rate, :max_lag_ms]
@@ -86,7 +110,10 @@ defmodule Ankusa.Replay do
   atoms: for `kind: :dlq` and `kind: :quarantine` the optional `:source_id`,
   `:id`, `:since`, `:until`; for `kind: :dlq` also `:sink` (the sink's index in
   the source) and `:error_class` (`t:Ankusa.Sink.error_class/0`: only rows
-  dead-lettered as that class are revived); for `kind: :archive` the required
+  dead-lettered as that class are revived); for `kind: :quarantine` also
+  `:class` (`:verification`, the default, or `:policy`, the hooks held for
+  tenants) and, with `class: :policy`, `:reason` (`:quota_exceeded` or
+  `:suspended`); for `kind: :archive` the required
   `:from`, `:to`, and the optional `:source_id` and `:sinks`; for
   `kind: :lifecycle` the optional `:since` and `:until`; plus `:rate` and
   `:max_lag_ms`. Every kind also takes `:tenants`, a non-empty list of tenant
@@ -134,13 +161,15 @@ defmodule Ankusa.Replay do
   The earliest `key` (`:since` of a quarantine job, `:from` of an archive job)
   among the live (`running` or `paused`) jobs of `kind`: what retention must not
   delete past, because a job still reads from there. A job without the key needs
-  everything (`0`). `:infinity` when this node runs no replayer, so no job can
-  exist; `{:error, :store_unavailable}` when the replayer cannot say, and
-  retention then deletes nothing.
+  everything (`0`). `class` (`:verification` or `:policy`; `nil`, every job of
+  the kind) counts only the quarantine jobs of that class of the pen, a job
+  whose filter names no class being `:verification`. `:infinity` when this node
+  runs no replayer, so no job can exist; `{:error, :store_unavailable}` when the
+  replayer cannot say, and retention then deletes nothing.
   """
-  @spec live_floor(atom(), :quarantine | :archive, :since | :from) ::
+  @spec live_floor(atom(), :quarantine | :archive, :since | :from, :verification | :policy | nil) ::
           {:ok, non_neg_integer() | :infinity} | {:error, :store_unavailable}
-  def live_floor(instance, kind, key) do
+  def live_floor(instance, kind, key, class \\ nil) when class in [nil | @classes] do
     case Ankusa.whereis(instance, :replayer) do
       nil ->
         {:ok, :infinity}
@@ -150,6 +179,7 @@ defmodule Ankusa.Replay do
           floor =
             for %{kind: ^kind, state: state, filter: filter} <- jobs,
                 state in [:running, :paused],
+                class == nil or Map.get(filter, :class, :verification) == class,
                 reduce: :infinity do
               floor -> min(floor, Map.get(filter, key) || 0)
             end
@@ -256,13 +286,17 @@ defmodule Ankusa.Replay do
                  :ok <- sink_ok(Map.get(spec, :sink)),
                  :ok <- error_class_ok(Map.get(spec, :error_class)),
                  :ok <- tenants_ok(Map.get(spec, :tenants)),
+                 :ok <- class_ok(spec),
                  :ok <- until_ok(spec) do
               {:ok,
                %{
                  kind: kind,
                  job_id: Map.get(spec, :job_id),
                  filter:
-                   Map.take(spec, [
+                   spec
+                   |> Map.take([
+                     :class,
+                     :reason,
                      :source_id,
                      :id,
                      :since,
@@ -270,7 +304,10 @@ defmodule Ankusa.Replay do
                      :tenants,
                      :sink,
                      :error_class
-                   ]),
+                   ])
+                   # The verification class is what a job without `class` has
+                   # always been, so its filter stays the one it always was.
+                   |> drop_default_class(),
                  rate: Map.get(spec, :rate, @default_rate),
                  max_lag_ms: Map.get(spec, :max_lag_ms, @default_max_lag_ms)
                }}
@@ -369,6 +406,20 @@ defmodule Ankusa.Replay do
 
   defp match_type?(value, :string), do: is_binary(value)
   defp match_type?(value, :integer), do: is_integer(value)
+
+  # A quarantine job's class of the pen, and the reason of the holds it
+  # releases: only the policy class carries one.
+  defp class_ok(spec) do
+    case {Map.get(spec, :class), Map.get(spec, :reason)} do
+      {class, _reason} when class not in [nil | @classes] -> {:error, {:invalid, "class"}}
+      {_class, nil} -> :ok
+      {:policy, reason} when reason in @reasons -> :ok
+      {_class, _reason} -> {:error, {:invalid, "reason"}}
+    end
+  end
+
+  defp drop_default_class(%{class: :verification} = filter), do: Map.delete(filter, :class)
+  defp drop_default_class(filter), do: filter
 
   defp until_ok(spec) do
     case {Map.get(spec, :since), Map.get(spec, :until)} do

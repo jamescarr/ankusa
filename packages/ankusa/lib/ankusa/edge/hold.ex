@@ -41,12 +41,21 @@ defmodule Ankusa.Edge.Hold do
   erase's (`purge_tenant/2`), is one call into the pen (ADR 0008 §1), which
   gives each deleted hold back to its tenant's share and to the class's counts
   before it answers, and leaves a hold a release has claimed where it is.
+
+  ## Releasing and expiring holds
+
+  A `kind: :quarantine` replay job with `class: :policy`
+  (`Ankusa.Dispatch.Replayer`) releases holds: it pages them with `page/6`,
+  claims them in the pen (ADR 0008 §2), reads each one's envelope
+  (`envelope/2`) and commits it as a hook without verifying it again. `expire/1`
+  deletes what was held longer than its tenant's hold period; the pen's hourly
+  retention process runs it after the verification class's sweep.
   """
 
   require Logger
 
   alias Ankusa.Audit.Context
-  alias Ankusa.Edge.Quarantine
+  alias Ankusa.Edge.{Quarantine, RateLimiter}
   alias Ankusa.{Envelope, Store}
   alias Ankusa.Queue.Tenants
   alias Ankusa.Store.Keys
@@ -58,6 +67,11 @@ defmodule Ankusa.Edge.Hold do
   @max_scan 100_000
   # The holds a tenant erase deletes per synced batch.
   @erase_batch 500
+  # The holds an expiry deletes per synced batch, and the tenants it reads from
+  # the share table at a time.
+  @expire_batch 1_000
+  @expire_tenants 1_000
+  @day_ms 86_400_000
 
   @type reason :: :quota_exceeded | :suspended
 
@@ -292,6 +306,126 @@ defmodule Ankusa.Edge.Hold do
   def purge_tenant(instance, tenant) when is_binary(tenant) do
     {lower, upper} = Keys.range(Keys.hold_prefix(tenant))
     erase_from(instance, lower, upper, %{holds: 0, hold_bytes: 0})
+  end
+
+  @doc """
+  The held envelope for a `page/6` hit, read from the hold's envelope key:
+  `{:error, :not_found}` when it is gone (a purge or a release took the hold
+  first), `{:error, :undecodable}` or `{:error, :unsupported_envelope_version}`
+  when it cannot be read, any other `{:error, reason}` when the store could not
+  answer.
+  """
+  @spec envelope(atom(), {binary(), map()}) :: {:ok, Envelope.t()} | {:error, term()}
+  def envelope(instance, {<<?h, rest::binary>>, _summary}) do
+    case Store.get(instance, :quarantine, <<?g, rest::binary>>) do
+      {:ok, bin} -> Envelope.from_binary(bin)
+      :not_found -> {:error, :not_found}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc """
+  Delete the holds older than their tenant's hold period: for every tenant with
+  holds (the pen's share table, #{1_000} tenants at a time), the holds received
+  more than `RateLimiter.hold_share(instance, tenant).days` days ago (the
+  tenant's limit as it is now, else `quarantine.retention_days`), oldest first,
+  in synced batches of at most #{1_000}. A hold a live `class: :policy`
+  quarantine replay job can still reach (received at or after the earliest
+  `since` of one) stays, and everything stays while the replayer cannot say.
+  Each batch is one call into the pen (ADR 0008 §1) with
+  its audit row (`quarantine.retention`, with `"class" => "policy"` and the
+  tenant), which gives the holds back to the tenant's share and the class's
+  counts before it answers and leaves a hold a release has claimed where it is,
+  and emits `[:ankusa, :quarantine, :pruned]` (`count`, `bytes`; `class:
+  :policy`). Returns what went; a pen that is not running, or a store that
+  cannot be read or written, is `{:error, reason}`, with what earlier batches
+  deleted already gone.
+  """
+  @spec expire(atom()) ::
+          {:ok, %{deleted: non_neg_integer(), bytes: non_neg_integer()}} | {:error, term()}
+  def expire(instance) do
+    with {:ok, floor} <- Ankusa.Replay.live_floor(instance, :quarantine, :since, :policy) do
+      match = [{{:"$1", :_, :_, :_}, [], [:"$1"]}]
+
+      instance
+      |> Quarantine.shares_table()
+      |> :ets.select(match, @expire_tenants)
+      |> expire_tenants(instance, System.system_time(:millisecond), floor, %{deleted: 0, bytes: 0})
+    end
+  rescue
+    # The share table went with the pen: it is restarting.
+    ArgumentError -> {:error, :store_unavailable}
+  end
+
+  defp expire_tenants(:"$end_of_table", _instance, _now, _floor, acc), do: {:ok, acc}
+
+  defp expire_tenants({tenants, continuation}, instance, now, floor, acc) do
+    result =
+      Enum.reduce_while(tenants, {:ok, acc}, fn tenant, {:ok, acc} ->
+        # `min/2` with `:infinity` (no live job) is the cutoff: an atom sorts
+        # after every number.
+        until = min(now - RateLimiter.hold_share(instance, tenant).days * @day_ms, floor) - 1
+
+        case expire_tenant(instance, tenant, until, acc) do
+          {:ok, acc} -> {:cont, {:ok, acc}}
+          {:error, _reason} = error -> {:halt, error}
+        end
+      end)
+
+    with {:ok, acc} <- result,
+         do: expire_tenants(:ets.select(continuation), instance, now, floor, acc)
+  end
+
+  defp expire_tenant(_instance, _tenant, until, acc) when until < 0, do: {:ok, acc}
+
+  defp expire_tenant(instance, tenant, until, acc) do
+    {lower, upper} = tenant_range(tenant, nil, until)
+    expire_from(instance, tenant, lower, upper, acc)
+  end
+
+  defp expire_from(instance, tenant, lower, upper, acc) do
+    with {:ok, {_scanned, n, newest_first, last}} <-
+           fold(instance, {lower, upper}, %{}, @expire_batch, @max_scan, &purge_hit/3),
+         {:ok, deleted} <- expire_batch(instance, tenant, Enum.reverse(newest_first)) do
+      acc = %{deleted: acc.deleted + length(deleted), bytes: acc.bytes + bytes(deleted)}
+
+      # A claimed hold is skipped, so the next batch starts past the last key
+      # read, not past the last one deleted.
+      if n < @expire_batch,
+        do: {:ok, acc},
+        else: expire_from(instance, tenant, last <> <<0>>, upper, acc)
+    end
+  end
+
+  defp expire_batch(_instance, _tenant, []), do: {:ok, []}
+
+  defp expire_batch(instance, tenant, [{oldest, _} | _] = hits) do
+    {_tenant, oldest_at, _id} = Keys.decode_hold_summary(oldest)
+    {_tenant, newest_at, _id} = hits |> List.last() |> elem(0) |> Keys.decode_hold_summary()
+
+    attrs = %{
+      action: "quarantine.retention",
+      resource: "quarantine",
+      tenant: tenant,
+      detail: %{
+        "class" => "policy",
+        "tenant" => tenant,
+        "oldest_received_at" => oldest_at,
+        "newest_received_at" => newest_at
+      }
+    }
+
+    with {:ok, deleted} <- Quarantine.delete(instance, :policy, hits, attrs, Context.system()) do
+      if deleted != [] do
+        Ankusa.Telemetry.emit(
+          [:quarantine, :pruned],
+          %{count: length(deleted), bytes: bytes(deleted)},
+          %{instance: instance, class: :policy}
+        )
+      end
+
+      {:ok, deleted}
+    end
   end
 
   @doc false

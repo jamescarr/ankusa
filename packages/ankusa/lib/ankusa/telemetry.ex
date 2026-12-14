@@ -86,7 +86,7 @@ defmodule Ankusa.Telemetry do
   | `[:ankusa, :audit]` | `:count` (1) | `:instance`, `:seq`, `:action`, `:actor`, `:tenant`, `:resource`, `:result` (`"ok"`, `"failed"`, `"interrupted"`). One per row committed to the audit trail |
   | `[:ankusa, :audit, :pruned]` | `:count` | `:instance`. Rows the retention sweep (`audit.retention_days`) deleted |
   | `[:ankusa, :dlq, :evicted]` | `:count`, `:bytes` | `:instance`, `:tenant_id`, `:reason` (`"retention"`, `"max_rows"`, `"max_bytes"`, `"purge"`), `:ids`, `:seqs`. One per eviction batch of one tenant |
-  | `[:ankusa, :quarantine, :pruned]` | `:count`, `:bytes` | `:instance`. Entries the retention sweep deleted |
+  | `[:ankusa, :quarantine, :pruned]` | `:count`, `:bytes` | `:instance`, `:class` (`:verification`, or `:policy` for holds past their tenant's hold period). Entries the retention sweep deleted |
   | `[:ankusa, :archive, :pruned]` | `:segments`, `:objects`, `:legacy` | `:instance`. Catalogue rows (and segment objects) the retention sweep deleted |
   | `[:ankusa, :audit, :state]` | `:rows`, `:bytes`, `:outbox_backlog` | `:instance`. The trail's size and the lifecycle outbox's lag |
 

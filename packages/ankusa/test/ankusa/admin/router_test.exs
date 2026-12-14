@@ -555,6 +555,39 @@ defmodule Ankusa.Admin.RouterTest do
     assert %{"error" => "invalid_filter", "field" => "since"} = JSON.decode!(conn.resp_body)
   end
 
+  test "POST /v1/replays takes a quarantine job's class and, for the policy class, a reason" do
+    config = start_dlq_instance(%{"a" => [sinks: [{AlwaysFailSink, []}]]})
+    inst = config.instance
+    wait_loaded(inst)
+
+    body = ~s({"kind":"quarantine","class":"policy","reason":"suspended","tenant":"acme"})
+    conn = call(inst, :post, "/v1/replays", body)
+    assert conn.status == 202
+
+    assert %{
+             "kind" => "quarantine",
+             "filter" => %{"class" => "policy", "reason" => "suspended", "tenants" => ["acme"]}
+           } = JSON.decode!(conn.resp_body)
+
+    # The verification class is the default, and its job's filter names none.
+    conn = call(inst, :post, "/v1/replays", ~s({"kind":"quarantine","class":"verification"}))
+    assert conn.status == 202
+    assert %{"filter" => filter} = JSON.decode!(conn.resp_body)
+    refute Map.has_key?(filter, "class")
+
+    for {body, field} <- [
+          {~s({"kind":"quarantine","reason":"suspended"}), "reason"},
+          {~s({"kind":"quarantine","class":"verification","reason":"suspended"}), "reason"},
+          {~s({"kind":"quarantine","class":"policy","reason":"late"}), "reason"},
+          {~s({"kind":"quarantine","class":"held"}), "class"},
+          {~s({"kind":"dlq","class":"policy"}), "class"}
+        ] do
+      conn = call(inst, :post, "/v1/replays", body)
+      assert conn.status == 400
+      assert %{"error" => "invalid_filter", "field" => ^field} = JSON.decode!(conn.resp_body)
+    end
+  end
+
   test "an archive job on a node without a queue writer is 409 role_not_enabled/edge" do
     config = test_config(roles: [:dispatch], admin: %{enabled: true, port: 0})
     put_config(config)

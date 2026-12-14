@@ -1073,6 +1073,238 @@ defmodule Ankusa.ReplayTest do
              Replay.start(config.instance, kind: :quarantine)
   end
 
+  # ── policy class release and expiry (ADR 0007 §5) ──────────────────────────
+
+  describe "policy class release" do
+    @share %{max_hooks: 100, max_bytes: 1_000_000}
+
+    # A writable source store whose spec carries the secret, deduping on the
+    # Standard Webhooks id, so a test can rotate the secret or delete the source.
+    defp start_holding do
+      pid = self()
+
+      decoder = fn _source_id, spec ->
+        [
+          verifier: {Ankusa.Verifier.Hmac, scheme: :standard_webhooks, secret: spec["secret"]},
+          dedupe: %{header: "webhook-id"},
+          sinks: [{RecordSink, pid: pid}]
+        ]
+      end
+
+      start(%{}, source_store: {Ankusa.SourceStore.Persistent, decoder: decoder})
+    end
+
+    defp hold!(inst, source_id, tenant, received_at, dedupe_key \\ nil) do
+      env = %{held(received_at, []) | source_id: source_id, tenant_id: tenant}
+      env = %{env | dedupe_key: dedupe_key}
+      :ok = Ankusa.Edge.Hold.put(inst, env, :quota_exceeded, @share)
+      env
+    end
+
+    defp paused_job(inst, spec) do
+      assert {:ok, :created, job} = Replay.start(inst, Map.put(spec, :rate, 1))
+      assert {:ok, %{state: :paused}} = Replay.update(inst, job.id, %{state: :paused})
+      job
+    end
+
+    defp put_billing(inst, secret, mode),
+      do:
+        assert(
+          {:ok, _} = Ankusa.SourceStore.put(inst, "acme", "billing", %{"secret" => secret}, mode)
+        )
+
+    test "a release delivers held hooks without verifying them again, with their ids and the job's replay_id" do
+      config = start_holding()
+      inst = config.instance
+      put_billing(inst, swh_secret(), :create)
+      now = System.system_time(:millisecond)
+
+      held = for i <- 1..2, do: hold!(inst, "acme.billing", "acme", now - 1_000 + i)
+      other = hold!(inst, "acme.billing", "globex", now - 900)
+      :ok = Ankusa.Edge.Quarantine.put(inst, held(now - 800, []), :no_match)
+
+      # The secret rotated since: verifying them again would strand every one.
+      put_billing(inst, swh_secret(), :update)
+
+      assert {:ok, :created, job} =
+               Replay.start(inst, kind: :quarantine, class: :policy, tenants: ["acme"])
+
+      assert job.filter == %{class: :policy, tenants: ["acme"]}
+      job = poll_job_state(inst, job.id, &(&1.state == :done))
+      assert {job.moved, job.skipped} == {2, 0}
+
+      job_id = job.id
+
+      for %{id: id} <- held do
+        assert_receive {:replayed, ^id, ^job_id}, 5_000
+      end
+
+      refute_receive {:replayed, _, _}, 200
+
+      # The tenant's share and the class's count got both back; the neighbour
+      # and the verification class kept theirs.
+      assert Ankusa.Edge.Hold.held(inst, "acme") == %{hooks: 0, bytes: 0}
+      assert %{hooks: 1} = Ankusa.Edge.Hold.held(inst, "globex")
+      other_id = other.id
+      assert {:ok, [%{id: ^other_id}]} = Ankusa.Edge.Hold.recent(inst, 10)
+      assert %{held_hooks: 1, entries: 1, claims: 0} = pen_held(inst)
+    end
+
+    test "a hook whose source is gone stays held and counts as skipped" do
+      config = start_holding()
+      inst = config.instance
+      %{id: id} = hold!(inst, "acme.gone", "acme", System.system_time(:millisecond) - 1_000)
+
+      assert {:ok, :created, job} = Replay.start(inst, kind: :quarantine, class: :policy)
+      job = poll_job_state(inst, job.id, &(&1.state == :done))
+      assert {job.moved, job.skipped, job.scanned} == {0, 1, 1}
+
+      refute_receive {:replayed, _, _}, 200
+      assert {:ok, [%{id: ^id}]} = Ankusa.Edge.Hold.recent(inst, 10)
+      assert %{held_hooks: 1, claims: 0} = pen_held(inst)
+    end
+
+    test "a duplicate of a hook already accepted leaves the shelf and counts as skipped" do
+      config = start_holding()
+      inst = config.instance
+      secret = swh_secret()
+      put_billing(inst, secret, :create)
+
+      headers = standard_webhooks_headers("msg_dup", "{}", secret)
+
+      assert {:ok, %{id: accepted}} =
+               Ankusa.Edge.Ingest.ingest(inst, request("acme.billing", "{}", headers))
+
+      assert_receive {:replayed, ^accepted, nil}, 5_000
+
+      %{id: id} =
+        hold!(inst, "acme.billing", "acme", System.system_time(:millisecond) - 1_000, "msg_dup")
+
+      assert {:ok, :created, job} = Replay.start(inst, kind: :quarantine, class: :policy)
+      job = poll_job_state(inst, job.id, &(&1.state == :done))
+      assert {job.moved, job.skipped} == {0, 1}
+
+      refute_receive {:replayed, ^id, _}, 200
+      assert {:ok, []} = Ankusa.Edge.Hold.recent(inst, 10)
+      assert Ankusa.Edge.Hold.held(inst, "acme") == %{hooks: 0, bytes: 0}
+      assert %{held_hooks: 0, held_bytes: 0, claims: 0} = pen_held(inst)
+    end
+
+    test "a second job with the same job_id is the first one" do
+      config = start_holding()
+      inst = config.instance
+      put_billing(inst, swh_secret(), :create)
+      %{id: id} = hold!(inst, "acme.billing", "acme", System.system_time(:millisecond) - 1_000)
+
+      job_id = UUIDv7.generate()
+      spec = %{kind: :quarantine, class: :policy, tenants: ["acme"], job_id: job_id}
+
+      assert {:ok, :created, _job} = Replay.start(inst, spec)
+      assert_receive {:replayed, ^id, ^job_id}, 5_000
+      assert %{moved: 1} = poll_job_state(inst, job_id, &(&1.state == :done))
+
+      assert {:ok, :existing, %{id: ^job_id, state: :done, moved: 1}} = Replay.start(inst, spec)
+
+      # The verification class is another filter, so not that job.
+      assert {:error, {:invalid, "job_id"}} = Replay.start(inst, %{spec | class: :verification})
+    end
+
+    test "class and reason are a quarantine job's, and a reason needs the policy class" do
+      config = start_holding()
+      inst = config.instance
+
+      for {spec, field} <- [
+            {[kind: :quarantine, reason: :suspended], "reason"},
+            {[kind: :quarantine, class: :verification, reason: :suspended], "reason"},
+            {[kind: :quarantine, class: :policy, reason: :late], "reason"},
+            {[kind: :quarantine, class: :held], "class"},
+            {[kind: :dlq, class: :policy], "class"}
+          ] do
+        assert Replay.start(inst, spec) == {:error, {:invalid, field}}
+      end
+
+      # A verification job is stored as one always was: no class in its filter.
+      assert {:ok, :created, %{filter: filter}} =
+               Replay.start(inst, kind: :quarantine, class: :verification, source_id: "x")
+
+      assert filter == %{source_id: "x"}
+
+      assert {:ok, :created, %{filter: filter}} =
+               Replay.start(inst, kind: :quarantine, class: :policy, reason: :suspended)
+
+      assert filter == %{class: :policy, reason: :suspended}
+    end
+
+    test "a release of one reason leaves the holds of the other" do
+      config = start_holding()
+      inst = config.instance
+      put_billing(inst, swh_secret(), :create)
+      now = System.system_time(:millisecond)
+
+      quota = hold!(inst, "acme.billing", "acme", now - 1_000)
+      suspended = %{held(now - 900, []) | source_id: "acme.billing", tenant_id: "acme"}
+      :ok = Ankusa.Edge.Hold.put(inst, suspended, :suspended, @share)
+
+      assert {:ok, :created, job} =
+               Replay.start(inst, kind: :quarantine, class: :policy, reason: :suspended)
+
+      job = poll_job_state(inst, job.id, &(&1.state == :done))
+      assert job.moved == 1
+
+      {suspended_id, job_id} = {suspended.id, job.id}
+      assert_receive {:replayed, ^suspended_id, ^job_id}, 5_000
+      quota_id = quota.id
+
+      assert {:ok, [%{id: ^quota_id, reason: :quota_exceeded}]} =
+               Ankusa.Edge.Hold.recent(inst, 10)
+    end
+
+    test "each class's live jobs hold back only that class's retention" do
+      config = start_holding()
+      inst = config.instance
+      put_billing(inst, swh_secret(), :create)
+      now = System.system_time(:millisecond)
+      day = 86_400_000
+
+      # Past the node's 14-day hold period, on either side of the policy job's since.
+      older = hold!(inst, "acme.billing", "acme", now - 20 * day)
+      newer = hold!(inst, "acme.billing", "acme", now - 16 * day)
+
+      # Enough to keep both jobs busy at one item a tick until they are paused.
+      for i <- 1..20, do: hold!(inst, "acme.billing", "slow", now - i)
+
+      for i <- 1..20,
+          do: :ok = Ankusa.Edge.Quarantine.put(inst, held(now - i, []), :no_match)
+
+      _verification = paused_job(inst, %{kind: :quarantine})
+      since = now - 18 * day
+
+      _policy =
+        paused_job(inst, %{kind: :quarantine, class: :policy, tenants: ["slow"], since: since})
+
+      assert Replay.live_floor(inst, :quarantine, :since, :verification) == {:ok, 0}
+      assert Replay.live_floor(inst, :quarantine, :since, :policy) == {:ok, since}
+      assert Replay.live_floor(inst, :quarantine, :since) == {:ok, 0}
+
+      # The verification job reaches every verification entry and no hold: only
+      # the policy job's since keeps the newer hold.
+      assert {:ok, %{deleted: 1, bytes: bytes}} = Ankusa.Edge.Hold.expire(inst)
+      assert bytes > 0
+
+      ids =
+        inst |> Ankusa.Edge.Hold.recent(100, %{tenants: ["acme"]}) |> elem(1) |> Enum.map(& &1.id)
+
+      assert newer.id in ids
+      refute older.id in ids
+
+      assert {:ok, %{entries: [%{tenant: "acme", detail: detail}]}} =
+               Ankusa.Audit.list(inst, action: "quarantine.retention")
+
+      assert %{"class" => "policy", "tenant" => "acme", "deleted" => 1, "bytes" => ^bytes} =
+               detail
+    end
+  end
+
   defmodule LifecycleSink do
     @moduledoc "Reports every lifecycle delivery as `{:lifecycle_seen, id, replay_id, event}`."
 

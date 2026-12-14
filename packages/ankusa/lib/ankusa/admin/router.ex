@@ -1084,7 +1084,7 @@ defmodule Ankusa.Admin.Router do
 
   @state_map %{"running" => :running, "paused" => :paused, "cancelled" => :cancelled}
 
-  @replay_spec_keys ~w(kind source_id id tenant since until from to sinks sink error_class job_id rate max_lag_ms)
+  @replay_spec_keys ~w(kind class reason source_id id tenant since until from to sinks sink error_class job_id rate max_lag_ms)
   @replay_patch_keys ~w(state rate max_lag_ms)
 
   # The route needed `replays:write` and a tenant the caller holds; the body
@@ -1209,9 +1209,13 @@ defmodule Ankusa.Admin.Router do
              {:ok, sinks} <- sinks_param(map),
              {:ok, sink} <- int_param(map, "sink", nil),
              {:ok, error_class} <- optional_enum(map, "error_class", @error_class_map),
+             {:ok, class} <- optional_enum(map, "class", @quarantine_classes),
+             {:ok, reason} <- optional_enum(map, "reason", @hold_reasons),
              {:ok, job_id} <- string_param(map, "job_id") do
           spec =
             %{kind: kind}
+            |> put_present(:class, class)
+            |> put_present(:reason, reason)
             |> put_present(:source_id, source_id)
             |> put_present(:id, id)
             |> put_present(:tenant, tenant)
