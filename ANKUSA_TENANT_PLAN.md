@@ -103,7 +103,7 @@ Settled with the owner on 2026-12-08. A bullet does not reopen them.
   *Proof:* `cd packages/ankusa && CASE=quota_reject MIX_ENV=test mix run bench/tenant_policy_drill.exs` → `PASS quota_reject: statuses=201,201,201,429,429 error=quota_exceeded stored=3 other_tenant=201 bytes=201,429 forged=401 used_after_forged=3 after_restart=429`.
   *Anchors:* ADR 0007 §1, §2, §4; `packages/ankusa/lib/ankusa/edge/rate_limiter.ex:104-120,286-308,398-438,546-558`, `edge/fleet.ex:80-97`, `edge/ingest.ex:346-403,433-453,627-657`, `edge/router.ex:277-300`, `metrics.ex:65-75,245-251`, `telemetry.ex`.
 
-- [ ] **QUO-3 — `quota` on an override: `PUT /v1/tenants/{tenant}/rate-limit` takes it, and it survives a restart and a rollback** (after: 7)
+- [x] **QUO-3 — `quota` on an override: `PUT /v1/tenants/{tenant}/rate-limit` takes it, and it survives a restart and a rollback** (after: 7)
   *Why:* with no tier object (decision 2) the control plane writes each tenant's whole limit through the admin API, and QUO-2 enforces a quota only for the limits a config holds. An override is one strictly parsed row: `RateLimiter.parse_limit/2` refuses an unknown key and `load_persisted/2` then skips the whole row (`edge/rate_limiter.ex:448-493,963-999`), so a quota written into `r:<tenant>` would make a 0.8 node drop that tenant's override after a rollback. ADR 0007 §7 splits the row.
   *Change:*
   - `RateLimiter.parse_limit/2` normalises a JSON quota (`{"period":"day","hooks":3}`) to `%{period: :day, hooks: 3}` with ADR §1's messages (`period`, `hooks` and `bytes` only, as in QUO-2); under `rate_limits.scope: :fleet` a `PUT` with a quota is `400 invalid_rate_limit` with `quota is not supported with rate_limits.scope: fleet` (FLT-2 removes this).

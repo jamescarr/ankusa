@@ -240,6 +240,7 @@ defmodule Ankusa.TenantTest do
             {:default, Keys.source(tenant, "retry")},
             {:default, Keys.source_revision(tenant, "billing")},
             {:default, Keys.rate_limit(tenant)},
+            {:default, Keys.tenant_policy(tenant)},
             {:default, Keys.quota_usage(tenant)},
             {:default, Keys.erase(tenant)},
             {:tenants, Keys.tenant_ord(tenant)},
@@ -298,8 +299,10 @@ defmodule Ankusa.TenantTest do
 
       route.("acme-route", "acme")
       route.("globex-route", "globex")
-      {:ok, _} = RateLimiter.put_override(inst, "acme", %{"rate" => 5, "burst" => 10})
-      {:ok, _} = RateLimiter.put_override(inst, "globex", %{"rate" => 5, "burst" => 10})
+      # Each override carries a quota, so each has a `p:` row beside its `r:` row.
+      override = %{"rate" => 5, "burst" => 10, "quota" => %{"period" => "day", "hooks" => 100}}
+      {:ok, _} = RateLimiter.put_override(inst, "acme", override)
+      {:ok, _} = RateLimiter.put_override(inst, "globex", override)
       assert :ok = Quarantine.put(inst, envelope("acme", "acme.billing"), :bad_signature)
       assert :ok = Quarantine.put(inst, envelope("globex", "globex.orders"), :bad_signature)
 
@@ -350,6 +353,7 @@ defmodule Ankusa.TenantTest do
       assert %{hooks: 1, bytes: 7} = Quota.usage(inst, "globex", quota)
       assert :ok = Quota.flush(inst)
       assert {:ok, _} = Store.get(inst, :default, Keys.quota_usage("globex"))
+      assert {:ok, _} = Store.get(inst, :default, Keys.tenant_policy("globex"))
       assert leftovers(inst, "acme", ord) == []
 
       # The pen counts only the neighbour's entry now.

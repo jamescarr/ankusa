@@ -2047,9 +2047,9 @@ the partition's `batcher.max_queue` alone, which it can fill for everybody.
 
 A limit may also carry a **period quota** on top of its rate: hooks and/or
 body bytes per UTC day, per UTC month, or until it is reset
-([ADR 0007](https://github.com/jamescarr/ankusa/blob/main/docs/adr/0007-tenant-quotas-and-policy-quarantine.md) §1, §2). For now
-it is set in the Elixir config, on `rate_limits.default` and
-`rate_limits.tenants` (the YAML key and the admin API's override follow):
+([ADR 0007](https://github.com/jamescarr/ankusa/blob/main/docs/adr/0007-tenant-quotas-and-policy-quarantine.md) §1, §2). It is set in
+the Elixir config, on `rate_limits.default` and `rate_limits.tenants` (the
+YAML key follows), or on a tenant's override through the admin API (below):
 
 ```elixir
 rate_limits: %{
@@ -2076,10 +2076,29 @@ window turns, and 3 600 for a `:manual` quota. Each refusal is counted on
 `ankusa_quota_exceeded_total{tenant_id, action="rejected"}`. The count is this
 node's (`Ankusa.Edge.Quota`), checkpointed to its store every second and on
 stop, so it survives a restart; a quota is refused at boot under
-`rate_limits.scope: fleet`, and a runtime override cannot carry one yet
-(`400 invalid_rate_limit`, `unknown field "quota"`). An override still replaces
-the tenant's limit whole, so until it can carry one, putting an override on a
-tenant whose configured limit has a quota leaves that tenant without a quota.
+`rate_limits.scope: fleet`.
+
+An override carries a quota in JSON, with the period as a string:
+
+```sh
+curl -X PUT http://127.0.0.1:4002/v1/tenants/acme/rate-limit \
+  -H "authorization: Bearer $ADMIN_TOKEN" \
+  -d '{"rate": 500, "burst": 1000, "quota": {"period": "month", "hooks": 100000}}'
+# {"tenant":"acme","rate":500,"burst":1000,"quota":{"period":"month","hooks":100000},"source":"override"}
+```
+
+The answer, and every later `GET`, shows the quota beside the rate with
+`"source": "override"`. A bad quota is `400 invalid_rate_limit` with the same
+message as at boot, without the key's prefix (`quota.period must be one of
+day, month, manual, got "week"`), and under `rate_limits.scope: fleet` any
+override with a quota is `400` with `quota is not supported with
+rate_limits.scope: fleet`. An override replaces the tenant's limit whole, so an
+override without a quota leaves the tenant with none, whatever its configured
+limit says. The quota is stored beside the override's rate keys, not in their
+row: a node rolled back to a release without quotas still reads the override's
+rate and enforces no quota, and upgrading again restores it (ADR 0007 §7). The
+count is kept when an override changes the quota's numbers and starts again
+when it changes its `period`.
 
 The checks cost one ETS compare-and-swap per bucket per request, and a denial
 writes nothing; the `[:ankusa, :rate_limit, :rejected]` event and its
@@ -2090,9 +2109,10 @@ hook bucket and is then denied on bytes has spent its hook token.
 Tenant limits can also be adjusted at runtime, with no restart:
 `GET /v1/rate-limits` and `GET|PUT|DELETE /v1/tenants/{tenant}/rate-limit` on
 `admin.port` (`:edge` role only, `409 role_not_enabled` elsewhere). The body of
-a `PUT` takes every key above, and the override replaces the tenant's limit
-whole. An override lives on **the node that accepted it** and is persisted in
-this node's store (one key per tenant), the same node-local model as
+a `PUT` takes every key above, `quota` included, and the override replaces the
+tenant's limit whole. An override lives on **the node that accepted it** and is
+persisted in this node's store (its rate keys in one key per tenant, its quota
+in another), the same node-local model as
 `source_store.type: persistent`'s API-managed sources — put durable limits in
 the config. `PUT` and `DELETE` reset that tenant's buckets, so a raised limit
 is not held back by the old limit's accumulated debt. There is no "unlimited"

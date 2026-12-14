@@ -62,6 +62,7 @@ defmodule Ankusa.StoreTest do
       keys = [
         {:default, Keys.source("acme", "billing")},
         {:default, Keys.rate_limit("acme")},
+        {:default, Keys.tenant_policy("acme")},
         {:archive, Keys.legacy_location("evt-1")},
         {:quarantine, Keys.quarantine_summary(1_700_000_000_000, "evt-1")},
         {:quarantine, Keys.quarantine_body(1_700_000_000_000, "evt-1")}

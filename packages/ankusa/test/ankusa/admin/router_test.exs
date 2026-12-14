@@ -1875,6 +1875,8 @@ defmodule Ankusa.Admin.RouterTest do
             {~s({"rate":1,"burst":1,"max_queue":0}),
              "max_queue must be an integer of at least 1, got 0"},
             {~s({"rate":1,"burst":1,"burst_bytes":5}), "burst_bytes needs bytes_per_second"},
+            {~s({"rate":1,"burst":1,"quota":{"period":"week","hooks":3}}),
+             ~s(quota.period must be one of day, month, manual, got "week")},
             {"[1]", "body must be a JSON object"},
             {"not json", "body must be a JSON object"}
           ] do
@@ -1918,6 +1920,26 @@ defmodule Ankusa.Admin.RouterTest do
       # A limit that sets none of them reads exactly as it always did.
       assert JSON.decode!(call(inst, :get, "/v1/tenants/globex/rate-limit").resp_body) ==
                %{"tenant" => "globex", "rate" => 5, "burst" => 10, "source" => "default"}
+    end
+
+    test "PUT takes a quota, and GET and the listing return it", %{inst: inst} do
+      body = ~s({"rate":2,"burst":4,"quota":{"period":"day","hooks":3}})
+      put = call(inst, :put, "/v1/tenants/acme/rate-limit", body)
+      assert put.status == 200
+
+      expected = %{
+        "tenant" => "acme",
+        "rate" => 2,
+        "burst" => 4,
+        "quota" => %{"period" => "day", "hooks" => 3},
+        "source" => "override"
+      }
+
+      assert JSON.decode!(put.resp_body) == expected
+      assert JSON.decode!(call(inst, :get, "/v1/tenants/acme/rate-limit").resp_body) == expected
+
+      assert %{"tenants" => [^expected]} =
+               JSON.decode!(call(inst, :get, "/v1/rate-limits").resp_body)
     end
 
     test "a bad tenant is 400 invalid_tenant on every route", %{inst: inst} do
