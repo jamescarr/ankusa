@@ -459,7 +459,17 @@ The always-on tests cover:
   `413` before the read, and its queue share: with the writer suspended a
   tenant past `max_queue` gets `429 tenant_overload` (never `503`) while
   another tenant still gets `201`, counters never go negative, and 200
-  concurrent charges admit exactly the share.
+  concurrent charges admit exactly the share. Its `quota: …` cases: a default
+  of `hooks: 3` a day answers `201` three times and then
+  `429 quota_exceeded` with a `Retry-After` of at most the day's end plus the
+  tenant's spread, stores three hooks and leaves another tenant alone; a byte
+  quota counts body bytes; a forged hook and a duplicate spend nothing; a hook
+  refused by its queue share after the charge is given back; the count
+  survives a restart; a `manual` quota asks for an hour; every malformed quota
+  refuses the boot with ADR 0007's message, as does a quota under
+  `rate_limits.scope: fleet`; and an override cannot carry one yet.
+  `edge_fleet_test.exs` gives the charge back to a hook the fleet's dedupe
+  claim refuses (a duplicate, or a key in flight on another node).
   The quota counter (`edge_quota_test.exs`): UTC day and month windows across a
   year's end and a leap February, a cap that admits exactly its hooks or bytes
   and refuses with the wait to the window's end plus the tenant's spread, 200
@@ -1809,7 +1819,12 @@ API answering, and the store's count unchanged by a restart. `quota_engine`
 calls the quota counter directly: five charges against `hooks: 3` admit three
 and refuse two, a refund and a restart keep the count at 2 with the same
 `counted_since`, 200 concurrent charges against `hooks: 50` admit 50, and a
-reset begins a new count.
+reset begins a new count. `quota_reject` posts through the router against a
+configured quota: five hooks of a tenant on `hooks: 3` a day are
+`201, 201, 201, 429, 429` with `quota_exceeded` and three stored, another
+tenant is `201`, a byte quota admits one 6-byte body and refuses the next, a
+duplicate and a forged hook spend nothing, `ankusa_quota_exceeded_total`
+counts the two refusals, and the count survives a restart.
 
 CI runs the gate as three jobs in `ci.yml` (a fourth, `bench-gateway`, has a scope
 output of its own: [below](#the-gateways-budgets-mise-run-benchgateway)), and

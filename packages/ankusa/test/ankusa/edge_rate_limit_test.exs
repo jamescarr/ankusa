@@ -14,7 +14,7 @@ defmodule Ankusa.Edge.RateLimitTest do
 
   import Ankusa.TestHelpers
 
-  alias Ankusa.Edge.{Ingest, RateLimiter, Router}
+  alias Ankusa.Edge.{Ingest, Quota, RateLimiter, Router}
 
   @secret "whsec_" <> Base.encode64("supersecret-key")
 
@@ -753,6 +753,242 @@ defmodule Ankusa.Edge.RateLimitTest do
       assert {:error, :invalid, ^message} =
                RateLimiter.put_override(inst, "acme", Map.merge(base, extra))
     end
+  end
+
+  # ── QUO-2: a period quota on a configured limit (ADR 0007 §1, §2, §4) ───────
+
+  @day_quota %{rate: 1_000_000, burst: 1_000_000, quota: %{period: :day, hooks: 3}}
+
+  defp usage(config, tenant, quota \\ %{period: :day}),
+    do: Quota.usage(config.instance, tenant, quota)
+
+  defp retry_after_seconds(conn) do
+    [value] = Plug.Conn.get_resp_header(conn, "retry-after")
+    String.to_integer(value)
+  end
+
+  test "quota: past the quota is 429 quota_exceeded with Retry-After, stores nothing, and leaves other tenants alone" do
+    config = start_edge(%{default: @day_quota})
+
+    :telemetry.attach(
+      "quota-exceeded",
+      [:ankusa, :quota, :exceeded],
+      fn _event, measurements, meta, pid -> send(pid, {:quota_exceeded, measurements, meta}) end,
+      self()
+    )
+
+    on_exit(fn -> :telemetry.detach("quota-exceeded") end)
+
+    conns = for _ <- 1..5, do: post(config, "/webhooks/acme/demo", "{}")
+    assert Enum.map(conns, & &1.status) == [201, 201, 201, 429, 429]
+
+    for conn <- Enum.drop(conns, 3) do
+      assert JSON.decode!(conn.resp_body) == %{"error" => "quota_exceeded"}
+      # The day's end, a day at most, plus the tenant's spread of up to 899 s.
+      assert retry_after_seconds(conn) in 1..87_299
+    end
+
+    for _ <- 1..2 do
+      assert_receive {:quota_exceeded, %{},
+                      %{tenant_id: "acme", source_id: "demo", action: :rejected}}
+    end
+
+    refute_receive {:quota_exceeded, _, _}
+    assert length(stored_ids(config.instance)) == 3
+    assert usage(config, "acme").hooks == 3
+
+    # Another tenant on the same default has a count of its own.
+    assert post(config, "/webhooks/globex/demo", "{}").status == 201
+  end
+
+  test "quota: a byte quota counts body bytes" do
+    config =
+      start_edge(%{
+        tenants: %{
+          "bytes-co" => %{rate: 1_000_000, burst: 1_000_000, quota: %{period: :day, bytes: 10}}
+        }
+      })
+
+    assert post(config, "/webhooks/bytes-co/demo", "123456").status == 201
+    over = post(config, "/webhooks/bytes-co/demo", "123456")
+    assert over.status == 429
+    assert error(over) == "quota_exceeded"
+    assert usage(config, "bytes-co").bytes == 6
+  end
+
+  test "quota: a forged hook spends none of the quota" do
+    sources = %{
+      "signed" => [
+        verifier: {Ankusa.Verifier.Hmac, scheme: :standard_webhooks, secret: @secret},
+        on_verify_failure: :reject
+      ]
+    }
+
+    config = start_edge(%{default: @day_quota}, sources)
+    body = ~s({"event":"real"})
+
+    assert post(
+             config,
+             "/webhooks/acme/signed",
+             body,
+             standard_webhooks_headers("msg_1", body, @secret)
+           ).status == 201
+
+    forged = [
+      {"webhook-id", "msg_forged"},
+      {"webhook-timestamp", to_string(System.system_time(:second))},
+      {"webhook-signature", "v1,deadbeef"}
+    ]
+
+    assert post(config, "/webhooks/acme/signed", body, forged).status == 401
+    assert usage(config, "acme").hooks == 1
+  end
+
+  test "quota: a duplicate the writer found is given back" do
+    sources = %{
+      "deduped" => [
+        verifier: {Ankusa.Verifier.None, []},
+        trust_url_tenant: true,
+        dedupe: %{header: "x-event-id"}
+      ]
+    }
+
+    config = start_edge(%{default: @day_quota}, sources)
+    headers = [{"x-event-id", "evt-1"}]
+
+    first = post(config, "/webhooks/acme/deduped", "{}", headers)
+    again = post(config, "/webhooks/acme/deduped", "{}", headers)
+
+    assert first.status == 201
+    assert again.status == 201
+    assert %{"duplicate" => true} = JSON.decode!(again.resp_body)
+    assert usage(config, "acme").hooks == 1
+  end
+
+  test "quota: a hook whose commit fails is given back" do
+    config =
+      start_edge(
+        %{
+          tenants: %{
+            "acme" => %{
+              rate: 1_000_000,
+              burst: 1_000_000,
+              max_queue: 1,
+              quota: %{period: :day, hooks: 10}
+            }
+          }
+        },
+        @demo,
+        batcher: %{partitions: 1, max_batch: 1, max_delay_ms: 0}
+      )
+
+    inst = config.instance
+    writer = Ankusa.whereis(inst, :queue_writer)
+    batcher = Ankusa.whereis(inst, {:batcher, 0})
+
+    :ok = :sys.suspend(writer)
+    held = Task.async(fn -> post(config, "/webhooks/acme/demo", "{}") end)
+    wait_until(fn -> held_by(batcher) == 1 end)
+
+    # Charged to the quota, then refused by the queue share: the charge is
+    # given back with the refusal.
+    over = post(config, "/webhooks/acme/demo", "{}")
+    assert over.status == 429
+    assert error(over) == "tenant_overload"
+    assert usage(config, "acme").hooks == 1
+
+    :ok = :sys.resume(writer)
+    assert Task.await(held, 30_000).status == 201
+    assert usage(config, "acme").hooks == 1
+  end
+
+  test "quota: the count survives a restart" do
+    config = start_edge(%{default: @day_quota})
+
+    assert statuses(config, "acme", "demo", 3) == [201, 201, 201]
+
+    stop_supervised!({Ankusa.Instance, config.instance})
+    start_supervised!({Ankusa.Instance, config})
+
+    assert usage(config, "acme").hooks == 3
+    assert post(config, "/webhooks/acme/demo", "{}").status == 429
+  end
+
+  test "quota: Ingest.ingest/2 itself returns the refusal" do
+    config =
+      start_edge(%{
+        tenants: %{"acme" => %{rate: 1, burst: 1_000, quota: %{period: :manual, hooks: 1}}}
+      })
+
+    req = Map.put(request("demo", "{}"), :tenant_id, "acme")
+
+    assert {:ok, _env} = Ingest.ingest(config.instance, req)
+    # A manual quota has no window to wait for: an hour.
+    assert {:error, {:quota_exceeded, 3_600_000}} = Ingest.ingest(config.instance, req)
+  end
+
+  test "quota: a config limit's quota is checked at boot with ADR 0007's messages" do
+    limit = &%{rate: 1, burst: 1, quota: &1}
+
+    for {rate_limits, message} <- [
+          {%{default: limit.(%{period: :week, hooks: 3})},
+           "rate_limits.default.quota.period must be one of day, month, manual, got :week"},
+          {%{tenants: %{"acme" => limit.(period: :day)}},
+           "rate_limits.tenants.acme.quota must be a map, got [period: :day]"},
+          {%{default: limit.(%{period: :day, hooks: 3, on_exceed: :reject})},
+           "rate_limits.default.quota: unknown field \"on_exceed\""},
+          {%{default: limit.(%{hooks: 3})},
+           "rate_limits.default.quota.period must be one of day, month, manual, got nil"},
+          {%{default: limit.(%{period: "day", hooks: 3})},
+           "rate_limits.default.quota.period must be one of day, month, manual, got \"day\""},
+          {%{default: limit.(%{period: :month})},
+           "rate_limits.default.quota needs at least one of hooks and bytes"},
+          {%{default: limit.(%{period: :day, hooks: 0})},
+           "rate_limits.default.quota.hooks must be an integer of at least 1, got 0"},
+          {%{tenants: %{"acme" => limit.(%{period: :manual, bytes: 1.5})}},
+           "rate_limits.tenants.acme.quota.bytes must be an integer of at least 1, got 1.5"}
+        ] do
+      error =
+        assert_raise ArgumentError, fn ->
+          RateLimiter.validate_config!(Ankusa.Config.new(rate_limits: rate_limits))
+        end
+
+      assert error.message == message
+    end
+
+    assert :ok =
+             RateLimiter.validate_config!(
+               Ankusa.Config.new(
+                 rate_limits: %{
+                   default: limit.(%{period: :month, hooks: 100, bytes: 1_000}),
+                   tenants: %{"acme" => limit.(%{period: :manual, bytes: 10})}
+                 }
+               )
+             )
+  end
+
+  test "quota: a quota under rate_limits.scope: fleet does not boot" do
+    config =
+      Ankusa.Config.new(
+        fleet: %{store: {Ankusa.Edge.RateLimitTest, []}},
+        rate_limits: %{scope: :fleet, default: @day_quota}
+      )
+
+    error = assert_raise ArgumentError, fn -> RateLimiter.validate_config!(config) end
+
+    assert error.message ==
+             "rate_limits.default.quota is not supported with rate_limits.scope: fleet"
+  end
+
+  test "quota: an override cannot carry one yet" do
+    config = start_edge(%{})
+
+    assert {:error, :invalid, "unknown field \"quota\""} =
+             RateLimiter.put_override(config.instance, "acme", %{
+               "rate" => 1,
+               "burst" => 1,
+               "quota" => %{"period" => "day", "hooks" => 3}
+             })
   end
 
   describe "the bucket sweep (PERF-1)" do

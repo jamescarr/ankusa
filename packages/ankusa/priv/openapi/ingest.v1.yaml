@@ -231,6 +231,7 @@ components:
             - store_unavailable
             - rate_limited
             - tenant_overload
+            - quota_exceeded
             - ip_rate_limited
             - node_rate_limited
             - source_rate_limited
@@ -374,6 +375,13 @@ components:
           node's batchers (`rate_limits.tenants[t].max_queue` /
           `max_queue_bytes`). `Retry-After` is `1`. Other tenants are not
           affected, and this is never the global `503 overload`.
+        - `quota_exceeded`: this hook's tenant has used its period quota on
+          this node (`rate_limits` `quota`: hooks and/or body bytes per UTC
+          day, per UTC month, or until the operator resets it). Nothing was
+          stored. `Retry-After` is the seconds to the window's end, a day at
+          most, plus up to 899 seconds that depend on the tenant (so capped
+          tenants do not all retry in the same second); `3600` for a quota
+          with no window.
         - `ip_rate_limited`, `node_rate_limited`: the client address, or the
           node as a whole, is over `rate_limits.per_ip` / `rate_limits.node`.
           Answered before the request body is read.

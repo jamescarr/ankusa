@@ -40,6 +40,13 @@ defmodule Ankusa.Edge.RateLimiter do
       (`acquire_queue/3`, `release_queue/2`). Past either is
       `429 tenant_overload`, never the global `503 overload`, so one tenant
       filling its share cannot starve the rest.
+    * `quota` — a period quota on top of the rate (ADR 0007 §1, §2):
+      `%{period: :day | :month | :manual, hooks: pos_integer, bytes:
+      pos_integer}`, at least one of `hooks` and `bytes`. Counted by
+      `Ankusa.Edge.Quota` once the buckets admitted the hook (`Ankusa.Edge.Fleet`);
+      past it the hook is `429 quota_exceeded`. Only a limit the config holds
+      may carry one for now (an override answers `unknown field "quota"`), and
+      not under `rate_limits.scope: :fleet`.
 
   Limits come from three places, in precedence order (the first one found
   applies *whole*; its keys do not merge with the next's):
@@ -108,7 +115,8 @@ defmodule Ankusa.Edge.RateLimiter do
           optional(:burst_bytes) => pos_integer(),
           optional(:max_body_bytes) => pos_integer(),
           optional(:max_queue) => pos_integer(),
-          optional(:max_queue_bytes) => pos_integer()
+          optional(:max_queue_bytes) => pos_integer(),
+          optional(:quota) => Ankusa.Edge.Quota.quota()
         }
   @type source :: :override | :config | :default
   @type denied :: {:error, {:rate_limited, pos_integer()}}
@@ -118,6 +126,12 @@ defmodule Ankusa.Edge.RateLimiter do
 
   @optional_keys [:bytes_per_second, :burst_bytes, :max_body_bytes, :max_queue, :max_queue_bytes]
   @limit_keys [:rate, :burst | @optional_keys]
+
+  # A config limit may also carry a quota; an override cannot yet, so the
+  # JSON parser keeps to `@limit_keys`.
+  @config_limit_keys @limit_keys ++ [:quota]
+  @quota_keys [:period, :hooks, :bytes]
+  @quota_periods [:day, :month, :manual]
 
   # The per-IP table's ceiling: addresses hash into this many buckets.
   @ip_buckets 1_048_576
@@ -286,9 +300,10 @@ defmodule Ankusa.Edge.RateLimiter do
   defp validate_limit!(limit, name, config) when is_map(limit) do
     keys = Map.keys(limit)
 
-    if :rate in keys and :burst in keys and Enum.all?(keys, &(&1 in @limit_keys)) do
+    if :rate in keys and :burst in keys and Enum.all?(keys, &(&1 in @config_limit_keys)) do
       with :ok <- check_values(limit.rate, limit.burst),
-           :ok <- check_optional(limit, config.max_body_bytes) do
+           :ok <- check_optional(limit, config.max_body_bytes),
+           :ok <- check_quota(limit, config.rate_limits.scope) do
         :ok
       else
         {:error, message} -> raise ArgumentError, "#{name}.#{message}"
@@ -301,7 +316,7 @@ defmodule Ankusa.Edge.RateLimiter do
   defp validate_limit!(value, name, _config), do: raise(ArgumentError, bad_limit(name, value))
 
   defp bad_limit(name, value) do
-    optional = Enum.map_join(@optional_keys, ", ", &inspect/1)
+    optional = Enum.map_join(@optional_keys ++ [:quota], ", ", &inspect/1)
 
     "#{name} must be a map with :rate and :burst and, optionally, #{optional}, " <>
       "got #{inspect(value)}"
@@ -437,6 +452,57 @@ defmodule Ankusa.Edge.RateLimiter do
       do: {:error, "#{key} must be an integer of at least 1, got #{inspect(value)}"}
   end
 
+  # A config limit's quota (ADR 0007 §1): atom keys, an atom `period`, and the
+  # messages the admin API will give once an override can carry one.
+  defp check_quota(%{quota: quota}, scope) do
+    with :ok <- quota_shape(quota),
+         :ok <- quota_period(quota),
+         :ok <- quota_counts(quota) do
+      if scope == :fleet,
+        do: {:error, "quota is not supported with rate_limits.scope: fleet"},
+        else: :ok
+    end
+  end
+
+  defp check_quota(_limit, _scope), do: :ok
+
+  defp quota_shape(quota) when is_map(quota) do
+    case quota |> Map.keys() |> Enum.reject(&(&1 in @quota_keys)) |> Enum.sort() do
+      [] -> :ok
+      [key | _] -> {:error, "quota: unknown field #{field_name(key)}"}
+    end
+  end
+
+  defp quota_shape(quota), do: {:error, "quota must be a map, got #{inspect(quota)}"}
+
+  defp field_name(key) when is_atom(key), do: inspect(Atom.to_string(key))
+  defp field_name(key), do: inspect(key)
+
+  defp quota_period(%{period: period}) when period in @quota_periods, do: :ok
+
+  defp quota_period(quota) do
+    {:error,
+     "quota.period must be one of day, month, manual, got #{inspect(Map.get(quota, :period))}"}
+  end
+
+  defp quota_counts(quota) when not is_map_key(quota, :hooks) and not is_map_key(quota, :bytes),
+    do: {:error, "quota needs at least one of hooks and bytes"}
+
+  defp quota_counts(quota) do
+    Enum.find_value([:hooks, :bytes], :ok, fn key ->
+      case Map.fetch(quota, key) do
+        {:ok, value} when is_integer(value) and value >= 1 ->
+          nil
+
+        {:ok, value} ->
+          {:error, "quota.#{key} must be an integer of at least 1, got #{inspect(value)}"}
+
+        :error ->
+          nil
+      end
+    end)
+  end
+
   # ── limits ──────────────────────────────────────────────────────────────────
 
   @doc """
@@ -545,15 +611,23 @@ defmodule Ankusa.Edge.RateLimiter do
   @spec hit(atom(), String.t(), non_neg_integer()) :: :ok | denied()
   def hit(instance, tenant_id, bytes \\ 0) do
     case effective(instance, tenant_id) do
-      {nil, :none} ->
-        :ok
+      {nil, :none} -> :ok
+      {limit, _source} -> hit_limit(instance, tenant_id, limit, bytes)
+    end
+  end
 
-      {limit, _source} ->
-        table = table_for(instance, tenant_id)
+  @doc """
+  `hit/3` against a `limit` the caller already read with `effective/2`: one
+  hook of `bytes` body bytes charged to `tenant_id`'s hook bucket, then to its
+  byte bucket when the limit has `bytes_per_second`. The quota, if the limit
+  carries one, is not charged here (`Ankusa.Edge.Fleet` charges it next).
+  """
+  @spec hit_limit(atom(), String.t(), limit(), non_neg_integer()) :: :ok | denied()
+  def hit_limit(instance, tenant_id, limit, bytes) do
+    table = table_for(instance, tenant_id)
 
-        with :ok <- charge(table, tenant_id, limit.rate, limit.burst, 1) do
-          hit_bytes(table, tenant_id, limit, bytes)
-        end
+    with :ok <- charge(table, tenant_id, limit.rate, limit.burst, 1) do
+      hit_bytes(table, tenant_id, limit, bytes)
     end
   end
 
