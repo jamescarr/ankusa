@@ -980,15 +980,178 @@ defmodule Ankusa.Edge.RateLimitTest do
              "rate_limits.default.quota is not supported with rate_limits.scope: fleet"
   end
 
-  test "quota: an override cannot carry one yet" do
-    config = start_edge(%{})
+  # ── QUO-3: a quota on an override (ADR 0007 §1, §7) ─────────────────────────
 
-    assert {:error, :invalid, "unknown field \"quota\""} =
+  # The keys 0.8's `parse_limit/2` accepts in `r:<tenant>`, frozen: any other
+  # key there makes a rolled-back node drop the whole override.
+  @rate_keys_0_8 ~w(rate burst bytes_per_second burst_bytes max_body_bytes max_queue max_queue_bytes)
+
+  @json_quota %{"period" => "day", "hooks" => 3}
+
+  defp stored_json(config, key) do
+    case Ankusa.Store.get(config.instance, :default, key) do
+      {:ok, value} -> JSON.decode!(value)
+      :not_found -> :not_found
+    end
+  end
+
+  test "quota: an override carries one, enforced at ingest, and both survive a restart" do
+    config = start_edge(%{})
+    inst = config.instance
+
+    assert {:ok, %{rate: 1_000_000, burst: 1_000_000, quota: %{period: :day, hooks: 3}} = limit} =
+             RateLimiter.put_override(inst, "acme", %{
+               "rate" => 1_000_000,
+               "burst" => 1_000_000,
+               "quota" => @json_quota
+             })
+
+    assert statuses(config, "acme", "demo", 5) == [201, 201, 201, 429, 429]
+    assert statuses(config, "globex", "demo", 1) == [201]
+
+    stop_supervised!({Ankusa.Instance, inst})
+    start_supervised!({Ankusa.Instance, config})
+
+    assert RateLimiter.effective(inst, "acme") == {limit, :override}
+    assert post(config, "/webhooks/acme/demo", "{}").status == 429
+  end
+
+  test "quota: an override's r: row keeps 0.8's rate keys, its quota is the p: row, and a delete removes both" do
+    config = start_edge(%{})
+    inst = config.instance
+
+    attrs = %{
+      "rate" => 5,
+      "burst" => 5,
+      "bytes_per_second" => 1_000,
+      "burst_bytes" => 2_000,
+      "max_body_bytes" => 1_000,
+      "max_queue" => 3,
+      "max_queue_bytes" => 4_000,
+      "quota" => @json_quota
+    }
+
+    assert {:ok, _} = RateLimiter.put_override(inst, "acme", attrs)
+
+    rate_row = stored_json(config, Ankusa.Store.Keys.rate_limit("acme"))
+    assert Enum.sort(Map.keys(rate_row)) == Enum.sort(@rate_keys_0_8)
+    assert rate_row == Map.delete(attrs, "quota")
+
+    assert stored_json(config, Ankusa.Store.Keys.tenant_policy("acme")) == %{
+             "quota" => @json_quota
+           }
+
+    # A limit without a quota has no p: row.
+    assert {:ok, _} = RateLimiter.put_override(inst, "acme", %{"rate" => 5, "burst" => 5})
+    assert stored_json(config, Ankusa.Store.Keys.tenant_policy("acme")) == :not_found
+
+    assert {:ok, _} = RateLimiter.put_override(inst, "acme", attrs)
+    assert RateLimiter.delete_override(inst, "acme") == :ok
+    assert stored_json(config, Ankusa.Store.Keys.rate_limit("acme")) == :not_found
+    assert stored_json(config, Ankusa.Store.Keys.tenant_policy("acme")) == :not_found
+  end
+
+  test "quota: a p: row without an r: row is skipped at boot, and one of later keys only is not an override" do
+    config = test_config()
+    put_config(config)
+    inst = config.instance
+    start_store!(config)
+
+    :ok =
+      Ankusa.Store.write(
+        inst,
+        [
+          {:put, :default, Ankusa.Store.Keys.tenant_policy("acme"),
+           JSON.encode!(%{"quota" => @json_quota})},
+          {:put, :default, Ankusa.Store.Keys.tenant_policy("globex"),
+           JSON.encode!(%{"suspension" => %{"mode" => "reject"}})}
+        ],
+        sync: true
+      )
+
+    log = ExUnit.CaptureLog.capture_log(fn -> start_limiter(config) end)
+
+    assert log =~
+             ~s(skipping persisted quota for tenant "acme": it has no rate-limit override)
+
+    refute log =~ "globex"
+    assert RateLimiter.effective(inst, "acme") == {nil, :none}
+    assert RateLimiter.effective(inst, "globex") == {nil, :none}
+  end
+
+  test "quota: a stored quota this release cannot take is skipped, and the rate keys still apply" do
+    config = test_config()
+    put_config(config)
+    inst = config.instance
+    start_store!(config)
+
+    :ok =
+      Ankusa.Store.write(
+        inst,
+        [
+          {:put, :default, Ankusa.Store.Keys.rate_limit("acme"),
+           JSON.encode!(%{"rate" => 5, "burst" => 5})},
+          {:put, :default, Ankusa.Store.Keys.tenant_policy("acme"),
+           JSON.encode!(%{"quota" => %{"period" => "week", "hooks" => 3}})}
+        ],
+        sync: true
+      )
+
+    log = ExUnit.CaptureLog.capture_log(fn -> start_limiter(config) end)
+
+    assert log =~
+             ~s(skipping persisted quota for tenant "acme": ) <>
+               ~s(quota.period must be one of day, month, manual, got "week")
+
+    assert RateLimiter.effective(inst, "acme") == {%{rate: 5, burst: 5}, :override}
+  end
+
+  test "quota: a bad quota in an override is refused with ADR 0007's messages" do
+    config = start_edge(%{})
+    base = %{"rate" => 1, "burst" => 1}
+
+    for {quota, message} <- [
+          {%{"period" => "week", "hooks" => 3},
+           ~s(quota.period must be one of day, month, manual, got "week")},
+          {[1], "quota must be a map, got [1]"},
+          {%{"period" => "day", "hooks" => 3, "on_exceed" => "reject"},
+           ~s(quota: unknown field "on_exceed")},
+          {%{"hooks" => 3}, "quota.period must be one of day, month, manual, got nil"},
+          {%{"period" => "day"}, "quota needs at least one of hooks and bytes"},
+          {%{"period" => "day", "hooks" => 0},
+           "quota.hooks must be an integer of at least 1, got 0"},
+          {%{"period" => "month", "bytes" => 1.5},
+           "quota.bytes must be an integer of at least 1, got 1.5"}
+        ] do
+      assert {:error, :invalid, ^message} =
+               RateLimiter.put_override(config.instance, "acme", Map.put(base, "quota", quota))
+    end
+
+    assert RateLimiter.effective(config.instance, "acme") == {@open, :default}
+  end
+
+  test "quota: an override with a quota is refused under rate_limits.scope: fleet" do
+    # The limiter alone: the write is refused before it reaches the fleet store,
+    # and the store this config names is not one.
+    config =
+      test_config(
+        fleet: %{store: {Ankusa.Edge.RateLimitTest, []}},
+        rate_limits: %{scope: :fleet}
+      )
+
+    put_config(config)
+    start_store!(config)
+    start_limiter(config)
+
+    assert {:error, :invalid, "quota is not supported with rate_limits.scope: fleet"} =
              RateLimiter.put_override(config.instance, "acme", %{
                "rate" => 1,
                "burst" => 1,
-               "quota" => %{"period" => "day", "hooks" => 3}
+               "quota" => @json_quota
              })
+
+    assert {:ok, %{rate: 1, burst: 1}} =
+             RateLimiter.put_override(config.instance, "acme", %{"rate" => 1, "burst" => 1})
   end
 
   describe "the bucket sweep (PERF-1)" do

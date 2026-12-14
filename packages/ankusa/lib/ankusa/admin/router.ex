@@ -924,8 +924,9 @@ defmodule Ankusa.Admin.Router do
   end
 
   # `rate` and `burst` always; the optional keys (`bytes_per_second`,
-  # `burst_bytes`, `max_body_bytes`, `max_queue`, `max_queue_bytes`) only when
-  # the limit sets them, so a limit that never used them reads as it always did.
+  # `burst_bytes`, `max_body_bytes`, `max_queue`, `max_queue_bytes`, `quota`)
+  # only when the limit sets them, so a limit that never used them reads as it
+  # always did.
   defp rate_limit_entry(tenant, {limit, source}) do
     %{
       tenant: tenant,
