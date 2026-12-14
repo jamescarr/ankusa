@@ -623,8 +623,12 @@ has one alert per row of the SLO table (its `slo` annotation repeats the row),
 plus ack error ratio, an open breaker, a growing dead-letter queue, a stale
 backup, a low disk, store write failures, a failure domain going down (`ankusa_instance_subtree_down_total`),
 intake log failures, one tenant's `429 tenant_overload`, a node's share of
-`429 rate_limited`, a quarantine pen filling or refusing with `503 quarantine_full`
-and a fleet limiter answering alone (`ankusa_fleet_limiter_degraded`). Every alert's
+`429 rate_limited`, a quarantine pen filling or refusing with `503 quarantine_full`,
+a fleet limiter answering alone (`ankusa_fleet_limiter_degraded`), a tenant's hooks
+past its quota refused because there is no room to hold them
+(`ankusa_quota_exceeded_total{action="hold_full"}`), the hooks held for tenants
+nearing `quarantine.hold_total_bytes`, and quota counts that fail to reach the
+store (`ankusa_quota_checkpoint_failures_total`). Every alert's
 `runbook_url` names a page in
 [`docs/runbooks/`](https://github.com/jamescarr/ankusa/tree/main/docs/runbooks)
 (symptom, metric, action, verification), and
