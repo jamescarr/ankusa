@@ -682,6 +682,27 @@ defmodule Ankusa.Edge.RateLimitTest do
     assert {:error, {:tenant_overload, _}} = RateLimiter.acquire_queue(inst, "bulk", 1)
   end
 
+  test "queue_held reads what the tenant's share counts, zeros without a row or a limiter" do
+    config = start_edge(%{tenants: %{"acme" => %{rate: 1, burst: 1, max_queue: 5}}})
+    inst = config.instance
+
+    assert RateLimiter.queue_held(inst, "acme") == %{hooks: 0, bytes: 0}
+    assert {:ok, first} = RateLimiter.acquire_queue(inst, "acme", 10)
+    assert {:ok, second} = RateLimiter.acquire_queue(inst, "acme", 15)
+    assert RateLimiter.queue_held(inst, "acme") == %{hooks: 2, bytes: 25}
+
+    # A tenant with no queue limit of its own counts nothing, so it has no row.
+    assert {:ok, nil} = RateLimiter.acquire_queue(inst, "globex", 10)
+    assert RateLimiter.queue_held(inst, "globex") == %{hooks: 0, bytes: 0}
+
+    assert :ok = RateLimiter.release_queue(inst, first)
+    assert RateLimiter.queue_held(inst, "acme") == %{hooks: 1, bytes: 15}
+    assert :ok = RateLimiter.release_queue(inst, second)
+    assert RateLimiter.queue_held(inst, "acme") == %{hooks: 0, bytes: 0}
+
+    assert RateLimiter.queue_held(:no_such_instance, "acme") == %{hooks: 0, bytes: 0}
+  end
+
   test "concurrent queue charges never overshoot the share" do
     config =
       start_edge(%{tenants: %{"acme" => %{rate: 1, burst: 1, max_queue: 50}}})

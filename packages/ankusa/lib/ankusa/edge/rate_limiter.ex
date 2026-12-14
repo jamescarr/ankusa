@@ -993,6 +993,22 @@ defmodule Ankusa.Edge.RateLimiter do
   def release_queue(instance, {tenant_id, bytes}),
     do: unreserve(queue_table(instance), tenant_id, bytes)
 
+  @doc """
+  What `tenant_id` holds in this node's batchers right now, as
+  `acquire_queue/3` counted it: `%{hooks: n, bytes: n}`. Counted only while
+  the tenant's limit sets `max_queue` or `max_queue_bytes`, so a tenant without
+  either reads zeros, as does a limiter that is restarting. One ETS lookup.
+  """
+  @spec queue_held(atom(), String.t()) :: %{hooks: non_neg_integer(), bytes: non_neg_integer()}
+  def queue_held(instance, tenant_id) do
+    case :ets.lookup(queue_table(instance), tenant_id) do
+      [{^tenant_id, hooks, bytes}] -> %{hooks: hooks, bytes: bytes}
+      [] -> %{hooks: 0, bytes: 0}
+    end
+  rescue
+    ArgumentError -> %{hooks: 0, bytes: 0}
+  end
+
   # Counters never go below zero (a limiter that restarted while hooks were in
   # flight has no row for them), and a row at zero is deleted. A charge racing
   # the delete recreates the row, since `reserve/4` supplies a default.

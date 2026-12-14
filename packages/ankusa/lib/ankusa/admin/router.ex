@@ -34,6 +34,7 @@ defmodule Ankusa.Admin.Router do
   | `GET /v1/rate-limits` | `rate_limits:read` + a `tenant` (filtered) |
   | `GET/PUT/DELETE /v1/tenants/:tenant/rate-limit` | `rate_limits:read` / `rate_limits:write` + `tenant:<tenant>` |
   | `POST /v1/tenants/:tenant/quota/reset` | `rate_limits:write` + `tenant:<tenant>` |
+  | `GET /v1/tenants/:tenant/usage` | `rate_limits:read` + `tenant:<tenant>` |
   | `DELETE /v1/tenants/:tenant?confirm=<tenant>`, `GET /v1/tenants/:tenant/erase` | `tenants:write` + `tenant:*` |
   | `PUT/DELETE /v1/tenants/:tenant/suspension` | `tenants:write` + `tenant:*` |
 
@@ -237,6 +238,12 @@ defmodule Ankusa.Admin.Router do
   # The quota counter is the edge node's own state too (`Ankusa.Edge.Quota`).
   post "/v1/tenants/:tenant/quota/reset" do
     tenant_role(conn, "rate_limits:write", tenant, :edge, &quota_reset(&1, tenant))
+  end
+
+  # One read of where a tenant stands on this node (ADR 0007 §8): its limit, its
+  # quota count, its share of the batchers and of the pen, its suspension.
+  get "/v1/tenants/:tenant/usage" do
+    tenant_role(conn, "rate_limits:read", tenant, :edge, &usage_get(&1, tenant))
   end
 
   # An erase removes the tenant everywhere on this node, so it needs `tenant:*`
@@ -1093,6 +1100,71 @@ defmodule Ankusa.Admin.Router do
       invalid_tenant(conn)
     end
   end
+
+  # ── tenant usage ────────────────────────────────────────────────────────────
+
+  # ADR 0007 §8's body, from this node's ETS tables and config only: no process
+  # is called and nothing is audited, so a control plane may poll it.
+  defp usage_get(conn, tenant) do
+    if valid_identity?(tenant) do
+      instance = instance(conn)
+      {limit, _source} = effective = RateLimiter.effective(instance, tenant)
+      share = RateLimiter.hold_share(instance, tenant)
+
+      send_json(conn, 200, %{
+        tenant: tenant,
+        limit: tenant |> rate_limit_entry(effective) |> Map.delete(:tenant),
+        quota: usage_quota(instance, tenant, limit),
+        queue: RateLimiter.queue_held(instance, tenant),
+        held:
+          instance
+          |> Ankusa.Edge.Hold.held(tenant)
+          |> Map.merge(Map.take(share, [:max_hooks, :max_bytes])),
+        suspension: usage_suspension(Suspension.get(instance, tenant))
+      })
+    else
+      invalid_tenant(conn)
+    end
+  end
+
+  defp usage_quota(instance, tenant, %{quota: quota}) do
+    usage = Quota.usage(instance, tenant, quota)
+    hooks = usage_count(Map.get(quota, :hooks), usage.hooks)
+    bytes = usage_count(Map.get(quota, :bytes), usage.bytes)
+
+    %{
+      period: Atom.to_string(usage.period),
+      scope: "node",
+      window_start: window_bound(usage.window_start),
+      resets_at: window_bound(usage.resets_at),
+      hooks: hooks,
+      bytes: bytes,
+      state: if(Enum.any?([hooks, bytes], &exhausted?/1), do: "exceeded", else: "ok")
+    }
+  end
+
+  defp usage_quota(_instance, _tenant, _no_quota), do: nil
+
+  defp usage_count(nil, _used), do: nil
+  defp usage_count(limit, used), do: %{limit: limit, used: used, remaining: max(limit - used, 0)}
+
+  defp exhausted?(%{limit: limit, used: used}), do: used >= limit
+  defp exhausted?(nil), do: false
+
+  # A window turns on a whole UTC second: `2026-12-01T00:00:00Z`.
+  defp window_bound(nil), do: nil
+
+  defp window_bound(ms),
+    do:
+      ms
+      |> DateTime.from_unix!(:millisecond)
+      |> DateTime.truncate(:second)
+      |> DateTime.to_iso8601()
+
+  defp usage_suspension(nil), do: nil
+
+  defp usage_suspension(%{mode: mode, reason: reason, since: since}),
+    do: %{mode: Atom.to_string(mode), reason: reason, since: iso8601(since)}
 
   # `rate` and `burst` always; the optional keys (`bytes_per_second`,
   # `burst_bytes`, `max_body_bytes`, `max_queue`, `max_queue_bytes`, `quota`,
