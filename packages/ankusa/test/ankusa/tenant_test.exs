@@ -44,7 +44,7 @@ defmodule Ankusa.TenantTest do
   end
 
   defmodule FleetStore do
-    @moduledoc "A fleet limiter store that only says which tenants' buckets were reset."
+    @moduledoc "A fleet limiter store that only says which tenants' buckets and quota counts were reset."
     @behaviour Ankusa.RateLimiter.Store
 
     def child_spec(opts),
@@ -64,7 +64,10 @@ defmodule Ankusa.TenantTest do
       do: {:ok, %{hooks: 0, bytes: 0, counted_since: nil}}
 
     @impl true
-    def quota_reset(_instance, _tenant, _window, _timeout_ms), do: :ok
+    def quota_reset(_instance, tenant, window, _timeout_ms) do
+      send(:tenant_test, {:fleet_quota_reset, tenant, window})
+      :ok
+    end
 
     @impl true
     def quota_announced(_instance, _tenant, _window, _threshold, _timeout_ms), do: :ok
@@ -861,7 +864,7 @@ defmodule Ankusa.TenantTest do
       assert {:ok, _} = SourceStore.get(inst, "globex", "orders")
     end
 
-    test "with fleet rate limits the tenant's fleet buckets are reset" do
+    test "with fleet rate limits the tenant's fleet buckets and quota counts are reset" do
       start_instance(
         rate_limits: %{scope: :fleet},
         fleet: %{store: {FleetStore, []}, timeout_ms: 20}
@@ -871,6 +874,10 @@ defmodule Ankusa.TenantTest do
         source!(inst, "acme", "billing", "permanent")
         erase!(inst, "acme")
         assert_received {:fleet_reset, "acme"}
+
+        # Today's, this month's and the manual count.
+        assert ["d" <> _, "m" <> _, "manual"] = windows = Ankusa.Edge.Quota.fleet_windows()
+        for window <- windows, do: assert_received({:fleet_quota_reset, "acme", ^window})
       end)
     end
   end

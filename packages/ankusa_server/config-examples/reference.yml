@@ -370,8 +370,9 @@ rate_limits:
   #                                  tenant's `hold` share of the quarantine
   #                                  pen and answers 202, until a release or a
   #                                  purge (429 quota_exceeded when it cannot be
-  #                                  held; needs wal.type disk or dual). Not
-  #                                  with `scope: fleet` (yet). A config reload
+  #                                  held; needs wal.type disk or dual). With
+  #                                  `scope: fleet` it is counted once for the
+  #                                  fleet, in `fleet.store`. A config reload
   #                                  that changes its numbers keeps the counts
   #                                  already made; a new `period` starts a new
   #                                  count. `warn_percent` (1 to 99, default

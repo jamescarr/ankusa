@@ -8,6 +8,10 @@ this project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The generated admin types: `UsageQuota.scope` is `node` or `fleet` (the
+  fleet's count, under `rate_limits.scope: fleet`), and `UsageQuota` gains
+  `degraded`, `true` when the fleet store could not answer and the node's own
+  count is shown.
 - The generated admin types: `listRateLimits` takes `limit`, `cursor` and
   `tenant`, and `RateLimits` gains `next_cursor` (the list is paged, 1 000
   tenants at most); `putRateLimits` (`PUT /v1/rate-limits`) sets or deletes up

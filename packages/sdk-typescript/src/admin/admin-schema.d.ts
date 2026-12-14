@@ -443,7 +443,10 @@ export interface paths {
          *     batchers, what is held for it in the quarantine pen's policy class
          *     against its share, and its suspension. Read from this node's memory:
          *     it writes no audit row, waits on no process, and may be polled. Every
-         *     number is this node's. Needs `rate_limits:read` and `tenant:<tenant>`.
+         *     number is this node's, but the quota's count under
+         *     `rate_limits.scope: fleet`: the fleet's, read from the fleet store in
+         *     one call (`quota.scope` says which, and `quota.degraded` that the store
+         *     could not answer). Needs `rate_limits:read` and `tenant:<tenant>`.
          */
         get: operations["getTenantUsage"];
         put?: never;
@@ -1130,8 +1133,9 @@ export interface components {
          *     either). `quota` is a period quota on top of the rate (ADR 0007): past
          *     it a verified hook is `429 quota_exceeded`, or held and answered `202`
          *     when its `on_exceed` is `quarantine`; under `rate_limits.scope: fleet`
-         *     a limit with a quota, and on a `wal.type: none` node one with
-         *     `on_exceed: quarantine`, is `400 invalid_rate_limit`. `hold` is the
+         *     it is counted once for every edge node, in the fleet store. On a
+         *     `wal.type: none` node a limit with `on_exceed: quarantine` is
+         *     `400 invalid_rate_limit`. `hold` is the
          *     tenant's share of the quarantine pen's policy class, the hooks held
          *     for it; a key it leaves out is the
          *     node's `quarantine.*` value. A limit replaces the one below it whole:
@@ -1246,7 +1250,8 @@ export interface components {
         };
         /**
          * @description Where one tenant stands on this node (ADR 0007 §8). Every count is this
-         *     node's: in a fleet, read every edge node.
+         *     node's, but the quota's under `rate_limits.scope: fleet`, which is the
+         *     fleet's (`quota.scope`): in a fleet, read every edge node.
          */
         TenantUsage: {
             tenant: string;
@@ -1310,10 +1315,15 @@ export interface components {
             /** @enum {string} */
             period: "day" | "month" | "manual";
             /**
-             * @description Where the count is kept. `node`: this node's own count.
+             * @description Where the count is kept. `node`: this node's own count. `fleet`: the fleet's, in the fleet store (`rate_limits.scope: fleet`).
              * @enum {string}
              */
-            scope: "node";
+            scope: "node" | "fleet";
+            /**
+             * @description Present, and `true`, when the quota is counted in the fleet store and the store could not answer: `scope` is `node` and the count is this node's own, which holds only what it admitted alone.
+             * @enum {boolean}
+             */
+            degraded?: true;
             /**
              * Format: date-time
              * @description When the window began, UTC; `null` for `manual`.

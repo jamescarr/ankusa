@@ -9,6 +9,9 @@ own ([`docs/releasing.md`](../../docs/releasing.md)).
 
 ### Added
 
+- A limit's `quota` loads under `rate_limits.scope: fleet`, where core counts
+  it once for the fleet in `fleet.store`; `check-config` no longer refuses the
+  combination.
 - A limit's `quota` takes `warn_percent` (an integer from 1 to 99, default
   80): the share of a capped dimension at which the tenant's usage reads
   `warning` and, with `lifecycle.sinks`, the event

@@ -1179,8 +1179,10 @@ defmodule Ankusa.Admin.Router do
 
   # ── tenant usage ────────────────────────────────────────────────────────────
 
-  # ADR 0007 §8's body, from this node's ETS tables and config only: no process
-  # is called and nothing is audited, so a control plane may poll it.
+  # ADR 0007 §8's body, from this node's ETS tables and config: no process is
+  # called and nothing is audited, so a control plane may poll it. Under
+  # `rate_limits.scope: :fleet` the quota's count is the fleet store's, one
+  # store call (`Ankusa.Edge.Quota.usage/3`).
   defp usage_get(conn, tenant) do
     if valid_identity?(tenant) do
       instance = instance(conn)
@@ -1208,15 +1210,18 @@ defmodule Ankusa.Admin.Router do
     hooks = usage_count(Map.get(quota, :hooks), usage.hooks)
     bytes = usage_count(Map.get(quota, :bytes), usage.bytes)
 
-    %{
+    body = %{
       period: Atom.to_string(usage.period),
-      scope: "node",
+      scope: Atom.to_string(usage.scope),
       window_start: window_bound(usage.window_start),
       resets_at: window_bound(usage.resets_at),
       hooks: hooks,
       bytes: bytes,
       state: usage_state(quota, usage, [hooks, bytes])
     }
+
+    # The fleet store could not answer: this node's own count stands in.
+    if usage.degraded, do: Map.put(body, :degraded, true), else: body
   end
 
   defp usage_quota(_instance, _tenant, _no_quota), do: nil

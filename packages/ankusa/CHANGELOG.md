@@ -13,6 +13,27 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 
 ### Added
 
+- **A quota is counted once for a fleet: `rate_limits.scope: fleet`** (ADR
+  0007 §10). A limit with a `quota` now boots, and an override with one is
+  accepted, under fleet scope, where the quota is counted in `fleet.store`
+  inside the hook's one store call, after the rate buckets and before the
+  dedupe claim: N edge nodes admit the quota once between them. A hook whose
+  commit fails is given back to the store (best effort, one call inside
+  `fleet.timeout_ms`). `GET /v1/tenants/{tenant}/usage` reads the fleet's
+  count (`"scope": "fleet"`) and `POST /v1/tenants/{tenant}/quota/reset`
+  clears it from any node (`quota.reset`'s `detail` gains `"scope": "fleet"`;
+  `503 store_unavailable` when the store cannot answer). `quota_warning` and
+  `quota_exceeded` are announced once for the fleet by the node whose hook took
+  the store's lease, whose audit row carries the store's count; a node that
+  fails before confirming leaves the next hook past the threshold, on any
+  node, to announce it once the 30 s lease runs out. When the store cannot
+  answer, each node counts alone (`ankusa_fleet_fallback_total{kind="quota"}`)
+  and the usage read says `"scope": "node"` and `"degraded": true`. A tenant
+  erase also deletes the tenant's fleet counts of the current day, month and
+  `manual` window. New in Elixir: `Ankusa.Edge.RateLimiter.fleet_quota/3` and
+  `Ankusa.Edge.Fleet.forget_tenant/2`; `Ankusa.Edge.Quota.usage/3` gains
+  `scope` and `degraded`. `packages/ankusa_redis/bench/fleet_quota_drill.exs`
+  proves it with two nodes against a real Redis.
 - **`PUT /v1/rate-limits`: many tenants' overrides in one write** (ADR 0007
   §8; `rate_limits:write` and `tenant:*`, `:edge` role). The body is
   `{"tenants": {"<tenant>": {limit} | null, …}}`, at most 1 000 tenants and
@@ -219,9 +240,8 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
   and required: `quota_refund/3`, `quota_usage/4`, `quota_reset/4` and
   `quota_announced/5`. **A fleet store written outside this repository has to
   follow:** implement `hit/5` and the four callbacks (`ankusa_redis` does).
-  Core still passes `nil` (`Ankusa.Edge.Fleet`), so nothing a node answers
-  changes yet, and a quota under `rate_limits.scope: :fleet` is still refused
-  at boot.
+  `Ankusa.Edge.Fleet` passes a tenant's quota under `rate_limits.scope:
+  :fleet` (see Added).
 - **The quarantine pen's gauge reads counters, and a purge no longer holds up
   its writes.** `Ankusa.Edge.Quarantine.held/1` (what the
   `ankusa_quarantine_*` gauges read every `admin.gauge_interval_ms`) answers
@@ -272,8 +292,7 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
   takes `quota`** (ADR 0007 §1, §7). `{"rate": 500, "burst": 1000, "quota":
   {"period": "month", "hooks": 100000}}` sets a tenant's whole plan; the
   `PUT`, `GET /v1/tenants/{tenant}/rate-limit` and `GET /v1/rate-limits` show
-  it, and a bad quota is `400 invalid_rate_limit` with ADR 0007's message
-  (under `rate_limits.scope: fleet` any quota is). The override and its quota
+  it, and a bad quota is `400 invalid_rate_limit` with ADR 0007's message. The override and its quota
   survive a restart, and so does the count. The quota is stored in a new
   additive key family, `p:<tenant>` (`tenant_policy`), beside the override's
   `r:<tenant>` row, which keeps only the rate keys: a node rolled back to a
@@ -284,8 +303,8 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 - **A period quota on a configured tenant limit, enforced at ingest: `429
   quota_exceeded`** (ADR 0007 §1, §2, §4). `rate_limits.default` and
   `rate_limits.tenants.<t>` may carry `quota: %{period: :day | :month |
-  :manual, hooks: n, bytes: n}`, checked at boot with ADR 0007's messages and
-  refused under `rate_limits.scope: :fleet`. Once the rate buckets admit a
+  :manual, hooks: n, bytes: n}`, checked at boot with ADR 0007's messages.
+  Once the rate buckets admit a
   verified hook a sink selects, it is charged to the tenant's count on this
   node; past the quota it is `429 {"error":"quota_exceeded"}` with a
   `Retry-After` of the window's end plus the tenant's spread (an hour for

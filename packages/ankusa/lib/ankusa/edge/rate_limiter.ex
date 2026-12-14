@@ -51,7 +51,8 @@ defmodule Ankusa.Edge.RateLimiter do
       share and answered `202` under `on_exceed: :quarantine`
       (`Ankusa.Edge.Hold`), which needs `wal: :disk` or `:dual`. A config limit
       and an override may carry one (in JSON, `{"period": "day", "hooks": 3,
-      "on_exceed": "quarantine"}`), but not under `rate_limits.scope: :fleet`.
+      "on_exceed": "quarantine"}`). Under `rate_limits.scope: :fleet` the
+      fleet store counts it, once for every edge node (`fleet_quota/3`).
     * `hold` — the tenant's share of the quarantine pen's policy class (ADR
       0007 §1, §5): `%{max_hooks: pos_integer, max_bytes: pos_integer, days:
       1..365, rate: number, burst: pos_integer}`, each optional. A key left out
@@ -114,9 +115,10 @@ defmodule Ankusa.Edge.RateLimiter do
   The tables live on the edge node and nowhere else: with the default
   `rate_limits.scope: :node` a fleet of N edge nodes admits up to N × the limit,
   and an override set against one node's admin port is that node's alone.
-  `rate_limits.scope: :fleet` moves the tenant's buckets (hooks and bytes) into
-  `fleet.store` (`Ankusa.Edge.Fleet`, `fleet_charges/3`), so the fleet admits one
-  limit; this node's buckets then only answer when the store cannot. The override
+  `rate_limits.scope: :fleet` moves the tenant's buckets (hooks and bytes) and
+  its quota's count into `fleet.store` (`Ankusa.Edge.Fleet`, `fleet_charges/3`,
+  `fleet_quota/3`), so the fleet admits one limit and counts one quota; this
+  node's buckets and count then only answer when the store cannot. The override
   is still read from this node (set it on every node), and `per_ip`, `node` and
   `sources` stay per node under either scope: they protect this node's CPU, they
   are not a quota. Per-tenant queue limits cover the group-commit batcher
@@ -587,12 +589,8 @@ defmodule Ankusa.Edge.RateLimiter do
   defp hold_rule(:rate), do: "must be a positive number"
   defp hold_rule(_key), do: "must be an integer of at least 1"
 
-  # What the node a limit runs on must offer. Each node counts its own quota; a
-  # fleet has none until the fleet store counts it (FLT-2). A hold needs a queue
-  # writer to release it through, and `wal: :none` runs none (ADR 0007 §5).
-  defp check_node(%{quota: _}, %Config{rate_limits: %{scope: :fleet}}),
-    do: {:error, "quota is not supported with rate_limits.scope: fleet"}
-
+  # What the node a limit runs on must offer. A hold needs a queue writer to
+  # release it through, and `wal: :none` runs none (ADR 0007 §5).
   defp check_node(%{quota: %{on_exceed: :quarantine}}, %Config{wal: :none}),
     do: {:error, "quota.on_exceed: quarantine needs wal.type disk or dual"}
 
@@ -948,6 +946,25 @@ defmodule Ankusa.Edge.RateLimiter do
           _ ->
             [hooks]
         end
+    end
+  end
+
+  @doc """
+  The quota charge `Ankusa.Edge.Fleet` sends the fleet store with one hook of
+  `bytes` body bytes (`c:Ankusa.RateLimiter.Store.hit/5`, ADR 0007 §10), with
+  the quota it was built from: one hook and its bytes against the count of the
+  current window of the tenant's quota. `nil` when the effective limit has no
+  quota. Reads the effective limit on this node and charges nothing.
+  """
+  @spec fleet_quota(atom(), String.t(), non_neg_integer()) ::
+          {Ankusa.RateLimiter.Store.quota_charge(), Ankusa.Edge.Quota.quota()} | nil
+  def fleet_quota(instance, tenant_id, bytes) do
+    case effective(instance, tenant_id) do
+      {%{quota: quota}, _source} ->
+        {Ankusa.Edge.Quota.fleet_charge(tenant_id, quota, bytes), quota}
+
+      _no_quota ->
+        nil
     end
   end
 
@@ -1736,10 +1753,9 @@ defmodule Ankusa.Edge.RateLimiter do
   end
 
   # The `p:` row's keys over the `r:` row's. A quota or hold this node cannot
-  # take (a row that is not a JSON object, a value this release does not know, a
-  # quota under `rate_limits.scope: :fleet`, `on_exceed: quarantine` under
-  # `wal: :none`) is skipped with a warning and the rate keys still apply: they
-  # are a whole override on their own.
+  # take (a row that is not a JSON object, a value this release does not know,
+  # `on_exceed: quarantine` under `wal: :none`) is skipped with a warning and the
+  # rate keys still apply: they are a whole override on their own.
   defp with_policy(limit, _attrs, {:ok, policy}, _tenant, _config) when policy == %{},
     do: limit
 

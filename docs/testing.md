@@ -493,15 +493,13 @@ The always-on tests cover:
   quota counts body bytes; a forged hook and a duplicate spend nothing; a hook
   refused by its queue share after the charge is given back; the count
   survives a restart; a `manual` quota asks for an hour; every malformed quota
-  refuses the boot with ADR 0007's message, as does a quota under
-  `rate_limits.scope: fleet`. An override carries one too: it is enforced at
+  refuses the boot with ADR 0007's message. An override carries one too: it is enforced at
   ingest and survives a restart with its count; its `r:` row holds only the
   rate keys 0.8 parses (frozen in the test) and its quota is the `p:` row,
   deleted by a later override without one and by a `DELETE`; a `p:` row with
   no `r:` row is skipped at boot with a warning, and one this release cannot
   take is skipped while the rate keys still apply; a bad JSON quota answers
-  ADR 0007's message; and an override with a quota is refused under
-  `rate_limits.scope: fleet`. Past the quota under `on_exceed: quarantine`,
+  ADR 0007's message. Past the quota under `on_exceed: quarantine`,
   six hooks against `hooks: 3` and a share of two are `201, 201, 201, 202,
   202, 429` (the `202`s say `quarantined` and `quota_exceeded`, the `429` has
   the quota's `Retry-After`), the share holds two, the store three, the
@@ -518,7 +516,8 @@ The always-on tests cover:
   quota while the `r:` row keeps 0.8's rate keys; the hold and its share
   surviving a restart; a stored hold this release cannot take skipped while
   the rate keys still apply; and a hold allowed under `rate_limits.scope:
-  fleet`.
+  fleet`, where a quota boots too and an override's quota is the charge
+  `fleet_quota/3` sends the fleet store (day, month and manual windows).
   `edge_fleet_test.exs` gives the charge back to a hook the fleet's dedupe
   claim refuses (a duplicate, or a key in flight on another node).
   The quota counter (`edge_quota_test.exs`): UTC day and month windows across a
@@ -1202,8 +1201,8 @@ the node's own `429`, never a `5xx`, the breaker opens and
 `ankusa_fleet_limiter_degraded` reads `1`, and the half-open probe closes it; and
 a forwarder that delays every reply 500 ms, where the ack p99 over 200 hooks
 stays under 150 ms and the breaker is open. A flushed script cache is answered
-with `EVAL`. **`fleet quota`** calls the store module directly (core passes no
-quota until FLT-2): three hits admitted under `hooks: 3`, then the refusal that
+with `EVAL`. **`fleet quota`** calls the store module directly: three hits
+admitted under `hooks: 3`, then the refusal that
 takes the announcement's lease and one that does not; a lease that runs out is
 taken again and `quota_announced` ends it, for the refusal and for the warning,
 which exactly one hit is answered; the byte cap, and a first hook bigger than
@@ -1216,6 +1215,15 @@ no count; 50 concurrent hits against `hooks: 20` admit exactly 20. The
 stub-store counterpart, which needs no Redis,
 is core's `edge_fleet_test.exs`: one store call per hook, the two-phase claim,
 the breaker's open, half-open and failed-probe transitions, and the fallback.
+Its fleet quota cases: the quota's charge rides in the hook's one call and the
+store's count answers (the node counts nothing); two nodes on one store count
+one quota; each crossing is announced once by the node that took its lease and
+then confirmed, as an audit row of the store's count with lifecycle events on;
+a crossing whose count cannot be read writes nothing and confirms nothing; a
+hook whose commit fails is refunded; a reset clears the store's count with one
+`quota.reset` row and is `store_unavailable` with the store down; and with the
+store down the node's own count answers, `kind: :quota` is counted as a
+fallback and the usage read says `degraded`.
 
 `packages/ankusa_redis/bench/quota_store_drill.exs` is the same contract as one
 self-asserting script (ADR 0007 §10, FLT-1's proof): on a fresh namespace of the
@@ -1226,6 +1234,26 @@ with no quota still costs one `EVALSHA` (`INFO commandstats`), or prints
 ```sh
 cd packages/ankusa_redis && docker compose up -d --wait && \
   MIX_ENV=test mix run bench/quota_store_drill.exs; docker compose down -v
+```
+
+`packages/ankusa_redis/bench/fleet_quota_drill.exs` is core's side of it (FLT-2's
+proof): two edge nodes in one VM on one namespace, each reaching the compose
+Redis through a TCP relay the drill owns, each with a lifecycle sink that
+records, everything through the real routers. Eight hooks of `quota: {period:
+day, hooks: 5}` sent alternately are five `201` and three `429
+quota_exceeded`, announced as one `io.ankusa.tenant.quota_exceeded` for the
+fleet; the second node's usage read says `used: 5` and `scope: fleet`; a hook
+is one `EVALSHA` with a quota and without one; a refusal's lease its node never
+confirms is announced by the next refusal after it runs out; a reset through
+the second node lets the first admit again, and the next count's refusal is a
+second announcement with a later `data.counted_since`; with the relay killed
+each node answers from its own count, `ankusa_fleet_fallback_total{kind="quota"}`
+grows and the usage read says `"degraded": true`. It prints `PASS fleet_quota:
+…`, or `FAIL fleet_quota: <why>` and exits 1:
+
+```sh
+cd packages/ankusa_redis && docker compose up -d --wait && \
+  MIX_ENV=test mix run bench/fleet_quota_drill.exs; docker compose down -v
 ```
 
 `test/ankusa/sink/redis_test.exs` (6 tests) covers `Ankusa.Sink.Redis` against
