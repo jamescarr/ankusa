@@ -349,7 +349,8 @@ defmodule Ankusa.ConfigTest do
                per_ip: nil,
                node: nil,
                sources: %{default: %{bytes_per_second: 100_000_000}},
-               scope: :node
+               scope: :node,
+               overrides: :node
              }
     end
 

@@ -1,7 +1,8 @@
 defmodule Ankusa.RateLimiter.Store do
   @moduledoc """
-  A shared store for the tenant quota and the provider-event claim, behind
-  `rate_limits.scope: :fleet` and `dedupe.scope: :fleet` (`fleet.store`).
+  A shared store for the tenant quota, the provider-event claim and the
+  runtime overrides and suspensions, behind `rate_limits.scope: :fleet`,
+  `dedupe.scope: :fleet` and `rate_limits.overrides: :fleet` (`fleet.store`).
 
   The default scope, `:node`, needs none: `Ankusa.Edge.RateLimiter` keeps its
   buckets in this node's ETS, and the queue writer keeps its dedupe index in the
@@ -50,6 +51,28 @@ defmodule Ankusa.RateLimiter.Store do
   a duplicate answer is a `2xx`, and a `2xx` for a hook nobody stored is a lost
   webhook. A node that dies holding a claim leaves it to expire after
   `fleet.pending_ttl_ms`.
+
+  ## Overrides and suspensions
+
+  Under `rate_limits.overrides: :fleet` the store also keeps every tenant's
+  runtime override and suspension (ADR 0007 §10), through five optional
+  callbacks: `c:policy_put_many/3`, `c:policy_changes/4`, `c:policy_load/3`,
+  `c:policy_import/3` and `c:policy_forget/3`. A store that does not implement
+  them cannot be used for that key (`Ankusa.Edge.RateLimiter.validate_config!/1`
+  checks for `policy_put_many/3`).
+
+  A tenant's **record** is the JSON of `{"limit": {…} | null, "suspension":
+  {…} | null}`; the store keeps it as it is given and never reads it. Every
+  change of a tenant's record (a write, a delete, an import) takes a
+  **version**: a positive integer no two changes share, higher than every
+  version handed out before, even after the store lost its data. A store that
+  lost its data is told apart by its **store id**, a binary it keeps for as long
+  as it keeps its data. A delete leaves the tenant's version behind (with no
+  record) so `c:policy_changes/4` can report it; `c:policy_forget/3` removes
+  that too.
+
+  Every edge node mirrors the records (`Ankusa.Edge.PolicySync`): one full
+  `c:policy_load/3` at boot, then `c:policy_changes/4` every second.
 
   ## Failure is a value
 
@@ -106,6 +129,19 @@ defmodule Ankusa.RateLimiter.Store do
           bytes: non_neg_integer(),
           counted_since: integer() | nil
         }
+
+  @typedoc """
+  A tenant's override and suspension as the store keeps them: the JSON of
+  `{"limit": {…} | null, "suspension": {…} | null}` (see "Overrides and
+  suspensions").
+  """
+  @type policy_record :: String.t()
+
+  @typedoc "The version of one change to a tenant's record: unique, and above every earlier one."
+  @type policy_version :: pos_integer()
+
+  @typedoc "What the store keeps for as long as it keeps its data: another id means it lost it."
+  @type store_id :: binary()
 
   @type result ::
           :ok
@@ -187,4 +223,64 @@ defmodule Ankusa.RateLimiter.Store do
   @doc "Forget `tenant`'s buckets (a limit override changed), best effort."
   @callback reset(instance :: atom(), tenant :: String.t(), timeout_ms :: pos_integer()) ::
               :ok | {:error, term()}
+
+  @doc """
+  Set (`json`) or delete (`nil`) the records of up to 1 000 tenants, all of
+  them or none, and answer one version per entry, in order: each entry is a
+  change of its own.
+  """
+  @callback policy_put_many(
+              instance :: atom(),
+              entries :: [{tenant :: String.t(), policy_record() | nil}],
+              timeout_ms :: pos_integer()
+            ) :: {:ok, [policy_version()]} | {:error, term()}
+
+  @doc """
+  The tenants whose last change is above `since`, lowest version first, at most
+  `limit` of them: each with its record (`nil` when that change deleted it) and
+  the version of that change, and the store's id.
+  """
+  @callback policy_changes(
+              instance :: atom(),
+              since :: non_neg_integer(),
+              limit :: pos_integer(),
+              timeout_ms :: pos_integer()
+            ) ::
+              {:ok, store_id(), [{String.t(), policy_record() | nil, policy_version()}]}
+              | {:error, term()}
+
+  @doc """
+  One page of a scan of every record the store holds, from `cursor` (`nil`
+  starts it), with each record's version and the cursor of the next page
+  (`:done` after the last). The first page (`cursor: nil`) also answers the
+  store's id and its version as they were *before* the scan began: a change made
+  during the scan may or may not be in it, and is above that version, so the
+  changes read from it after the scan see it. The caller takes both from the
+  first page and ignores a later page's.
+  """
+  @callback policy_load(instance :: atom(), cursor :: term() | nil, timeout_ms :: pos_integer()) ::
+              {:ok, store_id(), [{String.t(), policy_record(), policy_version()}], term() | :done,
+               non_neg_integer()}
+              | {:error, term()}
+
+  @doc """
+  Set the records of up to 1 000 tenants where the store holds none, each with
+  a version of its own; answers how many it set. A node offers its own copy
+  with it when it meets a store it has not followed before.
+  """
+  @callback policy_import(
+              instance :: atom(),
+              entries :: [{tenant :: String.t(), policy_record()}],
+              timeout_ms :: pos_integer()
+            ) :: {:ok, non_neg_integer()} | {:error, term()}
+
+  @doc "Remove every trace of `tenant`: its record and its version (a tenant erase)."
+  @callback policy_forget(instance :: atom(), tenant :: String.t(), timeout_ms :: pos_integer()) ::
+              :ok | {:error, term()}
+
+  @optional_callbacks policy_put_many: 3,
+                      policy_changes: 4,
+                      policy_load: 3,
+                      policy_import: 3,
+                      policy_forget: 3
 end

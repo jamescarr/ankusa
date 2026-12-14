@@ -265,7 +265,17 @@ it. `ankusa_fleet_fallback_total{kind="quota"}` counts those hooks, the usage
 read says `"scope": "node"` and `"degraded": true`, and a reset is
 `503 store_unavailable`
 ([runbook](https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/fleet-limiter.md)).
-Overrides and suspensions are still each node's.
+
+Overrides and suspensions are each node's unless `rate_limits.overrides:
+fleet` (Elixir config for now; the Redis store and the YAML key come next).
+With it every tenant's override and suspension is one record in
+`fleet.store`, and a control plane sets a tenant's plan, or suspends it,
+with one call to any node: the store takes the write first (`503
+store_unavailable` and nothing changed when it cannot), and every other edge
+node has it about a second later. A node that boots while the store is down
+serves the overrides it last knew (`ankusa_fleet_limiter_degraded{kind="policy"}`
+is 1), and a store that lost its data is filled again from the nodes'
+copies. See [Fleet scope](https://github.com/jamescarr/ankusa/blob/main/docs/configuration.md#fleet-scope).
 
 ### Telling the product: lifecycle events
 
@@ -377,7 +387,8 @@ buckets are reset; a tenant whose limit is already the one sent counts as
 `unchanged`. The call needs `rate_limits:write` and `tenant:*`. To read the
 limits back, page `GET /v1/rate-limits` with `limit` and `cursor` until
 `next_cursor` is `null`. Like every override, the write is this node's: in a
-fleet, send it to every edge node.
+fleet, send it to every edge node, or share the overrides with
+`rate_limits.overrides: :fleet` (see [In a fleet](#in-a-fleet)).
 
 ### Billing cycles that are not calendar months
 
@@ -503,7 +514,9 @@ suspended is `404 not_suspended`.
 The suspension is stored with the tenant's rate-limit override, in its
 `p:<tenant>` row, so it survives a restart, and an erase lifts it. Like an
 override it is this node's: in a fleet, suspend the tenant on every edge
-node. `ankusa_tenants_suspended` is how many tenants a node has suspended,
+node, or share suspensions with `rate_limits.overrides: fleet` ([In a
+fleet](#in-a-fleet)), where its `revision` is the fleet store's version of the
+write. `ankusa_tenants_suspended` is how many tenants a node has suspended,
 and its refusals are `ankusa_ingest_requests_total{outcome="tenant_suspended"}`.
 
 ## Reading a tenant's usage
@@ -618,8 +631,13 @@ quota counts of the current day, the current month and `manual` are deleted
 too (an older day's count expires within two days); its fleet dedupe claims in
 Redis (`dedupe.scope: fleet`) are not
 removed, they expire on their own TTL (Redis has no prefix delete to take them
-by). The sources and routes of a Redis source or route store are erased,
-because they go through the same store API. Proof:
+by). With `rate_limits.overrides: fleet` its override and suspension are
+deleted through the fleet store and its record there is removed, so no node
+mirrors it again; each node drops its own copy when it runs the erase, so
+erase the tenant on every edge node as before (a node that has not keeps its
+copy until it restarts). The
+sources and routes of a Redis source or route store are erased, because they
+go through the same store API. Proof:
 `test/ankusa/tenant_test.exs` (`erase leaves no trace`, `resumes after kill -9`,
 `a running attempt cannot put a row back`).
 

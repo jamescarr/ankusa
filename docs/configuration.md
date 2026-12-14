@@ -1132,8 +1132,9 @@ curl -X POST http://127.0.0.1:4002/v1/config/reload \
 
 and applies the keys that may change while it runs: `log` (`level` and `format`,
 and only when the file's value changed: a level set with `PUT /v1/log-level`
-survives a reload that does not touch `log`), `rate_limits` (all but `scope`;
-a tenant's `quota` included, and the counts already made are kept),
+survives a reload that does not touch `log`), `rate_limits` (all but `scope`
+and `overrides`; a tenant's `quota` included, and the counts already made are
+kept),
 static `sources` (a rotated secret, an added or removed source), the `routes`
 seed, `dispatch.concurrency`, `dispatch.sink_concurrency`, `dispatch.tenants`,
 `metrics.detail` (the metric definitions are rebuilt, so their counters restart
@@ -1476,6 +1477,7 @@ The gateway's listener keys are not core's: `Ankusa.Gateway.Config.new/2`
 | `rate_limits.per_ip`, `rate_limits.node` | `nil`, `nil` | `%{rate: hooks_per_second, burst: hooks}` charged before the body is read: per client address (`routes.trusted_proxies` decides whose `X-Forwarded-For` counts; an IPv6 address is its `/64`) and for the whole node. Over it: `429 ip_rate_limited` / `429 node_rate_limited`. `nil` is off. |
 | `rate_limits.sources` | `%{default: %{bytes_per_second: 100_000_000}}` | Body bytes per second for each source, charged before the body is read with its declared `Content-Length` (a body with none is charged when read): `429 source_rate_limited`. `%{default: %{bytes_per_second: n, burst_bytes: n}}` (`burst_bytes` defaults to one second's worth); `%{default: nil}` switches it off. CPU protection, not a quota. |
 | `rate_limits.scope` | `:node` | `:node` or `:fleet`. Where the tenant quota (`default`, `tenants`: hooks and bytes per second, and a limit's period `quota`) is counted. `:fleet` shares one bucket per tenant, and one count of its period quota, across every edge node through `fleet.store`; `per_ip`, `node` and `sources` stay per node. Needs `fleet.store`. See [Fleet scope](#fleet-scope). |
+| `rate_limits.overrides` | `:node` | `:node` or `:fleet`. Where the runtime overrides and suspensions (admin API) live: `:node` in this node's store, `:fleet` in `fleet.store`, mirrored on every edge node about a second after a write. Needs a `fleet.store` that implements the policy callbacks of `Ankusa.RateLimiter.Store` (`rate_limits.overrides: :fleet needs a fleet.store that implements the policy callbacks of Ankusa.RateLimiter.Store` otherwise). Not reloadable. Elixir config only for now: the YAML key and the Redis store come with ADR 0007's FLT-5. See [Fleet scope](#fleet-scope). |
 | `dedupe.scope` | `:node` | `:node` or `:fleet`. `:fleet` claims a source's provider event key in `fleet.store` before the commit, so a retry on another node is `201 duplicate` (the first hook's id) or `409 dedupe_pending`, never a second hook. Needs `fleet.store`. See [Fleet scope](#fleet-scope). |
 | `dedupe.max_entries` | `100_000_000` | The most live dedupe keys the node's index holds (about 200 B of disk each). A hook whose key would be a new one past it is refused with `503 dedupe_quota` and `Retry-After: 60` (`outcome="dedupe_quota"` on `ankusa_ingest_requests_total`); it is never stored without its key. Keys expire on their own after the source's ttl (72 h by default), swept by `Ankusa.Queue.DedupeSweeper`; `ankusa_dedupe_keys` is the live count. An integer ≥ 1. Per node. |
 | `dedupe.max_entries_per_tenant` | `30_000_000` | The same bound for one tenant, so one tenant cannot fill the node's share: a tenant at 100 hooks/s with the 72 h ttl holds about 26 M keys. An integer ≥ 1. |
@@ -2241,11 +2243,13 @@ tenant's limit whole. An override lives on **the node that accepted it** and is
 persisted in this node's store (its rate keys in one key per tenant, its quota
 and hold in another), the same node-local model as
 `source_store.type: persistent`'s API-managed sources — put durable limits in
-the config. `PUT` and `DELETE` reset that tenant's buckets, so a raised limit
-is not held back by the old limit's accumulated debt; a `PUT` of the limit the
-tenant already has changes nothing at all (no store write, no audit row, no
-reset), so a control plane may reconcile on a timer. There is no "unlimited"
-value: to exempt a tenant from a `default`, give it a high limit of its own.
+the config, or share the overrides with `rate_limits.overrides: :fleet` (see
+[Fleet scope](#fleet-scope)). `PUT` and `DELETE` reset that tenant's buckets,
+so a raised limit is not held back by the old limit's accumulated debt; a `PUT`
+of the limit the tenant already has changes nothing at all (no store write, no
+audit row, no reset), so a control plane may reconcile on a timer. There is no
+"unlimited" value: to exempt a tenant from a `default`, give it a high limit of
+its own.
 
 `GET /v1/rate-limits` is paged: at most `limit` tenants (1 000, also the
 default) in tenant id order, the configured ones and the overrides together,
@@ -2295,10 +2299,11 @@ fleet:
 With it, two nodes enforce one tenant's `10` hooks per second *combined*, and the
 same event posted to each node is one hook. Nodes share a bucket and a dedupe
 window only on the same `namespace`, and the limit each applies is the one in its
-own config (and its own runtime override: set an override on every node; a `PUT`
-or `DELETE` resets that tenant's fleet bucket). `per_ip`, `node` and `sources` are
-CPU protection for one node and stay per node: a flood is refused before the body
-is read and must not cost Redis a round trip.
+own config (and its own runtime override, unless `rate_limits.overrides: :fleet`
+shares those too, below; a `PUT` or `DELETE` resets that tenant's fleet bucket).
+`per_ip`, `node` and `sources` are CPU protection for one node and stay per
+node: a flood is refused before the body is read and must not cost Redis a
+round trip.
 
 **One round trip.** A hook costs one store call: the tenant's charges, its
 period quota's charge and the dedupe claim are one script (`EVALSHA`, with
@@ -2321,6 +2326,46 @@ warning or the cap takes it in the script, announces it, then tells Redis; a
 node that dies or fails in between leaves it to be announced by the next hook
 past it, on any node, 30 s later. The pen that holds a hook past an `on_exceed:
 quarantine` quota stays per node.
+
+**Overrides and suspensions are shared** with `rate_limits.overrides: :fleet`
+(Elixir config for now; the Redis store and the YAML key are ADR 0007's FLT-5).
+Every tenant's runtime override and suspension is then one record in
+`fleet.store`, and a control plane makes one call to any node instead of one
+to each:
+
+- A write (`PUT`/`DELETE …/rate-limit`, `PUT /v1/rate-limits`,
+  `PUT`/`DELETE …/suspension`) goes to the store first, within 1 s, then to
+  the node's own tables and its audit row. A write the store does not take is
+  `503 store_unavailable`: nothing changed on any node and no audit row is
+  written. A suspension's `revision` is the store's version of its write, so
+  revisions keep rising whichever node a write went through.
+- Every edge node reads the changes every second, a page of 1 000 at a time
+  until it has them all, so a write made on one node is in force on the others
+  about a second later, a burst of bulk writes included. A node that a change
+  reaches resets the tenant's buckets, as the node that took it did.
+- A node keeps what it mirrors in its own store as a cache. At boot it serves
+  that cache and loads the whole store before its listener opens, for at most
+  10 s; a store that does not answer leaves the cache in force,
+  `ankusa_fleet_limiter_degraded{kind="policy"}` at 1, and the load retried
+  every second.
+- A node that meets a store it has not followed (the key was just switched on,
+  or the store lost its data and came back with another id) first offers it its
+  own overrides and suspensions, which the store takes only for tenants it has
+  none for. A deployment that turns the key on keeps its overrides, and a store
+  that lost its data is filled again from the nodes' caches; an override
+  deleted just before the loss can come back from a node that had not yet
+  seen the delete. With the store it followed, a node's boot drops what the
+  store no longer holds.
+- A tenant's record (its limit and its suspension) is written whole, from the
+  writing node's own copy: a change to the same tenant made on another node
+  in the last second or so, which this node has not read yet, is undone by
+  its write (the later write wins). Send a tenant's writes to one node, or a
+  second apart.
+- A tenant erase deletes the tenant's override and suspension through the
+  store and then removes its record there; a node that has not read the
+  delete by then keeps the tenant's copy until it runs the erase itself (an
+  erase is per node, as before) or restarts.
+- The key is not reloadable: a node keeps the value it booted with.
 
 **The claim is two-phase.** The key is claimed *pending* ahead of the commit and
 promoted to *committed* (with the hook's id, for the source's `dedupe.ttl_ms`)
