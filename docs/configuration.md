@@ -2068,7 +2068,9 @@ window turns, and 3 600 for a `:manual` quota. Each refusal is counted on
 node's (`Ankusa.Edge.Quota`), checkpointed to its store every second and on
 stop, so it survives a restart; a quota is refused at boot under
 `rate_limits.scope: fleet`, and a runtime override cannot carry one yet
-(`400 invalid_rate_limit`, `unknown field "quota"`).
+(`400 invalid_rate_limit`, `unknown field "quota"`). An override still replaces
+the tenant's limit whole, so until it can carry one, putting an override on a
+tenant whose configured limit has a quota leaves that tenant without a quota.
 
 The checks cost one ETS compare-and-swap per bucket per request, and a denial
 writes nothing; the `[:ankusa, :rate_limit, :rejected]` event and its
