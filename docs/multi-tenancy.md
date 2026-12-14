@@ -276,6 +276,31 @@ keep that to itself gives tenants no `rate_limits:write`. A tenant whose limit
 carries no quota answers `409 no_quota`. The count, and so the reset, is this
 node's: in a fleet, reset it on every edge node.
 
+### How much is held, and for how long
+
+A plan that must not lose hooks past its quota will have them held for the
+tenant instead of refused, in its own share of the quarantine pen, until the
+control plane releases or purges them, or until they are older than the
+plan's hold period. Plans differ in how much they hold and for how long, so
+the numbers sit on the tenant's limit beside its quota, as `hold`:
+
+```json
+{"rate": 500, "burst": 1000,
+ "quota": {"period": "month", "hooks": 100000},
+ "hold": {"max_hooks": 100000, "days": 30}}
+```
+
+`max_hooks` and `max_bytes` are how much the tenant may have held at once,
+`days` how long a held hook is kept, and `rate` and `burst` how fast its holds
+may be written, so a tenant flooding past its quota cannot take the pen's disk
+from the others. Each key is optional, and one left out is the node's
+(`quarantine.hold_max_hooks`, `hold_max_bytes`, `retention_days`, `hold_rate`
+and `hold_burst`: 10 000 hooks, 64 MiB, 14 days, 20 a second after a burst of
+100), so `rate_limits.default` with no `hold` gives every tenant the node's
+share. The share is per node, like the pen. Holding itself arrives with the
+quota's `on_exceed: quarantine`; the keys, their checks and the `400` messages
+are in [`configuration.md#rate-limits`](configuration.md#rate-limits).
+
 ## Routes are owned by a tenant and bound to a source
 
 With route management on (`routes.enabled`), the route that admitted a request

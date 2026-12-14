@@ -1778,14 +1778,17 @@ class, so tenants past their quotas cannot take the room a bad secret rotation
 needs, and a forged flood cannot take theirs. A hold is refused, in this
 order, by:
 
-1. the tenant's share, `quarantine.hold_max_hooks` (default 10 000) and
-   `quarantine.hold_max_bytes` (default 64 MiB). A hook bigger than the share's
-   bytes on its own is held when the tenant holds nothing, as in the batchers;
-2. the tenant's write bucket: `quarantine.hold_burst` (default 100) holds back
-   to back, refilled `quarantine.hold_rate` (default 20) a second. A tenant
-   flooding past its quota writes to the pen at that rate and no faster,
-   whatever its own `rate` limit is, so it cannot take the pen's disk write
-   from the other tenants or the verification class;
+1. the tenant's share, its limit's `hold.max_hooks` and `hold.max_bytes`, or
+   the node's `quarantine.hold_max_hooks` (default 10 000) and
+   `quarantine.hold_max_bytes` (default 64 MiB) where its limit sets none. A
+   hook bigger than the share's bytes on its own is held when the tenant holds
+   nothing, as in the batchers;
+2. the tenant's write bucket: `hold.burst` holds back to back, refilled
+   `hold.rate` a second, by default `quarantine.hold_burst` (100) and
+   `quarantine.hold_rate` (20). A tenant flooding past its quota writes to the
+   pen at that rate and no faster, whatever its own `rate` limit is, so it
+   cannot take the pen's disk write from the other tenants or the verification
+   class;
 3. the class's ceiling, `quarantine.hold_total_bytes` (default 1 GiB) for the
    node;
 4. the class's waiting writes: of the pen's 1 000, at most 500 are holds, so
@@ -1799,7 +1802,7 @@ suspension with `mode: quarantine` are what will.
 
 | | Policy class |
 | --- | --- |
-| Cap | per tenant `quarantine.hold_max_hooks` and `hold_max_bytes`, and the write bucket (`hold_burst`, `hold_rate`); for the node `quarantine.hold_total_bytes` and 500 of the pen's 1 000 waiting writes. The share table has one row per tenant that holds something, rebuilt at boot by one fold of the class's keys; a bucket row is one per tenant that held something lately |
+| Cap | per tenant its limit's `hold.max_hooks` and `hold.max_bytes`, and the write bucket (`hold.burst`, `hold.rate`), each the node's `quarantine.hold_*` where the limit sets none ([Rate limits](configuration.md#rate-limits)); for the node `quarantine.hold_total_bytes` and 500 of the pen's 1 000 waiting writes. The share table has one row per tenant that holds something, rebuilt at boot by one fold of the class's keys; a bucket row is one per tenant that held something lately |
 | Sweep | a share row goes when its tenant holds nothing; a tenant's bucket row is deleted once it is full again (every 60 s, with the sources'); a hold leaves the waiting count when the pen has answered it, so a caller that gave up or died leaves nothing counted |
 | Metric | `ankusa_quarantine_held_hooks`, `ankusa_quarantine_held_bytes`, `ankusa_quarantine_held_tenants`, read from the pen's counters and the share table's size, never a scan; `ankusa_quarantine_hold_total_bytes` is the ceiling they are compared with; `ankusa_quarantine_pending` counts both classes' waiting writes |
 | Refusal | a full share, an empty bucket, a full class or 500 waiting holds refuses the hold and spends nothing; the hook gets its reason's answer (`429 quota_exceeded` or `403 tenant_suspended`) |

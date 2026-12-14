@@ -1943,6 +1943,43 @@ defmodule Ankusa.Admin.RouterTest do
                JSON.decode!(call(inst, :get, "/v1/rate-limits").resp_body)
     end
 
+    test "PUT takes a hold, GET and the listing return it, and a bad one is 400", %{inst: inst} do
+      body = ~s({"rate":2,"burst":4,"hold":{"max_hooks":2,"days":7}})
+      put = call(inst, :put, "/v1/tenants/acme/rate-limit", body)
+      assert put.status == 200
+
+      expected = %{
+        "tenant" => "acme",
+        "rate" => 2,
+        "burst" => 4,
+        "hold" => %{"max_hooks" => 2, "days" => 7},
+        "source" => "override"
+      }
+
+      assert JSON.decode!(put.resp_body) == expected
+      assert JSON.decode!(call(inst, :get, "/v1/tenants/acme/rate-limit").resp_body) == expected
+
+      assert %{"tenants" => [^expected]} =
+               JSON.decode!(call(inst, :get, "/v1/rate-limits").resp_body)
+
+      bad =
+        call(
+          inst,
+          :put,
+          "/v1/tenants/acme/rate-limit",
+          ~s({"rate":2,"burst":4,"hold":{"days":0}})
+        )
+
+      assert bad.status == 400
+
+      assert JSON.decode!(bad.resp_body) == %{
+               "error" => "invalid_rate_limit",
+               "message" => "hold.days must be an integer from 1 to 365, got 0"
+             }
+
+      assert JSON.decode!(call(inst, :get, "/v1/tenants/acme/rate-limit").resp_body) == expected
+    end
+
     test "a bad tenant is 400 invalid_tenant on every route", %{inst: inst} do
       for {method, body} <- [
             {:get, ""},

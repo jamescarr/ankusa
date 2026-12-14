@@ -64,7 +64,9 @@ defmodule Ankusa.Edge.Hold do
   `share` is the tenant's `max_hooks` and `max_bytes`, and its write bucket's
   `rate` (holds a second) and `burst`, which default to the node's
   `quarantine.hold_rate` and `quarantine.hold_burst`; other keys are ignored.
-  The caller applies the stored-header policy to `env` first.
+  `Ankusa.Edge.RateLimiter.hold_share/2` is the tenant's: its limit's `hold`
+  over the node's values. The caller applies the stored-header policy to `env`
+  first.
   """
   @spec put(atom(), Envelope.t(), reason(), share()) ::
           :ok

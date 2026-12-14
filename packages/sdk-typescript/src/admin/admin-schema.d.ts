@@ -1006,8 +1006,10 @@ export interface components {
          *     either). `quota` is a period quota on top of the rate (ADR 0007): past
          *     it a verified hook is `429 quota_exceeded`; under
          *     `rate_limits.scope: fleet` a limit with a quota is
-         *     `400 invalid_rate_limit`. A limit replaces the one below it whole: keys
-         *     left out are unset, not inherited.
+         *     `400 invalid_rate_limit`. `hold` is the tenant's share of the quarantine
+         *     pen's policy class, the hooks held for it; a key it leaves out is the
+         *     node's `quarantine.*` value. A limit replaces the one below it whole:
+         *     keys left out are unset, not inherited.
          */
         RateLimit: {
             /** @example 50 */
@@ -1025,6 +1027,41 @@ export interface components {
             /** @example 67108864 */
             max_queue_bytes?: number;
             quota?: components["schemas"]["Quota"];
+            hold?: components["schemas"]["Hold"];
+        };
+        /**
+         * @description The tenant's share of the quarantine pen's policy class (ADR 0007 §1,
+         *     §5): verified hooks held for it on this node. Every key is optional; one
+         *     left out is the node's (`quarantine.hold_max_hooks`,
+         *     `quarantine.hold_max_bytes`, `quarantine.retention_days`,
+         *     `quarantine.hold_rate`, `quarantine.hold_burst`).
+         */
+        Hold: {
+            /**
+             * @description The most hooks held for the tenant at once.
+             * @example 1000
+             */
+            max_hooks?: number;
+            /**
+             * @description The most bytes held for the tenant at once.
+             * @example 67108864
+             */
+            max_bytes?: number;
+            /**
+             * @description How long a held hook is kept before it expires.
+             * @example 30
+             */
+            days?: number;
+            /**
+             * @description Holds the tenant may write per second, after its burst.
+             * @example 20
+             */
+            rate?: number;
+            /**
+             * @description Holds the tenant may write back to back.
+             * @example 100
+             */
+            burst?: number;
         };
         /**
          * @description Hooks and/or body bytes a tenant may have stored per UTC day, per UTC
@@ -1088,6 +1125,7 @@ export interface components {
             max_queue?: number;
             max_queue_bytes?: number;
             quota?: components["schemas"]["Quota"];
+            hold?: components["schemas"]["Hold"];
             /**
              * @description `override`: this node's runtime override. `config`:
              *     `rate_limits.tenants`. `default`: `rate_limits.default`. `none`: no

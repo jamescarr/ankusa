@@ -367,11 +367,22 @@ rate_limits:
   #                                  (yet). A config reload that changes its
   #                                  numbers keeps the counts already made; a
   #                                  new `period` starts a new count
+  #   hold                           the tenant's share of the quarantine pen's
+  #                                  policy class, the hooks held for it:
+  #                                  {max_hooks, max_bytes, days, rate, burst},
+  #                                  each optional. `max_hooks`/`max_bytes` is
+  #                                  what it may hold on this node, `days` how
+  #                                  long a held hook is kept (1 to 365), and
+  #                                  `burst`/`rate` how fast it may write holds.
+  #                                  A key left out is the node's:
+  #                                  quarantine.hold_max_hooks, hold_max_bytes,
+  #                                  retention_days, hold_rate, hold_burst
   default: null
   # default: {rate: 50, burst: 100}
   tenants: {}
   #   acme: {rate: 500, burst: 1000, bytes_per_second: 5000000, max_queue: 2000,
-  #          quota: {period: month, hooks: 100000}}
+  #          quota: {period: month, hooks: 100000},
+  #          hold: {max_hooks: 1000, days: 30}}
   #
   # Where the tenant quota above is counted. `node` (the default): in this
   # node's memory, so N edges admit N x the limit. `fleet`: one bucket per
