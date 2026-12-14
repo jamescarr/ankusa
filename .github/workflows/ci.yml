@@ -459,15 +459,18 @@ jobs:
       # `mix-v22-`: ADR 0006 — `AnkusaGatewayServer.Sections.default_root/1`,
       # `gateway_runtime/2` and `blob_store!/4`, called by the image's loader,
       # are new, same failure.
+      # `mix-v23-`: FLT-1 — `Ankusa.RateLimiter.Store.hit/5` replaced `hit/4` and
+      # four quota callbacks are new, so the stale PLT made dialyzer crash on
+      # `ankusa_redis`'s callback check (`{badarg, … {…Store.Redis, hit, 4} …}`).
       - name: cache mix deps
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             packages/${{ matrix.package }}/deps
             packages/${{ matrix.package }}/_build
-          key: mix-v22-${{ runner.os }}-${{ runner.arch }}-${{ matrix.package }}-${{ hashFiles('.mise.toml') }}-${{ hashFiles(format('packages/{0}/mix.lock', matrix.package)) }}
+          key: mix-v23-${{ runner.os }}-${{ runner.arch }}-${{ matrix.package }}-${{ hashFiles('.mise.toml') }}-${{ hashFiles(format('packages/{0}/mix.lock', matrix.package)) }}
           restore-keys: |
-            mix-v22-${{ runner.os }}-${{ runner.arch }}-${{ matrix.package }}-${{ hashFiles('.mise.toml') }}-
+            mix-v23-${{ runner.os }}-${{ runner.arch }}-${{ matrix.package }}-${{ hashFiles('.mise.toml') }}-
       # sdk-go has no dependencies outside the standard library, but
       # `go test -race -count=1` rebuilds the race-instrumented standard
       # library and the package on every run — 39 s of a 77 s job; locally the
