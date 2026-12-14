@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="The self-asserting tenant benches (gauges, dispatch tick, intake, the quota counter, tenant fairness, the quarantine pen and its purge, the tenant policy drill, routes): no baseline, each asserts its own budgets; skipped by BENCH_REBASELINE"
+#MISE description="The self-asserting tenant benches (gauges, dispatch tick, intake, the quota counter, tenant fairness, the quarantine pen, its purge and its policy class under a tenant's flood, the tenant policy drill, routes): no baseline, each asserts its own budgets; skipped by BENCH_REBASELINE"
 set -euo pipefail
 source "$MISE_PROJECT_ROOT/.mise/lib/pkg.sh"
 cd "$ROOT/packages/ankusa"
@@ -7,8 +7,10 @@ cd "$ROOT/packages/ankusa"
 # These assert their own flatness (ADR 0001), their own budgets (TEN-9) and
 # tenant isolation (ground rule 4: `tenant_fairness_bench`'s 99:1 dispatch
 # check, `quarantine_bench`'s forged flood on the pen, `quarantine_purge_bench`'s
-# gauge and purge at size; BEN-1 brought those three in), and have no baseline
-# entry, so the gate cannot judge them base-against-branch.
+# gauge and purge at size; BEN-1 brought those three in; and
+# `hold_isolation_bench`'s tenant flooding the pen's policy class at 99:1,
+# HLD-2), and have no baseline entry, so the gate cannot judge them
+# base-against-branch.
 # `quota_bench` is the tenant quota counter's (QUO-5): a charge's cost flat
 # from 10^3 to 10^5 tenants, concurrent charges never passing a quota, and
 # the checkpoint and the gauges' read at size.
@@ -44,6 +46,7 @@ benches=(
   tenant_fairness_bench
   quarantine_bench
   quarantine_purge_bench
+  hold_isolation_bench
   tenant_policy_drill
 )
 # Every case of the drill: a `CASE` left in the caller's environment would

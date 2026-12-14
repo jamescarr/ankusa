@@ -26,6 +26,19 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
   charge's p99 at 10³ and 10⁵ tenants, concurrent charges never passing a
   quota, a checkpoint of 10 000 rows, the gauges' read) joins
   `mise run bench:tenants`, and so CI's `bench-tenant` job.
+- **A tenant's holds cannot starve the quarantine pen** (ADR 0007 §5).
+  `Ankusa.Edge.Hold.put/4` charges a write bucket per tenant after the share
+  and before the pen: `burst` holds back to back, refilled `rate` a second
+  (the share's `rate` and `burst`, else the new `quarantine.hold_rate`, 20,
+  and `quarantine.hold_burst`, 100), and answers `{:rate_limited,
+  retry_after_ms}` past it, giving the share back. Of the pen's 1 000 waiting
+  writes at most 500 are holds, so the verification class always has the
+  other half; a 501st waiting hold is `{:error, :overload}` and spends
+  nothing, and a hold leaves the count when the pen has answered it, so a
+  caller that gave up or was killed leaves nothing counted. New
+  `bench/hold_isolation_bench.exs`, run by `mise run bench:tenants`: a tenant
+  calling `Hold.put/4` 10 000 times a second beside forged hooks on other
+  sources costs them no refusal and at most 2× their p99.
 - **The quarantine pen's policy class: a tenant-keyed shelf with a share per
   tenant and a ceiling of its own** (ADR 0007 §5). `Ankusa.Edge.Hold.put/4`
   durably holds a verified hook for its tenant (reason `:quota_exceeded` or

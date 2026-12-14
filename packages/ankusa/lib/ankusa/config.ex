@@ -565,8 +565,10 @@ defmodule Ankusa.Config do
             # deleted by an hourly sweep, unless a live replay job still needs it.
             # The `hold_*` keys bound the pen's policy class (ADR 0007 §5), hooks
             # held for a tenant: `hold_total_bytes` is its ceiling on the node, of
-            # its own (`max_bytes` is the verification class's alone), and
-            # `hold_max_hooks`/`hold_max_bytes` a tenant's default share of it.
+            # its own (`max_bytes` is the verification class's alone),
+            # `hold_max_hooks`/`hold_max_bytes` a tenant's default share of it,
+            # and `hold_burst`/`hold_rate` a tenant's default write bucket: the
+            # holds it may write back to back, refilled `hold_rate` per second.
             quarantine: %{
               burst: 100,
               rate: 20,
@@ -574,7 +576,9 @@ defmodule Ankusa.Config do
               retention_days: 14,
               hold_total_bytes: 1_073_741_824,
               hold_max_hooks: 10_000,
-              hold_max_bytes: 67_108_864
+              hold_max_bytes: 67_108_864,
+              hold_rate: 20,
+              hold_burst: 100
             },
             # where lifecycle events (a source or route created/updated/deleted,
             # as CloudEvents) are delivered: `[{module, opts}]` implementing

@@ -10,19 +10,27 @@ defmodule Ankusa.Edge.Hold do
   `Keys.hold_body/3`. They lead with the tenant, so a tenant's holds are one
   contiguous range, oldest first.
 
-  A hold is bounded by, in this order:
+  A hold is bounded by, in this order (ADR 0007 §5):
 
     1. the tenant's **share**, `max_hooks` and `max_bytes`: one row per tenant
        in the pen's share table, charged, compared and undone in the caller. A
        hook bigger than `max_bytes` on its own is admitted when the tenant holds
        nothing, as in the batchers;
-    2. the class's **ceiling**, `quarantine.hold_total_bytes` for the node, of
+    2. the tenant's **write bucket**: `burst` holds back to back, refilled
+       `rate` a second (GCRA, one row keyed `{:hold, tenant}` in the pen's
+       bucket table, dropped by the pen's sweep once it is full again), so a
+       tenant flooding past its quota writes to the pen at that rate and no
+       faster, whatever its own `rate` limit is;
+    3. the class's **ceiling**, `quarantine.hold_total_bytes` for the node, of
        its own: the verification class's `quarantine.max_bytes` neither counts
        these bytes nor is counted by them;
-    3. the pen's #{1_000} **waiting writes**, which both classes share.
+    4. the class's **waiting writes**: of the pen's #{1_000}, at most #{500}
+       are holds, so the verification class always has the other half;
+    5. the pen's #{1_000} **waiting writes**, which both classes share.
 
-  Whatever refuses the hook after the share took it gives the share back. The
-  only wait is the pen's group commit, which is the hold's store commit.
+  Whatever refuses the hook after the share took it gives the share back, and
+  after the bucket took its token gives the token back. The only wait is the
+  pen's group commit, which is the hold's store commit.
   """
 
   alias Ankusa.Edge.Quarantine
@@ -35,35 +43,42 @@ defmodule Ankusa.Edge.Hold do
   @type share :: %{
           required(:max_hooks) => pos_integer(),
           required(:max_bytes) => pos_integer(),
+          optional(:rate) => number(),
+          optional(:burst) => pos_integer(),
           optional(atom()) => term()
         }
 
   @doc """
   Durably hold `env` for its tenant. `:ok` once both keys are on disk;
-  `:hold_full` when the tenant's share has no room for it; `:full` when the
+  `:hold_full` when the tenant's share has no room for it; `{:rate_limited,
+  retry_after_ms}` when the tenant's write bucket is empty; `:full` when the
   class's ceiling (`quarantine.hold_total_bytes`) has none; `{:error,
-  :overload}` when #{1_000} writes already wait for the pen; `{:error,
-  :tenant_erasing}` while the tenant is being erased; `{:error,
-  :store_unavailable}` when the store refused the write, or the pen is not
-  running or did not answer. A refusal leaves every count as it found it,
-  except a pen that did not answer in time: the write may still land, so the
-  share and the class keep it counted, as `Ankusa.Edge.Quarantine.put/3` does.
+  :overload}` when #{500} holds, or #{1_000} writes of either class, already
+  wait for the pen; `{:error, :tenant_erasing}` while the tenant is being
+  erased; `{:error, :store_unavailable}` when the store refused the write, or
+  the pen is not running or did not answer. A refusal leaves every count and
+  the bucket as it found them, except a pen that did not answer in time: the
+  write may still land, so the share, the token and the class keep it counted,
+  as `Ankusa.Edge.Quarantine.put/3` does.
 
-  `share` is the tenant's `max_hooks` and `max_bytes`; other keys are ignored.
+  `share` is the tenant's `max_hooks` and `max_bytes`, and its write bucket's
+  `rate` (holds a second) and `burst`, which default to the node's
+  `quarantine.hold_rate` and `quarantine.hold_burst`; other keys are ignored.
   The caller applies the stored-header policy to `env` first.
   """
   @spec put(atom(), Envelope.t(), reason(), share()) ::
           :ok
           | :hold_full
           | :full
+          | {:rate_limited, pos_integer()}
           | {:error, :overload | :store_unavailable | :tenant_erasing}
-  def put(instance, %Envelope{} = env, reason, %{max_hooks: max_hooks, max_bytes: max_bytes})
+  def put(instance, %Envelope{} = env, reason, %{max_hooks: _, max_bytes: _} = share)
       when reason in [:quota_exceeded, :suspended] do
     tenant = Tenants.normalize(env.tenant_id)
 
     if Gate.closed?(instance, tenant),
       do: {:error, :tenant_erasing},
-      else: shared_put(instance, env, reason, tenant, max_hooks, max_bytes)
+      else: shared_put(instance, env, reason, tenant, share)
   rescue
     # The pen's tables went with the pen: it is restarting.
     ArgumentError -> {:error, :store_unavailable}
@@ -71,7 +86,8 @@ defmodule Ankusa.Edge.Hold do
     :exit, _reason -> {:error, :store_unavailable}
   end
 
-  defp shared_put(instance, env, reason, tenant, max_hooks, max_bytes) do
+  defp shared_put(instance, env, reason, tenant, share) do
+    %{max_hooks: max_hooks, max_bytes: max_bytes} = share
     held = Envelope.to_binary(%{env | seq: nil})
 
     {summary, size} =
@@ -102,7 +118,7 @@ defmodule Ankusa.Edge.Hold do
         {:put, :quarantine, Keys.hold_body(tenant, env.received_at, env.id), held}
       ]
 
-      case Quarantine.write(instance, :policy, ops, size) do
+      case bucketed_write(instance, tenant, share, ops, size) do
         :ok ->
           :ok
 
@@ -110,6 +126,31 @@ defmodule Ankusa.Edge.Hold do
           uncharge(shares, tenant, 1, size, false)
           refused
       end
+    end
+  end
+
+  # The tenant's write bucket, then the pen (the class's ceiling and waiting
+  # writes, the pen's waiting writes, the group commit). A refusal after the
+  # token was taken gives it back; one that did not answer keeps it.
+  defp bucketed_write(instance, tenant, share, ops, size) do
+    limits = Ankusa.config(instance).quarantine
+    bucket = {:hold, tenant}
+    rate = Map.get(share, :rate, limits.hold_rate)
+    burst = Map.get(share, :burst, limits.hold_burst)
+
+    case Quarantine.charge_bucket(instance, bucket, rate, burst) do
+      {:error, {:rate_limited, retry_after_ms}} ->
+        {:rate_limited, retry_after_ms}
+
+      {:ok, increment} ->
+        case Quarantine.write(instance, :policy, ops, size) do
+          :ok ->
+            :ok
+
+          refused ->
+            Quarantine.refund_bucket(instance, bucket, increment)
+            refused
+        end
     end
   end
 

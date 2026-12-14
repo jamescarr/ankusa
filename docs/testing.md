@@ -454,9 +454,29 @@ The always-on tests cover:
   from its neighbours', a share of two answers `:ok, :ok, :hold_full`, 200
   concurrent holds against a share of 50 admit exactly 50, a hook bigger than
   the share's bytes is held only when the tenant holds nothing, each class's
-  ceiling refuses its own hooks and never the other's, a hold refused at 1 000
-  waiting writes or for a tenant being erased gives back everything it took,
-  and the counts and share rows a restart rebuilds equal what was held.
+  ceiling refuses its own hooks and never the other's, a hold refused for a
+  tenant being erased gives back everything it took, and the counts and share
+  rows a restart rebuilds equal what was held. A tenant's write bucket refuses
+  with `{:rate_limited, ms}` once `burst` holds went back to back, leaves the
+  share untouched and is the tenant's own, and a share without `rate`/`burst`
+  gets the node's `quarantine.hold_rate`/`hold_burst`; a hold the class's
+  ceiling or the waiting writes refuse gives its token back. With the pen
+  suspended 500 holds wait and the 501st is `{:error, :overload}` that spends
+  nothing, while 500 verification quarantines still find room (the 1 001st
+  write is refused); every waiting write then lands. A caller killed while its
+  hold waits leaves no waiting write counted once the pen has answered it.
+  `bench/hold_isolation_bench.exs` (self-asserting; `MIX_ENV=test mix run
+  bench/hold_isolation_bench.exs`, and run by `mise run bench:tenants` and by
+  CI's `bench-tenant` job) paces 100 forged hooks a second (`LIGHT`) over 10
+  quarantining sources (`SOURCES`) for 10 s (`SECONDS`) alone, then beside one
+  tenant calling `Hold.put/4` 10 000 times a second (`RATE`), then for 2 s
+  beside 2 000 holds of 20 tenants released at one instant, and exits 1 unless
+  every forged hook was quarantined, their p99 beside the flood is within 2× of
+  their p99 alone (or under 25 ms), the flooding tenant held between
+  `hold_burst` and `hold_burst + hold_rate × (seconds + 1)` hooks and was
+  answered `{:rate_limited, _}` for the rest, every refused hold of the burst
+  was `{:error, :overload}`, and the class's counts and share rows equal what
+  was answered and a fold of its keys.
   Admission (`edge_rate_limit_test.exs`): the per-address limit answers `429`
   over a real socket before a declared 1 000-byte body is read, an IPv6 address
   is its `/64`, `X-Forwarded-For` counts only behind a trusted proxy, an address
@@ -1775,14 +1795,15 @@ the full 10 000-key budget, `error_class=throttled`), and for every tenant
 index at once with it (`Ankusa.Queue.dead/2` directly, `TENANTS=8` is the
 bound), and exits 1 unless every case's p99 is under 100 ms.
 
-`mise run bench:tenants` runs nine self-asserting scripts, with no baseline
+`mise run bench:tenants` runs ten self-asserting scripts, with no baseline
 entry, in this order: gauges, dispatch tick, intake, quota, tenant fairness,
-quarantine, quarantine purge, the tenant policy drill, routes. Four are
-described elsewhere:
+quarantine, quarantine purge, hold isolation, the tenant policy drill, routes.
+Five are described elsewhere:
 [`bench/intake_bench.exs`](https://github.com/jamescarr/ankusa/blob/main/packages/ankusa/bench/intake_bench.exs)
 under [Dual commit](#dual-commit-wal-type-dual),
-`bench/tenant_fairness_bench.exs` above, and `bench/quarantine_bench.exs` and
-`bench/quarantine_purge_bench.exs` under the Edge item of
+`bench/tenant_fairness_bench.exs` above, and `bench/quarantine_bench.exs`,
+`bench/quarantine_purge_bench.exs` and `bench/hold_isolation_bench.exs` under
+the Edge item of
 [the core suite](#ankusa-core-mix-test). `mise run bench:gate` runs them too,
 before the matrix, unless `BENCH_SKIP_TENANTS=1` (which only CI sets, below):
 [`bench/gauges_bench.exs`](https://github.com/jamescarr/ankusa/blob/main/packages/ankusa/bench/gauges_bench.exs)
