@@ -198,7 +198,12 @@ defmodule FleetQuotaDrill do
     )
 
     {429, _} = post(a, "lease-co")
-    await!(fn -> events("quota_exceeded", "lease-co") != [] end, "the expired lease was not retaken")
+
+    await!(
+      fn -> events("quota_exceeded", "lease-co") != [] end,
+      "the expired lease was not retaken"
+    )
+
     Process.sleep(500)
     retaken = length(events("quota_exceeded", "lease-co"))
     check!(retaken == 1, "#{retaken} announcements after the lease ran out, want 1")
@@ -299,13 +304,18 @@ defmodule FleetQuotaDrill do
       else: :more
   end
 
-  # The Redis commands `fun` cost, by name, `INFO` itself left out.
+  # The Redis commands `fun` cost, by name. `INFO` itself is left out, and so is
+  # `PING`: the compose file's healthcheck sends one every 2 s, and
+  # `commandstats` counts every client's.
   defp commands(conn, fun) do
     before = command_calls(conn)
     fun.()
     later = command_calls(conn)
 
-    for {name, n} <- later, delta = n - Map.get(before, name, 0), delta > 0, into: %{},
+    for {name, n} <- later,
+        delta = n - Map.get(before, name, 0),
+        delta > 0,
+        into: %{},
         do: {name, delta}
   end
 
@@ -313,7 +323,7 @@ defmodule FleetQuotaDrill do
     stats = Redix.command!(conn, ["INFO", "commandstats"])
 
     for [_, name, n] <- Regex.scan(~r/^cmdstat_([a-z|]+):calls=(\d+)/m, stats),
-        name != "info",
+        name not in ["info", "ping"],
         into: %{},
         do: {name, String.to_integer(n)}
   end
@@ -353,7 +363,10 @@ end
 url = System.get_env("REDIS_URL", "redis://localhost:6399")
 %URI{host: host, port: port} = URI.parse(url)
 ns = "ankusa:fleet:drill:#{System.unique_integer([:positive])}"
-base = Path.join(System.tmp_dir!(), "ankusa_fleet_quota_drill_#{System.unique_integer([:positive])}")
+
+base =
+  Path.join(System.tmp_dir!(), "ankusa_fleet_quota_drill_#{System.unique_integer([:positive])}")
+
 :ets.new(FleetQuotaDrill, [:named_table, :public, :ordered_set])
 
 {:ok, conn} = Redix.start_link(url)

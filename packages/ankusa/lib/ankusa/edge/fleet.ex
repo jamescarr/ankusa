@@ -461,10 +461,11 @@ defmodule Ankusa.Edge.Fleet do
 
   @doc """
   Forget everything the fleet store counts for `tenant` (its erase): its
-  buckets, then its quota counts of the current day, the current month and
-  `manual`. A no-op unless `rate_limits.scope: :fleet`. Best effort, and the
-  first call that does not answer `:ok` ends it: buckets expire once full, and
-  a count when its window's TTL runs out.
+  buckets, and its quota counts of the current day, the current month and
+  `manual`. A no-op unless `rate_limits.scope: :fleet`. Best effort, one call
+  each, every one tried: buckets left behind expire once full and a day's or a
+  month's count with its TTL, but a `manual` count has none, so a failed reset
+  of it is logged.
   """
   @spec forget_tenant(atom(), String.t()) :: :ok
   def forget_tenant(instance, tenant) do
@@ -473,20 +474,25 @@ defmodule Ankusa.Edge.Fleet do
     if config.rate_limits.scope == :fleet do
       {store, _opts} = config.fleet.store
       timeout_ms = config.fleet.timeout_ms * 5
+      _ = guarded_call(fn -> store.reset(instance, tenant, timeout_ms) end)
 
-      with :ok <- store.reset(instance, tenant, timeout_ms) do
-        Enum.reduce_while(Quota.fleet_windows(), :ok, fn window, :ok ->
-          case store.quota_reset(instance, tenant, window, timeout_ms) do
-            :ok -> {:cont, :ok}
-            _failed -> {:halt, :ok}
-          end
-        end)
+      for window <- Quota.fleet_windows(),
+          guarded_call(fn -> store.quota_reset(instance, tenant, window, timeout_ms) end) != :ok,
+          window == "manual" do
+        Logger.warning(
+          "[ankusa] could not delete erased tenant #{inspect(tenant)}'s manual quota count " <>
+            "from the fleet store; it has no TTL: reset it with POST /v1/tenants/{tenant}/quota/reset"
+        )
       end
     end
 
     :ok
+  end
+
+  defp guarded_call(fun) do
+    fun.()
   catch
-    _kind, _reason -> :ok
+    _kind, reason -> {:error, {:crashed, reason}}
   end
 
   # ── process ─────────────────────────────────────────────────────────────────
