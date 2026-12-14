@@ -355,10 +355,23 @@ rate_limits:
   #   max_queue, max_queue_bytes     the hooks and body bytes the tenant may hold
   #                                  in this node's batchers at once; past either
   #                                  is 429 tenant_overload, never the global 503
+  #   quota                          a period quota on top of the rate:
+  #                                  {period, hooks, bytes}. `period` is day or
+  #                                  month (UTC, calendar) or manual (until it
+  #                                  is reset) and is required, with at least
+  #                                  one of `hooks` and `bytes` (body bytes).
+  #                                  Counted per node for hooks that verified
+  #                                  and that a sink selects, kept across a
+  #                                  restart; past it is 429 quota_exceeded and
+  #                                  nothing is stored. Not with `scope: fleet`
+  #                                  (yet). A config reload that changes its
+  #                                  numbers keeps the counts already made; a
+  #                                  new `period` starts a new count
   default: null
   # default: {rate: 50, burst: 100}
   tenants: {}
-  #   acme: {rate: 500, burst: 1000, bytes_per_second: 5000000, max_queue: 2000}
+  #   acme: {rate: 500, burst: 1000, bytes_per_second: 5000000, max_queue: 2000,
+  #          quota: {period: month, hooks: 100000}}
   #
   # Where the tenant quota above is counted. `node` (the default): in this
   # node's memory, so N edges admit N x the limit. `fleet`: one bucket per
