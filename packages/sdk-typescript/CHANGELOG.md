@@ -13,6 +13,9 @@ this project follows [Semantic Versioning](https://semver.org/).
 - The generated admin types: the `QuarantinePurge` result of
   `DELETE /v1/quarantine` gains `more`, `true` when the node's scan budget
   ended the purge before `limit` matches or the end of the range.
+- The generated admin types: `RateLimit` and `TenantRateLimit` gain `quota`
+  (`Quota`: `period` of `day`, `month` or `manual`, and `hooks` and/or
+  `bytes`), a tenant's period quota.
 
 ## [0.6.0] - 2026-10-28
 

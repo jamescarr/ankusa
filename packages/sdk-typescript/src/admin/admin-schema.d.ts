@@ -972,8 +972,11 @@ export interface components {
          *     send (`413` past it; at most the instance's `max_body_bytes`), and
          *     `max_queue` / `max_queue_bytes` are the hooks and body bytes the tenant
          *     may hold in this node's batchers at once (`429 tenant_overload` past
-         *     either). A limit replaces the one below it whole: keys left out are
-         *     unset, not inherited.
+         *     either). `quota` is a period quota on top of the rate (ADR 0007): past
+         *     it a verified hook is `429 quota_exceeded`; under
+         *     `rate_limits.scope: fleet` a limit with a quota is
+         *     `400 invalid_rate_limit`. A limit replaces the one below it whole: keys
+         *     left out are unset, not inherited.
          */
         RateLimit: {
             /** @example 50 */
@@ -990,6 +993,27 @@ export interface components {
             max_queue?: number;
             /** @example 67108864 */
             max_queue_bytes?: number;
+            quota?: components["schemas"]["Quota"];
+        };
+        /**
+         * @description Hooks and/or body bytes a tenant may have stored per UTC day, per UTC
+         *     month, or (`manual`) until its count is reset. One hook is one charge
+         *     of 1 hook and its body's bytes, for a hook that verified cleanly and
+         *     that a sink selects; a hook whose commit fails, and a duplicate, are
+         *     given back. The count is this node's, kept across a restart and across
+         *     a change of numbers; a change of `period` starts a new one. At least one
+         *     of `hooks` and `bytes` is required.
+         */
+        Quota: {
+            /**
+             * @example month
+             * @enum {string}
+             */
+            period: "day" | "month" | "manual";
+            /** @example 100000 */
+            hooks?: number;
+            /** @example 5000000000 */
+            bytes?: number;
         };
         /**
          * @description One tenant's erase. `stage` and `started_at` (ISO 8601) appear while
@@ -1021,6 +1045,7 @@ export interface components {
             max_body_bytes?: number;
             max_queue?: number;
             max_queue_bytes?: number;
+            quota?: components["schemas"]["Quota"];
             /**
              * @description `override`: this node's runtime override. `config`:
              *     `rate_limits.tenants`. `default`: `rate_limits.default`. `none`: no

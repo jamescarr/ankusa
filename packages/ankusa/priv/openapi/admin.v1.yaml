@@ -2168,12 +2168,10 @@ components:
         of 1 hook and its body's bytes, for a hook that verified cleanly and
         that a sink selects; a hook whose commit fails, and a duplicate, are
         given back. The count is this node's, kept across a restart and across
-        a change of numbers; a change of `period` starts a new one.
+        a change of numbers; a change of `period` starts a new one. At least one
+        of `hooks` and `bytes` is required.
       required: [period]
       additionalProperties: false
-      anyOf:
-        - required: [hooks]
-        - required: [bytes]
       properties:
         period:
           type: string
