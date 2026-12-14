@@ -19,6 +19,10 @@ this project follows [Semantic Versioning](https://semver.org/).
 - The generated admin types: `Quota` gains `on_exceed` (`reject`, the default,
   or `quarantine`: a hook past the quota is held for the tenant and answered
   `202`).
+- The generated admin types: `GET /v1/tenants/{tenant}/usage`
+  (`getTenantUsage`) and its `TenantUsage` result (`limit`, `quota` as
+  `UsageQuota` with `UsageCount` per dimension, `queue`, `held` and
+  `suspension`): one read of where a tenant stands on a node.
 - The generated admin types: `PUT` and `DELETE /v1/tenants/{tenant}/suspension`
   (`suspendTenant`, `resumeTenant`), with `SuspensionRequest` (`mode`:
   `reject` or `quarantine`, and an optional `reason`) and `Suspension` (the

@@ -1701,7 +1701,10 @@ role also gets
 `GET /v1/rate-limits` and `GET|PUT|DELETE /v1/tenants/{tenant}/rate-limit`,
 which read and adjust this node's per-tenant ingest limits, and
 `POST /v1/tenants/{tenant}/quota/reset`, which clears a tenant's quota count
-([Rate limits](#rate-limits)), and `PUT|DELETE /v1/tenants/{tenant}/suspension`,
+([Rate limits](#rate-limits)), `GET /v1/tenants/{tenant}/usage`, one read of
+where a tenant stands on this node (its limit, its quota count, what it holds
+in the batchers and the pen, its suspension; `rate_limits:read`, no audit row:
+[Reading a tenant's usage](multi-tenancy.md#reading-a-tenants-usage)), and `PUT|DELETE /v1/tenants/{tenant}/suspension`,
 which suspends a tenant (every hook it sends refused with `403 tenant_suspended`,
 or held, whatever its usage) and lifts it
 ([Suspending a tenant](multi-tenancy.md#suspending-a-tenant)); a store that cannot be read or written answers

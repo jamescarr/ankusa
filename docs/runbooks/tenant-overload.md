@@ -17,7 +17,7 @@ One tenant has used its whole share of the edge's batchers for 10 minutes and is
 
 ## Action
 
-1. Confirm it is a real surge and not a retry storm from a provider that saw our `429`s: look at the request rate before the first refusal.
+1. Confirm it is a real surge and not a retry storm from a provider that saw our `429`s: look at the request rate before the first refusal. `GET /v1/tenants/{tenant}/usage` (scope `rate_limits:read`) on the refusing node shows in one read what the tenant holds in its batchers (`queue`) against its limit's `max_queue` and `max_queue_bytes`, its quota count, what is held for it in the pen and whether it is suspended ([reading a tenant's usage](../multi-tenancy.md#reading-a-tenants-usage)).
 2. A legitimate tenant outgrowing its share: raise its limits with `PUT /v1/tenants/{tenant}/rate-limit` (scope `rate_limits:write`; audited), including `max_queue` and `max_queue_bytes` (its share of the batchers), or set `rate_limits.tenants.<id>` in the config. `GET /v1/rate-limits` lists what is in force ([configuration](../configuration.md#rate-limits)).
 3. A tenant that should be throttled: leave the limit and tell the tenant. The `429` is the contract: providers back off on `Retry-After`.
 4. Do not raise `batcher.max_queue` for one tenant: it is the node's own ceiling and the reason other tenants are protected. Add edge nodes if the total is the problem ([ack-slo](ack-slo.md)).

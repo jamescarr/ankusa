@@ -407,6 +407,35 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/tenants/{tenant}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The tenant id, as it appears in the catch URL. */
+                tenant: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * Where one tenant stands on this node
+         * @description One read of a tenant's state (ADR 0007 §8): the limit in force (what
+         *     `GET /v1/tenants/{tenant}/rate-limit` answers, without `tenant`), its
+         *     quota count in the current window, what it holds in this node's
+         *     batchers, what is held for it in the quarantine pen's policy class
+         *     against its share, and its suspension. Read from this node's memory:
+         *     it writes no audit row, waits on no process, and may be polled. Every
+         *     number is this node's. Needs `rate_limits:read` and `tenant:<tenant>`.
+         */
+        get: operations["getTenantUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/tenants/{tenant}": {
         parameters: {
             query?: never;
@@ -1187,6 +1216,98 @@ export interface components {
                 hooks: number;
                 bytes: number;
             };
+        };
+        /**
+         * @description Where one tenant stands on this node (ADR 0007 §8). Every count is this
+         *     node's: in a fleet, read every edge node.
+         */
+        TenantUsage: {
+            tenant: string;
+            /**
+             * @description The limit in force, as `GET /v1/tenants/{tenant}/rate-limit` answers
+             *     it without `tenant`: `source` `none`, with `rate` and `burst`
+             *     `null`, when the tenant is unlimited.
+             */
+            limit: {
+                rate: number | null;
+                burst: number | null;
+                bytes_per_second?: number;
+                burst_bytes?: number;
+                max_body_bytes?: number;
+                max_queue?: number;
+                max_queue_bytes?: number;
+                quota?: components["schemas"]["Quota"];
+                hold?: components["schemas"]["Hold"];
+                /** @enum {string} */
+                source: "override" | "config" | "default" | "none";
+            };
+            /** @description `null` when the limit carries no `quota`. */
+            quota: components["schemas"]["UsageQuota"] | null;
+            /**
+             * @description The hooks and body bytes the tenant holds in this node's batchers
+             *     right now. Counted only while its limit sets `max_queue` or
+             *     `max_queue_bytes`; zeros otherwise.
+             */
+            queue: {
+                hooks: number;
+                bytes: number;
+            };
+            /**
+             * @description What is held for the tenant in this node's quarantine pen (policy
+             *     class), and its share: the limit's `hold.max_hooks` and
+             *     `hold.max_bytes`, else the node's `quarantine.hold_max_hooks` and
+             *     `quarantine.hold_max_bytes`.
+             */
+            held: {
+                hooks: number;
+                bytes: number;
+                max_hooks: number;
+                max_bytes: number;
+            };
+            /** @description `null` when the tenant is not suspended on this node. */
+            suspension: {
+                /** @enum {string} */
+                mode: "reject" | "quarantine";
+                reason: string | null;
+                /** Format: date-time */
+                since: string;
+            } | null;
+        };
+        /**
+         * @description The tenant's count in the current window of its quota. `state` is
+         *     `exceeded` when a capped dimension's `used` has reached its `limit`,
+         *     else `ok`. `used` can exceed `limit` after the quota was lowered;
+         *     `remaining` is never below 0.
+         */
+        UsageQuota: {
+            /** @enum {string} */
+            period: "day" | "month" | "manual";
+            /**
+             * @description Where the count is kept. `node`: this node's own count.
+             * @enum {string}
+             */
+            scope: "node";
+            /**
+             * Format: date-time
+             * @description When the window began, UTC; `null` for `manual`.
+             */
+            window_start: string | null;
+            /**
+             * Format: date-time
+             * @description When the window ends and the count starts again, UTC; `null` for `manual`, which ends only with `POST …/quota/reset`.
+             */
+            resets_at: string | null;
+            /** @description `null` when the quota does not cap hooks. */
+            hooks: components["schemas"]["UsageCount"] | null;
+            /** @description `null` when the quota does not cap body bytes. */
+            bytes: components["schemas"]["UsageCount"] | null;
+            /** @enum {string} */
+            state: "ok" | "exceeded";
+        };
+        UsageCount: {
+            limit: number;
+            used: number;
+            remaining: number;
         };
         /**
          * @description One tenant's erase. `stage` and `started_at` (ISO 8601) appear while
@@ -2359,6 +2480,33 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+        };
+    };
+    getTenantUsage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The tenant id, as it appears in the catch URL. */
+                tenant: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The tenant's usage on this node. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TenantUsage"];
+                };
+            };
+            400: components["responses"]["InvalidTenant"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["RoleNotEnabled"];
         };
     };
     eraseTenant: {

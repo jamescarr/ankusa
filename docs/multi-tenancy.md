@@ -415,6 +415,45 @@ override it is this node's: in a fleet, suspend the tenant on every edge
 node. `ankusa_tenants_suspended` is how many tenants a node has suspended,
 and its refusals are `ankusa_ingest_requests_total{outcome="tenant_suspended"}`.
 
+## Reading a tenant's usage
+
+A control plane or a customer page that wants to know where a tenant stands
+reads it in one call:
+
+```sh
+curl http://127.0.0.1:4002/v1/tenants/acme/usage \
+  -H 'authorization: Bearer <token>'
+```
+
+```json
+{
+  "tenant": "acme",
+  "limit": {"source": "override", "rate": 500, "burst": 1000,
+            "quota": {"period": "month", "hooks": 100000, "on_exceed": "quarantine"}},
+  "quota": {"period": "month", "scope": "node",
+            "window_start": "2026-12-01T00:00:00Z", "resets_at": "2027-01-01T00:00:00Z",
+            "hooks": {"limit": 100000, "used": 4211, "remaining": 95789},
+            "bytes": null, "state": "ok"},
+  "queue": {"hooks": 0, "bytes": 0},
+  "held": {"hooks": 12, "bytes": 3456, "max_hooks": 10000, "max_bytes": 67108864},
+  "suspension": null
+}
+```
+
+| Key | What |
+| --- | --- |
+| `limit` | the limit in force, as `GET /v1/tenants/{tenant}/rate-limit` answers it without `tenant`; `{"rate":null,"burst":null,"source":"none"}` for an unlimited tenant |
+| `quota` | `null` when the limit has no quota. Otherwise the count in the current window: `window_start` and `resets_at` in UTC (`null` for `manual`), and for `hooks` and `bytes` each the `limit`, what is `used` and what is `remaining`, or `null` when the quota does not cap that dimension. `state` is `exceeded` once a capped dimension's `used` reaches its `limit`, else `ok`. `scope` is `node`: the count is this node's |
+| `queue` | the hooks and bytes the tenant holds in the node's batchers now, counted when its limit sets `max_queue` or `max_queue_bytes` (zeros otherwise) |
+| `held` | what is held for the tenant in the pen's policy class, beside its share (`max_hooks`, `max_bytes`: the limit's `hold`, else the node's) |
+| `suspension` | `{"mode","reason","since"}`, or `null` when the tenant is not suspended |
+
+It needs `rate_limits:read` and the tenant's own scope, so a tenant's token can
+read its own usage and no other tenant's (`403`). It reads the node's memory
+only: it writes no audit row and waits on no process, so a control plane may
+poll it. Like the counts it reports it is this node's: in a fleet, read every
+edge node and add up `used` and `held`.
+
 ## Routes are owned by a tenant and bound to a source
 
 With route management on (`routes.enabled`), the route that admitted a request

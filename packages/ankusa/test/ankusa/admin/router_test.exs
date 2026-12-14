@@ -182,6 +182,7 @@ defmodule Ankusa.Admin.RouterTest do
     for {method, path} <- [
           get: "/v1/rate-limits",
           post: "/v1/tenants/acme/quota/reset",
+          get: "/v1/tenants/acme/usage",
           get: "/v1/quarantine",
           delete: "/v1/quarantine"
         ] do
@@ -2280,6 +2281,203 @@ defmodule Ankusa.Admin.RouterTest do
       assert conn.status == 503
       assert JSON.decode!(conn.resp_body) == %{"error" => "store_unavailable"}
       assert Ankusa.Tenant.Suspension.get(inst, "acme") == nil
+    end
+  end
+
+  describe "tenant usage" do
+    alias Ankusa.Edge.{Hold, Quota, RateLimiter}
+
+    @usage_day %{period: :day, hooks: 3, bytes: 100}
+    @usage_month %{period: :month, hooks: 10}
+    @usage_manual %{period: :manual, bytes: 50}
+
+    setup do
+      config =
+        test_config(
+          roles: [:edge],
+          admin: %{enabled: true, port: 0},
+          source_store: {Ankusa.SourceStore.Static, sources: %{}},
+          rate_limits: %{
+            tenants: %{
+              "acme" => %{rate: 5, burst: 10, quota: @usage_day},
+              "monthly" => %{rate: 5, burst: 10, quota: @usage_month},
+              "manual-co" => %{rate: 5, burst: 10, quota: @usage_manual}
+            }
+          }
+        )
+
+      put_config(config)
+      start_supervised!({Ankusa.Instance, config})
+      %{inst: config.instance}
+    end
+
+    defp usage(inst, tenant) do
+      conn = call(inst, :get, "/v1/tenants/#{tenant}/usage")
+      {conn.status, JSON.decode!(conn.resp_body)}
+    end
+
+    defp audit_count(inst),
+      do: length(JSON.decode!(call(inst, :get, "/v1/audit").resp_body)["entries"])
+
+    defp held_envelope(tenant) do
+      %Ankusa.Envelope{
+        id: Ankusa.UUIDv7.generate(),
+        source_id: "demo",
+        tenant_id: tenant,
+        received_at: System.system_time(:millisecond),
+        method: "POST",
+        path: "/webhooks/#{tenant}/demo",
+        headers: [],
+        body: "{}",
+        size: 2
+      }
+    end
+
+    test "a tenant with no limit reads unlimited, no quota, nothing held, not suspended",
+         %{inst: inst} do
+      assert {200, body} = usage(inst, "globex")
+
+      assert body == %{
+               "tenant" => "globex",
+               "limit" => %{"rate" => nil, "burst" => nil, "source" => "none"},
+               "quota" => nil,
+               "queue" => %{"hooks" => 0, "bytes" => 0},
+               "held" => %{
+                 "hooks" => 0,
+                 "bytes" => 0,
+                 "max_hooks" => 10_000,
+                 "max_bytes" => 67_108_864
+               },
+               "suspension" => nil
+             }
+    end
+
+    test "a day quota reads its count, what is left, its window and its state", %{inst: inst} do
+      for _ <- 1..2, do: assert({:ok, _} = Quota.charge(inst, "acme", @usage_day, 5))
+
+      assert {200, body} = usage(inst, "acme")
+
+      assert body["limit"] == %{
+               "rate" => 5,
+               "burst" => 10,
+               "quota" => %{"period" => "day", "hooks" => 3, "bytes" => 100},
+               "source" => "config"
+             }
+
+      assert %{
+               "period" => "day",
+               "scope" => "node",
+               "hooks" => %{"limit" => 3, "used" => 2, "remaining" => 1},
+               "bytes" => %{"limit" => 100, "used" => 10, "remaining" => 90},
+               "state" => "ok",
+               "window_start" => window_start,
+               "resets_at" => resets_at
+             } = body["quota"]
+
+      assert String.ends_with?(window_start, "T00:00:00Z")
+      {:ok, start, 0} = DateTime.from_iso8601(window_start)
+      {:ok, reset, 0} = DateTime.from_iso8601(resets_at)
+      assert DateTime.diff(reset, start) == 86_400
+      assert DateTime.compare(start, DateTime.utc_now()) != :gt
+
+      assert {:ok, _} = Quota.charge(inst, "acme", @usage_day, 5)
+      assert {200, %{"quota" => quota}} = usage(inst, "acme")
+      assert quota["hooks"] == %{"limit" => 3, "used" => 3, "remaining" => 0}
+      assert quota["state"] == "exceeded"
+    end
+
+    test "a month quota's window starts on the first, a manual one has none, an uncapped dimension is null",
+         %{inst: inst} do
+      assert {200, %{"quota" => month}} = usage(inst, "monthly")
+      assert month["hooks"] == %{"limit" => 10, "used" => 0, "remaining" => 10}
+      assert month["bytes"] == nil
+      assert month["state"] == "ok"
+      assert String.ends_with?(month["window_start"], "-01T00:00:00Z")
+      assert String.ends_with?(month["resets_at"], "-01T00:00:00Z")
+
+      assert {:ok, _} = Quota.charge(inst, "manual-co", @usage_manual, 50)
+      assert {200, %{"quota" => manual}} = usage(inst, "manual-co")
+
+      assert manual == %{
+               "period" => "manual",
+               "scope" => "node",
+               "window_start" => nil,
+               "resets_at" => nil,
+               "hooks" => nil,
+               "bytes" => %{"limit" => 50, "used" => 50, "remaining" => 0},
+               "state" => "exceeded"
+             }
+    end
+
+    test "a count above a lowered quota has nothing left and is exceeded", %{inst: inst} do
+      for _ <- 1..2, do: assert({:ok, _} = Quota.charge(inst, "acme", @usage_day, 5))
+
+      put =
+        call(
+          inst,
+          :put,
+          "/v1/tenants/acme/rate-limit",
+          ~s({"rate":5,"burst":10,"quota":{"period":"day","hooks":1}})
+        )
+
+      assert put.status == 200
+      assert {200, body} = usage(inst, "acme")
+      assert body["limit"]["source"] == "override"
+      assert body["quota"]["hooks"] == %{"limit" => 1, "used" => 2, "remaining" => 0}
+      assert body["quota"]["bytes"] == nil
+      assert body["quota"]["state"] == "exceeded"
+    end
+
+    test "it reads the tenant's queue share, its holds against its own share, and its suspension",
+         %{inst: inst} do
+      put =
+        call(
+          inst,
+          :put,
+          "/v1/tenants/holder/rate-limit",
+          ~s({"rate":5,"burst":10,"max_queue":5,"hold":{"max_hooks":5}})
+        )
+
+      assert put.status == 200
+      assert {:ok, _lease} = RateLimiter.acquire_queue(inst, "holder", 7)
+      share = RateLimiter.hold_share(inst, "holder")
+      for _ <- 1..2, do: assert(:ok = Hold.put(inst, held_envelope("holder"), :suspended, share))
+
+      suspended = call(inst, :put, "/v1/tenants/holder/suspension", ~s({"mode":"reject"}))
+      assert suspended.status == 200
+      %{"since" => since} = JSON.decode!(suspended.resp_body)
+
+      assert {200, body} = usage(inst, "holder")
+      assert body["queue"] == %{"hooks" => 1, "bytes" => 7}
+
+      assert %{"hooks" => 2, "bytes" => bytes, "max_hooks" => 5, "max_bytes" => 67_108_864} =
+               body["held"]
+
+      assert bytes == Hold.held(inst, "holder").bytes and bytes > 0
+      assert body["suspension"] == %{"mode" => "reject", "reason" => nil, "since" => since}
+      assert body["quota"] == nil
+    end
+
+    test "the read writes no audit row and calls no process", %{inst: inst} do
+      assert {:ok, _} = Quota.charge(inst, "acme", @usage_day, 5)
+      assert call(inst, :put, "/v1/tenants/acme/suspension", ~s({"mode":"reject"})).status == 200
+      rows = audit_count(inst)
+      assert {200, before} = usage(inst, "acme")
+
+      processes = for name <- [:rate_limiter, :quota, :quarantine], do: Ankusa.via(inst, name)
+      Enum.each(processes, &:sys.suspend/1)
+
+      try do
+        assert usage(inst, "acme") == {200, before}
+      after
+        Enum.each(processes, &:sys.resume/1)
+      end
+
+      assert audit_count(inst) == rows
+    end
+
+    test "a bad tenant is 400 invalid_tenant", %{inst: inst} do
+      assert usage(inst, "bad.tenant") == {400, %{"error" => "invalid_tenant"}}
     end
   end
 

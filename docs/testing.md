@@ -1957,6 +1957,14 @@ under 25 ms), the flooding tenant gets one `201` and then only `202` and
 and held in its share, a flagged one `403`; after the `DELETE` (`204`, then
 `404 not_suspended`) its burst of two is whole, the `tenant.resume` row's
 revision is above the writes', and a suspension set again survives a restart.
+`usage` reads `GET /v1/tenants/{tenant}/usage` for a tenant with
+`quota: {period: day, hooks: 3, on_exceed: quarantine}` that sent five hooks
+(three `201`, two held) and was then suspended with `mode: reject`: its quota
+reads `{"limit":3,"used":3,"remaining":0}` and `exceeded`, two hooks held and
+`reject`, the same for its own token, `"quota": null` for a tenant without
+one, `403` for another tenant's token and `400` for a bad tenant; the reads
+write no audit row and answer the same while the rate limiter, the quota
+process and the pen are suspended.
 
 CI runs the gate as three jobs in `ci.yml` (a fourth, `bench-gateway`, has a scope
 output of its own: [below](#the-gateways-budgets-mise-run-benchgateway)), and

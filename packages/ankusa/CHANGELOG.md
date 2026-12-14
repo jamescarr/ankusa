@@ -13,6 +13,18 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 
 ### Added
 
+- **`GET /v1/tenants/{tenant}/usage`: one read of where a tenant stands**
+  (ADR 0007 §8; `rate_limits:read` and `tenant:<tenant>`, `:edge` role). It
+  answers the tenant's `limit` (what `GET …/rate-limit` answers, less
+  `tenant`), its `quota` count in the current window (`null` without a quota;
+  `period`, `scope: "node"`, `window_start` and `resets_at` in UTC or `null`
+  for `manual`, `hooks` and `bytes` each `{limit, used, remaining}` or `null`
+  when uncapped, and `state` `ok` or `exceeded`), its `queue` in the batchers
+  (the new `Ankusa.Edge.RateLimiter.queue_held/2`), what is `held` for it in
+  the pen's policy class against its share, and its `suspension`
+  (`{mode, reason, since}` or `null`). It reads ETS and config only: no audit
+  row, no process call. An invalid tenant is `400 invalid_tenant`. The
+  OpenAPI document carries it (`getTenantUsage`, `TenantUsage`).
 - **Suspend a tenant: `PUT` and `DELETE /v1/tenants/{tenant}/suspension`**
   (ADR 0007 §6; `Ankusa.Tenant.Suspension`). `{"mode": "reject" | "quarantine",
   "reason": "<at most 256 bytes>"}` (`tenants:write` and `tenant:*`, `:edge`

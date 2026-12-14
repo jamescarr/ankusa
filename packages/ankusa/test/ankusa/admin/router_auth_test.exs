@@ -41,6 +41,7 @@ defmodule Ankusa.Admin.RouterAuthTest do
     {:put, "/v1/tenants/acme/rate-limit", "rate_limits:write", {:tenant, "acme"}},
     {:delete, "/v1/tenants/acme/rate-limit", "rate_limits:write", {:tenant, "acme"}},
     {:post, "/v1/tenants/acme/quota/reset", "rate_limits:write", {:tenant, "acme"}},
+    {:get, "/v1/tenants/acme/usage", "rate_limits:read", {:tenant, "acme"}},
     # A confirmation naming another tenant: the operator's request is a `400`
     # that erases nothing.
     {:delete, "/v1/tenants/acme?confirm=globex", "tenants:write", :global},
@@ -203,6 +204,7 @@ defmodule Ankusa.Admin.RouterAuthTest do
       assert call(inst, :get, "/v1/tenants/globex/sources", "acme").status == 403
       assert call(inst, :get, "/v1/tenants/globex/sources/billing", "acme").status == 403
       assert call(inst, :get, "/v1/tenants/globex/rate-limit", "acme").status == 403
+      assert call(inst, :get, "/v1/tenants/globex/usage", "acme").status == 403
       assert call(inst, :get, "/v1/tenants/globex/sources", "operator").status == 200
     end
 
