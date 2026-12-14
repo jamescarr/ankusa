@@ -464,6 +464,13 @@ quarantine:
   hold_total_bytes: 1073741824
   hold_max_hooks: 10000
   hold_max_bytes: 67108864
+  # Each tenant's write bucket into that class: `hold_burst` holds back to back,
+  # refilled `hold_rate` per second (defaults 100 and 20), whatever the tenant's
+  # own rate limit is, so a tenant flooding past its quota cannot take the pen's
+  # disk write from the others. Of the 1000 writes that may wait for the pen, at
+  # most 500 are holds (fixed): failed verifications always have the other half.
+  hold_rate: 20
+  hold_burst: 100
 
 # The queue's store. `queue.dlq` has its own keys (`retention_days`, `max_rows`,
 # `max_bytes`; see the docs); `queue.rocksdb` is the RocksDB settings of this node's

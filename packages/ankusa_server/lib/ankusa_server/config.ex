@@ -144,7 +144,7 @@ defmodule AnkusaServer.Config do
   @hook_limit_keys ~w(rate burst)
   @rate_limit_sources_keys ~w(default)
   @source_limit_keys ~w(bytes_per_second burst_bytes)
-  @quarantine_keys ~w(burst rate max_bytes retention_days hold_total_bytes hold_max_hooks hold_max_bytes)
+  @quarantine_keys ~w(burst rate max_bytes retention_days hold_total_bytes hold_max_hooks hold_max_bytes hold_rate hold_burst)
   @audit_keys ~w(retention_days max_rows max_bytes outbox_max_backlog)
   @queue_keys ~w(dlq rocksdb max_oldest_due_ms)
   @dlq_keys ~w(retention_days max_rows max_bytes)
@@ -1233,6 +1233,8 @@ defmodule AnkusaServer.Config do
         |> put_opt(:hold_total_bytes, int_opt(quarantine, "hold_total_bytes", path))
         |> put_opt(:hold_max_hooks, int_opt(quarantine, "hold_max_hooks", path))
         |> put_opt(:hold_max_bytes, int_opt(quarantine, "hold_max_bytes", path))
+        |> put_opt(:hold_rate, number_opt(quarantine, "hold_rate", path))
+        |> put_opt(:hold_burst, int_opt(quarantine, "hold_burst", path))
     ]
   end
 

@@ -1781,21 +1781,34 @@ order, by:
 1. the tenant's share, `quarantine.hold_max_hooks` (default 10 000) and
    `quarantine.hold_max_bytes` (default 64 MiB). A hook bigger than the share's
    bytes on its own is held when the tenant holds nothing, as in the batchers;
-2. the class's ceiling, `quarantine.hold_total_bytes` (default 1 GiB) for the
+2. the tenant's write bucket: `quarantine.hold_burst` (default 100) holds back
+   to back, refilled `quarantine.hold_rate` (default 20) a second. A tenant
+   flooding past its quota writes to the pen at that rate and no faster,
+   whatever its own `rate` limit is, so it cannot take the pen's disk write
+   from the other tenants or the verification class;
+3. the class's ceiling, `quarantine.hold_total_bytes` (default 1 GiB) for the
    node;
-3. the pen's 1 000 waiting writes.
+4. the class's waiting writes: of the pen's 1 000, at most 500 are holds, so
+   the verification class always has the other half;
+5. the pen's 1 000 waiting writes.
 
 Each is charged, compared and undone in the request's own process, and a
-refusal gives back what the steps before it took. Nothing holds a hook yet:
-the quota's `on_exceed: quarantine` and a suspension with `mode: quarantine`
-are what will.
+refusal gives back what the steps before it took (the share, and the bucket's
+token). Nothing holds a hook yet: the quota's `on_exceed: quarantine` and a
+suspension with `mode: quarantine` are what will.
 
 | | Policy class |
 | --- | --- |
-| Cap | per tenant `quarantine.hold_max_hooks` and `hold_max_bytes`; for the node `quarantine.hold_total_bytes` and the pen's 1 000 waiting writes. The share table has one row per tenant that holds something, rebuilt at boot by one fold of the class's keys |
-| Sweep | a share row goes when its tenant holds nothing |
-| Metric | `ankusa_quarantine_held_hooks`, `ankusa_quarantine_held_bytes`, `ankusa_quarantine_held_tenants`, read from the pen's counters and the share table's size, never a scan; `ankusa_quarantine_hold_total_bytes` is the ceiling they are compared with |
-| Refusal | a full share or a full class refuses the hold and spends nothing; the hook gets its reason's answer (`429 quota_exceeded` or `403 tenant_suspended`) |
+| Cap | per tenant `quarantine.hold_max_hooks` and `hold_max_bytes`, and the write bucket (`hold_burst`, `hold_rate`); for the node `quarantine.hold_total_bytes` and 500 of the pen's 1 000 waiting writes. The share table has one row per tenant that holds something, rebuilt at boot by one fold of the class's keys; a bucket row is one per tenant that held something lately |
+| Sweep | a share row goes when its tenant holds nothing; a tenant's bucket row is deleted once it is full again (every 60 s, with the sources'); a hold leaves the waiting count when the pen has answered it, so a caller that gave up or died leaves nothing counted |
+| Metric | `ankusa_quarantine_held_hooks`, `ankusa_quarantine_held_bytes`, `ankusa_quarantine_held_tenants`, read from the pen's counters and the share table's size, never a scan; `ankusa_quarantine_hold_total_bytes` is the ceiling they are compared with; `ankusa_quarantine_pending` counts both classes' waiting writes |
+| Refusal | a full share, an empty bucket, a full class or 500 waiting holds refuses the hold and spends nothing; the hook gets its reason's answer (`429 quota_exceeded` or `403 tenant_suspended`) |
+
+`bench/hold_isolation_bench.exs` holds the class to it: one tenant calling
+`Hold.put/4` 10 000 times a second beside 100 forged hooks a second on other
+sources holds at most `100 + 20 × seconds` hooks, every forged hook is still
+quarantined with a p99 within 2× of its p99 alone, and 2 000 holds arriving at
+once from 20 tenants cost the verification class no refusal.
 
 **Inspect** with `GET /v1/quarantine` on the admin port (newest first, no
 bodies) or `Ankusa.Edge.Quarantine.recent/2`.

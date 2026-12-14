@@ -14,6 +14,10 @@ own ([`docs/releasing.md`](../../docs/releasing.md)).
   and each tenant's default share of the pen's policy class, the hooks held for
   a tenant (ADR 0007 §5). Read at boot; `config-examples/reference.yml`
   documents them.
+- `quarantine.hold_rate` and `quarantine.hold_burst` (defaults 20 and 100): each
+  tenant's default write bucket into the pen's policy class, holds per second
+  and back to back (ADR 0007 §5). Read at boot; `config-examples/reference.yml`
+  documents them.
 
 ## [0.8.0] - 2026-12-04
 
