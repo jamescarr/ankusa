@@ -47,7 +47,8 @@ defmodule Ankusa.Edge.Quarantine do
   `delete/5` marks the hits it deletes the same way, so a claimed entry is
   deleted by its claimant or not at all, and each entry is released or purged,
   never both. A claim ends when its claimant settles it (`settle/3`: the entry
-  left the pen, and its bytes and entry are given back), gives it up
+  left the pen, and its bytes and entry are given back, or for a hold its
+  tenant's share and the policy class's bytes and hooks), gives it up
   (`unclaim/2`), or exits: the pen then reconciles the claimant's claims in a
   process of its own, once the queue writer is past everything the claimant
   sent it, by looking for the entries in the store. A gone entry is settled; a
@@ -76,7 +77,12 @@ defmodule Ankusa.Edge.Quarantine do
   (`:hold_pending`), so the verification class always has the other half. The
   pen counts the policy class in `:held_bytes` and `:held_hooks`, and each
   tenant's share in a table of `{tenant, hooks, bytes, full}` rows
-  (`shares_table/1`), all rebuilt at boot by one fold of the family.
+  (`shares_table/1`), all rebuilt at boot by one fold of the family. A hold is
+  deleted (`Ankusa.Edge.Hold.purge/4`, a tenant erase) and claimed exactly as a
+  verification entry is: `delete/5`, `claim/3`, `settle/3`, `unclaim/2` and
+  `reconcile/2` take the class, and the pen gives a hold that left back to its
+  tenant's share (the key says whose) and to the class's counts, so no caller
+  of either class gives anything back itself.
   """
 
   use GenServer
@@ -85,7 +91,7 @@ defmodule Ankusa.Edge.Quarantine do
 
   alias Ankusa.{Audit, Config, Envelope, Store}
   alias Ankusa.Audit.Context
-  alias Ankusa.Edge.RateLimiter
+  alias Ankusa.Edge.{Hold, RateLimiter}
   alias Ankusa.Queue.Tenants
   alias Ankusa.Store.Keys
   alias Ankusa.Tenant.Gate
@@ -118,6 +124,11 @@ defmodule Ankusa.Edge.Quarantine do
   @max_hold_pending 500
   # The most writes one group commit takes.
   @write_group 256
+  # The pen's two classes (ADR 0007 §5).
+  @classes [:verification, :policy]
+
+  @typedoc "The pen's two classes: hooks that failed verification, and holds."
+  @type class :: :verification | :policy
 
   @typedoc """
   `:source_id`/`:id` match the summary; `:since`/`:until` (ms, inclusive) bound
@@ -270,11 +281,11 @@ defmodule Ankusa.Edge.Quarantine do
   # :overload}` (the check is approximate: concurrent claimants can overshoot
   # it by a page each); a pen that is not running is `{:error,
   # :store_unavailable}`.
-  @spec claim(atom(), :verification, [{binary(), non_neg_integer()}]) ::
+  @spec claim(atom(), class(), [{binary(), non_neg_integer()}]) ::
           {:ok, [{binary(), non_neg_integer()}]} | {:error, :overload | :store_unavailable}
-  def claim(_instance, :verification, []), do: {:ok, []}
+  def claim(_instance, class, []) when class in @classes, do: {:ok, []}
 
-  def claim(instance, :verification = class, hits) when is_list(hits) do
+  def claim(instance, class, hits) when class in @classes and is_list(hits) do
     claimant = self()
     # Before any insert, so a claimant that dies right after them is monitored.
     GenServer.cast(Ankusa.via(instance, :quarantine), {:claimant, claimant})
@@ -303,22 +314,20 @@ defmodule Ankusa.Edge.Quarantine do
   @doc false
   # The caller's claims on `keys` end because their entries left the pen (the
   # release's batch committed): each one's recorded bytes and one entry are
-  # given back. A key the caller holds no claim on (never claimed, or an erase
-  # took it) gives nothing back, so a claim is settled once.
-  @spec settle(atom(), :verification, [binary()]) :: :ok
-  def settle(instance, :verification, keys) when is_list(keys) do
+  # given back, for a hold to its tenant's share and the policy class. A key
+  # the caller holds no claim on (never claimed, or an erase took it) gives
+  # nothing back, so a claim is settled once.
+  @spec settle(atom(), class(), [binary()]) :: :ok
+  def settle(instance, class, keys) when class in @classes and is_list(keys) do
     table = claims_table(instance)
     claimant = self()
 
-    {bytes, entries} =
-      Enum.reduce(keys, {0, 0}, fn key, {bytes, entries} = acc ->
-        case take_claim(table, key, claimant) do
-          {:ok, size} -> {bytes + size, entries + 1}
-          :none -> acc
-        end
-      end)
+    taken =
+      for key <- keys,
+          {:ok, size, _class} <- [take_claim(table, key, claimant)],
+          do: {key, size}
 
-    released(instance, :verification, bytes, entries)
+    give_back_hits(instance, class, taken)
   rescue
     ArgumentError -> :ok
   end
@@ -394,12 +403,14 @@ defmodule Ankusa.Edge.Quarantine do
 
   @doc false
   # Every delete of pen entries goes through here (ADR 0008 §1): a purge, the
-  # retention sweep and a tenant erase; HLD-4 adds the `:policy` class. Of
-  # `hits` (`{summary_key, size}`, found by a scan in the caller) the pen deletes
-  # the ones still in the store in one synced batch, with the audit row `attrs`
+  # retention sweep and a tenant erase, of either class. Of `hits`
+  # (`{summary_key, size}`, found by a scan in the caller) the pen deletes the
+  # ones still in the store in one synced batch, with the audit row `attrs`
   # describes (its `detail` gains `"deleted"` and `"bytes"`) or, for `nil`, with
   # none, and takes their bytes and one entry each off its counts before it
-  # replies. A caller that times out or dies therefore changes nothing, and no
+  # replies: for `:verification` `:bytes` and `:entries`, for `:policy` each
+  # hold's tenant share (decoded from its key) and `:held_bytes` and
+  # `:held_hooks`. A caller that times out or dies therefore changes nothing, and no
   # caller gives anything back itself. Returns the hits it deleted: one a release
   # deleted after the scan is not deleted, counted or given back twice. Nothing
   # left to delete writes nothing.
@@ -415,7 +426,7 @@ defmodule Ankusa.Edge.Quarantine do
   # it had one.
   @spec delete(
           atom(),
-          :verification,
+          class(),
           [{binary(), non_neg_integer()}],
           map() | nil,
           Context.t(),
@@ -423,10 +434,12 @@ defmodule Ankusa.Edge.Quarantine do
         ) :: {:ok, [{binary(), non_neg_integer()}]} | {:error, :store_unavailable}
   def delete(instance, class, hits, attrs, context, opts \\ [])
 
-  def delete(_instance, :verification, [], _attrs, %Context{}, _opts), do: {:ok, []}
+  def delete(_instance, class, [], _attrs, %Context{}, _opts) when class in @classes,
+    do: {:ok, []}
 
-  def delete(instance, :verification = class, hits, attrs, %Context{} = context, opts)
-      when is_list(hits) and (is_map(attrs) or is_nil(attrs)) and is_list(opts) do
+  def delete(instance, class, hits, attrs, %Context{} = context, opts)
+      when class in @classes and is_list(hits) and (is_map(attrs) or is_nil(attrs)) and
+             is_list(opts) do
     claims = claims_opt(opts)
 
     if Config.role?(Ankusa.config(instance), :edge) do
@@ -894,14 +907,15 @@ defmodule Ankusa.Edge.Quarantine do
   # are settled here, before the reply, so they never depend on the caller.
   # Under `:skip` a claimed key is not deleted, and no key this deletes can be
   # claimed while it does; under `:override` the claims of what it deleted go.
-  def handle_call({:delete, :verification = class, hits, attrs, context, claims}, _from, state) do
+  def handle_call({:delete, class, hits, attrs, context, claims}, _from, state)
+      when class in @classes do
     table = claims_table(state.instance)
     won = if claims == :skip, do: mark(table, hits, class), else: hits
     reply = delete_present(state.instance, won, attrs, context)
 
     case reply do
       {:ok, deleted} ->
-        released(state.instance, class, hits_bytes(deleted), length(deleted))
+        give_back_hits(state.instance, class, deleted)
 
         if claims == :override,
           do: Enum.each(deleted, fn {key, _size} -> :ets.delete(table, key) end)
@@ -991,14 +1005,14 @@ defmodule Ankusa.Edge.Quarantine do
     Enum.filter(hits, fn {key, size} -> :ets.insert_new(table, {key, size, class, pen}) end)
   end
 
-  # Takes `claimant`'s claim on `key`, if it still has one: `{:ok, size}`. The
-  # select-delete of the exact row is what makes the take atomic against an
-  # erase taking the same claim.
+  # Takes `claimant`'s claim on `key`, if it still has one: `{:ok, size,
+  # class}`. The select-delete of the exact row is what makes the take atomic
+  # against an erase taking the same claim.
   defp take_claim(table, key, claimant) do
     case :ets.lookup(table, key) do
-      [{^key, _size, _class, ^claimant} = row] ->
+      [{^key, size, class, ^claimant} = row] ->
         if :ets.select_delete(table, [{row, [], [true]}]) == 1,
-          do: {:ok, elem(row, 1)},
+          do: {:ok, size, class},
           else: :none
 
       _other ->
@@ -1018,6 +1032,27 @@ defmodule Ankusa.Edge.Quarantine do
     counters = counters_table(instance)
     give_back(counters, bytes_key, bytes)
     give_back(counters, entries_key, entries)
+  end
+
+  # What the `{summary_key, size}` hits that left the pen give back: for
+  # `:verification` their bytes and one entry each; for `:policy` each tenant's
+  # share (the key names the tenant) and the class's bytes and hooks, through
+  # `Ankusa.Edge.Hold.released/2`.
+  defp give_back_hits(_instance, _class, []), do: :ok
+
+  defp give_back_hits(instance, :verification, hits),
+    do: released(instance, :verification, hits_bytes(hits), length(hits))
+
+  defp give_back_hits(instance, :policy, hits) do
+    rows =
+      hits
+      |> Enum.group_by(
+        fn {key, _size} -> key |> Keys.decode_hold_summary() |> elem(0) end,
+        fn {_key, size} -> size end
+      )
+      |> Enum.map(fn {tenant, sizes} -> {tenant, length(sizes), Enum.sum(sizes)} end)
+
+    Hold.released(instance, rows)
   end
 
   # ── claim reconcile (ADR 0008 §3) ─────────────────────────────────────────
@@ -1080,15 +1115,15 @@ defmodule Ankusa.Edge.Quarantine do
   defp apply_verdicts(instance, claimant, verdicts) do
     table = claims_table(instance)
 
-    {bytes, entries} =
-      Enum.reduce(verdicts, {0, 0}, fn {key, gone?}, {bytes, entries} = acc ->
-        case take_claim(table, key, claimant) do
-          {:ok, size} when gone? -> {bytes + size, entries + 1}
-          _kept_or_none -> acc
-        end
-      end)
-
-    released(instance, :verification, bytes, entries)
+    verdicts
+    |> Enum.flat_map(fn {key, gone?} ->
+      case take_claim(table, key, claimant) do
+        {:ok, size, class} when gone? -> [{class, {key, size}}]
+        _kept_or_none -> []
+      end
+    end)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Enum.each(fn {class, hits} -> give_back_hits(instance, class, hits) end)
   end
 
   defp has_claims?(table, claimant),
@@ -1282,14 +1317,20 @@ defmodule Ankusa.Edge.Quarantine do
     end
   end
 
-  defp summary_size({:ok, %{size: size}}) when is_integer(size) and size >= 0, do: size
-  defp summary_size(_decoded), do: 0
+  @doc false
+  # The bytes a `decode_summary/1` result holds against its class's ceiling: 0
+  # for one that does not decode. `Ankusa.Edge.Hold` reads holds with it.
+  @spec summary_size({:ok, map()} | :error) :: non_neg_integer()
+  def summary_size({:ok, %{size: size}}) when is_integer(size) and size >= 0, do: size
+  def summary_size(_decoded), do: 0
 
+  @doc false
+  @spec decode_summary(binary()) :: {:ok, map()} | :error
   # Trusted, internally written data (the reason may be any term), but a
-  # summary a scan cannot read must not wedge it.
+  # summary a scan cannot read must not wedge it. Either class's summary.
   # Trusted, internally written data (this node's own store rows); never request input.
   # sobelow_skip ["Misc.BinToTerm"]
-  defp decode_summary(value) do
+  def decode_summary(value) do
     case :erlang.binary_to_term(value) do
       %{} = summary -> {:ok, summary}
       _ -> :error

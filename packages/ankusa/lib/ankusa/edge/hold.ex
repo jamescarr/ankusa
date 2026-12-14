@@ -31,15 +31,49 @@ defmodule Ankusa.Edge.Hold do
   Whatever refuses the hook after the share took it gives the share back, and
   after the bucket took its token gives the token back. The only wait is the
   pen's group commit, which is the hold's store commit.
+
+  ## Reading and deleting holds
+
+  `recent/3` lists holds tenant by tenant in name order, each tenant's newest
+  first; `page/6` walks them ascending for a release; `purge/4` deletes the
+  oldest first. All three read the store in the caller, never through the pen,
+  and examine at most #{100_000} keys a call. Every delete, a purge's and a tenant
+  erase's (`purge_tenant/2`), is one call into the pen (ADR 0008 §1), which
+  gives each deleted hold back to its tenant's share and to the class's counts
+  before it answers, and leaves a hold a release has claimed where it is.
   """
 
+  require Logger
+
+  alias Ankusa.Audit.Context
   alias Ankusa.Edge.Quarantine
-  alias Ankusa.Envelope
+  alias Ankusa.{Envelope, Store}
   alias Ankusa.Queue.Tenants
   alias Ankusa.Store.Keys
   alias Ankusa.Tenant.Gate
 
+  @max_ms 0xFFFF_FFFF_FFFF_FFFF
+  # The most keys one `recent/3` or `purge/4` call examines, counted before
+  # its filter, as `Ankusa.Edge.Quarantine.purge/4` counts them.
+  @max_scan 100_000
+  # The holds a tenant erase deletes per synced batch.
+  @erase_batch 500
+
   @type reason :: :quota_exceeded | :suspended
+
+  @typedoc """
+  `:tenants`, a list of tenant ids (`nil`: every tenant), keeps those tenants'
+  holds; `:reason`, `:source_id` and `:id` match the summary; `:since` and
+  `:until` (ms, inclusive) bound `received_at`.
+  """
+  @type filter :: %{
+          optional(:tenants) => [String.t()] | nil,
+          optional(:reason) => reason() | nil,
+          optional(:source_id) => String.t() | nil,
+          optional(:id) => String.t() | nil,
+          optional(:since) => non_neg_integer() | nil,
+          optional(:until) => non_neg_integer() | nil
+        }
   @type share :: %{
           required(:max_hooks) => pos_integer(),
           required(:max_bytes) => pos_integer(),
@@ -170,6 +204,96 @@ defmodule Ankusa.Edge.Hold do
     ArgumentError -> %{hooks: 0, bytes: 0}
   end
 
+  @doc """
+  At most `limit` holds matching `filter` (`:tenants`, `:reason`, `:since`,
+  `:until`): tenants in name order, each tenant's newest first, read by a
+  reverse fold of the tenant's range. Summaries only (`id`, `source_id`,
+  `tenant_id`, `received_at`, `reason`, `size`), never a body. Reads the store
+  in the caller and examines at most #{100_000} keys, so it never queues behind
+  a write; a summary that does not decode is not listed.
+  """
+  @spec recent(atom(), non_neg_integer(), filter()) :: {:ok, [map()]} | {:error, term()}
+  def recent(instance, limit, filter \\ %{})
+
+  def recent(_instance, 0, _filter), do: {:ok, []}
+
+  def recent(instance, limit, filter) when is_integer(limit) and limit > 0 and is_map(filter) do
+    recent_tenants(instance, tenants(Map.get(filter, :tenants)), filter, limit, @max_scan, [])
+  end
+
+  @doc """
+  A paged scan over the holds of `tenants` (a list, or `nil` for every
+  tenant), ascending by key: tenant by tenant in name order, each oldest first.
+  Keeps the holds matching `filter` (`:reason`, `:source_id`, `:id`,
+  `:since`, `:until`) and resumes after `cursor`, the last key of the previous
+  page (`nil` for the first). Stops after `limit` hits or `max_scan` keys
+  examined, counted before the filter; a summary that does not decode is
+  scanned and skipped. Returns `Ankusa.Edge.Quarantine.page/5`'s shape: the hits
+  as `{summary_key, summary}`, the last key examined (`nil` when nothing was),
+  whether the walk ran off the end of its last range, and the keys examined.
+  """
+  @spec page(
+          atom(),
+          [String.t()] | nil,
+          filter(),
+          binary() | nil,
+          pos_integer(),
+          pos_integer()
+        ) ::
+          {:ok, [{binary(), map()}], binary() | nil, boolean(), non_neg_integer()}
+          | {:error, term()}
+  def page(instance, tenants, filter, cursor, limit, max_scan)
+      when is_integer(limit) and limit > 0 and is_integer(max_scan) and max_scan > 0 do
+    walk(instance, tenants, filter, cursor, limit, max_scan, &page_hit/3)
+  end
+
+  @doc """
+  Delete up to `limit` holds matching `filter` (`:tenants`, `:reason`,
+  `:source_id`, `:id`, `:since`, `:until`), oldest first within a tenant and
+  tenants in name order, in one synced batch with the purge's audit row
+  (`quarantine.purge`, with `"class" => "policy"`, the filter, the count and
+  the bytes as its `detail`). Returns how many went, the bytes they held, and
+  `more`: `true` when the call examined #{100_000} keys without finding `limit`
+  matches or reaching the end, so later holds may match.
+
+  The scan runs in the caller; the delete is one call into the pen (ADR 0008
+  §1), which gives the tenants' shares and the class's counts back before it
+  answers, and skips a hold a release has claimed. A purge that finds nothing
+  calls nothing and writes no audit row. A pen that does not answer, or a
+  store that cannot be read, is `{:error,
+  :store_unavailable}`. Options: `audit:`, the `Ankusa.Audit.Context` of the
+  change.
+  """
+  @spec purge(atom(), filter(), pos_integer(), keyword()) ::
+          {:ok, %{deleted: non_neg_integer(), bytes: non_neg_integer(), more: boolean()}}
+          | {:error, :store_unavailable}
+  def purge(instance, filter, limit, opts \\ [])
+      when is_map(filter) and is_integer(limit) and limit > 0 do
+    case walk(instance, Map.get(filter, :tenants), filter, nil, limit, @max_scan, &purge_hit/3) do
+      {:ok, hits, _last, exhausted?, _scanned} ->
+        more = length(hits) < limit and not exhausted?
+        delete_hits(instance, hits, filter, limit, more, opts)
+
+      {:error, error} ->
+        Logger.error("[ankusa] hold purge failed: #{inspect(error)}")
+        {:error, :store_unavailable}
+    end
+  end
+
+  @doc """
+  Delete every hold of `tenant`, for its erase: its prefix, oldest first, in
+  synced batches of #{500}, each one call into the pen with `claims: :override`
+  (a release of an erased tenant commits nothing, so its claims do not protect
+  the holds). The erase's own audit row covers it, so no batch writes one.
+  Returns what went.
+  """
+  @spec purge_tenant(atom(), String.t()) ::
+          {:ok, %{holds: non_neg_integer(), hold_bytes: non_neg_integer()}} | {:error, term()}
+  def purge_tenant(instance, tenant) when is_binary(tenant) do
+    {lower, upper} = Keys.range(Keys.hold_prefix(tenant))
+    erase_from(instance, lower, upper, %{holds: 0, hold_bytes: 0})
+  end
+
   @doc false
   # Holds left the pen (a purge, a release, an expiry, an erase): each
   # `{tenant, hooks, bytes}` comes off that tenant's share, never below zero,
@@ -205,4 +329,255 @@ defmodule Ankusa.Edge.Hold do
   rescue
     ArgumentError -> :ok
   end
+
+  # ── reading ─────────────────────────────────────────────────────────────────
+
+  # The tenants to read, in name order: the ones given, or every tenant with
+  # holds, found one seek at a time.
+  defp tenants(nil), do: {:seek, Keys.family(:holds).lo}
+  defp tenants(tenants) when is_list(tenants), do: {:list, tenants |> Enum.uniq() |> Enum.sort()}
+
+  defp next_tenant(_instance, {:list, []}), do: {:ok, nil}
+  defp next_tenant(_instance, {:list, [tenant | rest]}), do: {:ok, {tenant, {:list, rest}}}
+
+  defp next_tenant(instance, {:seek, from}) do
+    case Store.first(instance, :holds, {from, Keys.family(:holds).hi}) do
+      {:ok, {key, _value}} ->
+        {tenant, _received_at, _id} = Keys.decode_hold_summary(key)
+        {:ok, {tenant, {:seek, tenant_end(tenant)}}}
+
+      other ->
+        other
+    end
+  end
+
+  defp recent_tenants(instance, iter, filter, left, budget, acc) do
+    with {:ok, {tenant, iter}} <- next_tenant(instance, iter),
+         range = tenant_range(tenant, Map.get(filter, :since), Map.get(filter, :until)),
+         {:ok, {scanned, n, entries, _last}} <-
+           fold(instance, range, filter, left, budget, &page_hit/3, reverse: true) do
+      # A reverse fold meets the newest first; the hits are kept newest last.
+      acc = [entries |> Enum.reverse() |> Enum.map(&elem(&1, 1)) | acc]
+      left = left - n
+      budget = budget - scanned
+
+      if left <= 0 or budget <= 0,
+        do: {:ok, acc |> Enum.reverse() |> Enum.concat()},
+        else: recent_tenants(instance, iter, filter, left, budget, acc)
+    else
+      {:ok, nil} -> {:ok, acc |> Enum.reverse() |> Enum.concat()}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # One linear fold of the family for every tenant; one fold of each tenant's
+  # range, narrowed to `since..until`, for a list of them.
+  defp walk(instance, nil, filter, cursor, limit, max_scan, hit) do
+    %{lo: lo, hi: hi} = Keys.family(:holds)
+    lower = if cursor, do: cursor <> <<0>>, else: lo
+
+    with {:ok, acc} <- fold(instance, {lower, hi}, filter, limit, max_scan, hit),
+         do: finish(acc, limit, max_scan)
+  end
+
+  defp walk(instance, tenants, filter, cursor, limit, max_scan, hit) when is_list(tenants) do
+    {from, resume} =
+      case cursor do
+        nil -> {nil, nil}
+        key -> {key |> Keys.decode_hold_summary() |> elem(0), key <> <<0>>}
+      end
+
+    {:list, sorted} = tenants(tenants)
+
+    sorted
+    |> Enum.drop_while(&(from != nil and &1 < from))
+    |> Enum.reduce_while({:ok, {0, 0, [], nil}}, fn tenant, {:ok, acc} ->
+      {lower, upper} = tenant_range(tenant, Map.get(filter, :since), Map.get(filter, :until))
+      lower = if tenant == from, do: max(lower, resume), else: lower
+
+      case fold(instance, {lower, upper}, filter, limit, max_scan, hit, [], acc) do
+        {:ok, {scanned, n, _hits, _last} = acc} when scanned >= max_scan or n >= limit ->
+          {:halt, {:ok, acc}}
+
+        {:ok, acc} ->
+          {:cont, {:ok, acc}}
+
+        {:error, reason} ->
+          {:halt, {:error, reason}}
+      end
+    end)
+    |> case do
+      {:ok, acc} -> finish(acc, limit, max_scan)
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # Only running off the last range means every hold in it was examined.
+  defp finish({scanned, n, hits, last}, limit, max_scan),
+    do: {:ok, Enum.reverse(hits), last, n < limit and scanned < max_scan, scanned}
+
+  # `{scanned, hits_n, hits (newest first), last_key}`. The budget is checked
+  # before the filter, so a filter that matches little cannot fold the class.
+  defp fold(instance, range, filter, limit, max_scan, hit, opts \\ [], acc \\ {0, 0, [], nil})
+
+  defp fold(_instance, {lower, upper}, _filter, _limit, _max_scan, _hit, _opts, acc)
+       when lower >= upper,
+       do: {:ok, acc}
+
+  defp fold(instance, range, filter, limit, max_scan, hit, opts, acc) do
+    Store.fold(
+      instance,
+      :holds,
+      range,
+      acc,
+      fn
+        _key, _value, {scanned, _n, _hits, _last} = state when scanned >= max_scan ->
+          {:halt, state}
+
+        key, value, {scanned, n, hits, _last} ->
+          case hit.(key, value, filter) do
+            {:hit, found} when n + 1 >= limit ->
+              {:halt, {scanned + 1, n + 1, [found | hits], key}}
+
+            {:hit, found} ->
+              {:cont, {scanned + 1, n + 1, [found | hits], key}}
+
+            :skip ->
+              {:cont, {scanned + 1, n, hits, key}}
+          end
+      end,
+      opts
+    )
+  end
+
+  defp page_hit(key, value, filter) do
+    with {:ok, summary} <- Quarantine.decode_summary(value),
+         true <- matches?(filter, key, summary) do
+      {:hit, {key, summary}}
+    else
+      _ -> :skip
+    end
+  end
+
+  # An undecodable summary matches only a purge with no reason, source or id
+  # filter, and counts 0 bytes, as it does against the share.
+  defp purge_hit(key, value, filter) do
+    decoded = Quarantine.decode_summary(value)
+
+    hit? =
+      case decoded do
+        {:ok, summary} ->
+          matches?(filter, key, summary)
+
+        :error ->
+          in_window?(filter, key) and
+            Enum.all?([:reason, :source_id, :id], &(Map.get(filter, &1) == nil))
+      end
+
+    if hit?, do: {:hit, {key, Quarantine.summary_size(decoded)}}, else: :skip
+  end
+
+  defp matches?(filter, key, summary) do
+    in_window?(filter, key) and
+      Enum.all?([:reason, :source_id, :id], fn field ->
+        case Map.get(filter, field) do
+          nil -> true
+          wanted -> Map.get(summary, field) == wanted
+        end
+      end)
+  end
+
+  # `since..until` from the key, which carries `received_at`.
+  defp in_window?(filter, key) do
+    {_tenant, received_at, _id} = Keys.decode_hold_summary(key)
+    since = Map.get(filter, :since)
+    until = Map.get(filter, :until)
+    (since == nil or received_at >= since) and (until == nil or received_at <= until)
+  end
+
+  # The tenant's summaries received in `since..until` (ms, inclusive; `nil` is
+  # unbounded), half-open. A bound outside 64 bits is clamped, never wrapped.
+  defp tenant_range(tenant, since, until) do
+    prefix = Keys.hold_prefix(tenant)
+    lower = <<prefix::binary, (since || 0) |> max(0) |> min(@max_ms)::64>>
+
+    upper =
+      if until == nil or until >= @max_ms,
+        do: tenant_end(tenant),
+        else: <<prefix::binary, max(until + 1, 0)::64>>
+
+    {lower, upper}
+  end
+
+  # The first key past every summary of `tenant`: its prefix ends with a 0.
+  defp tenant_end(tenant), do: <<?h, tenant::binary, 1>>
+
+  # ── deleting ────────────────────────────────────────────────────────────────
+
+  defp delete_hits(_instance, [], _filter, _limit, more, _opts),
+    do: {:ok, %{deleted: 0, bytes: 0, more: more}}
+
+  defp delete_hits(instance, hits, filter, limit, more, opts) do
+    case Quarantine.delete(
+           instance,
+           :policy,
+           hits,
+           purge_attrs(filter, limit),
+           Context.from_opts(opts)
+         ) do
+      {:ok, deleted} ->
+        {:ok, %{deleted: length(deleted), bytes: bytes(deleted), more: more}}
+
+      {:error, :store_unavailable} = error ->
+        error
+    end
+  end
+
+  # What a purge says about itself: the class, the filter and what it took
+  # (`Quarantine.delete/5` adds the count and the bytes), never a body.
+  defp purge_attrs(filter, limit) do
+    filter_detail =
+      for {key, value} when not is_nil(value) <- filter, into: %{} do
+        {Atom.to_string(key), if(is_atom(value), do: Atom.to_string(value), else: value)}
+      end
+
+    %{
+      action: "quarantine.purge",
+      resource: "quarantine",
+      detail: %{"class" => "policy", "filter" => filter_detail, "limit" => limit}
+    }
+  end
+
+  defp erase_from(instance, lower, upper, counts) do
+    result =
+      Store.fold(instance, :holds, {lower, upper}, {0, []}, fn key, value, {n, hits} ->
+        hits = [{key, Quarantine.summary_size(Quarantine.decode_summary(value))} | hits]
+        if n + 1 >= @erase_batch, do: {:halt, {n + 1, hits}}, else: {:cont, {n + 1, hits}}
+      end)
+
+    with {:ok, {n, [{last, _size} | _] = newest_first}} <- result,
+         {:ok, deleted} <-
+           Quarantine.delete(
+             instance,
+             :policy,
+             Enum.reverse(newest_first),
+             nil,
+             Context.system(),
+             claims: :override
+           ) do
+      counts = %{
+        holds: counts.holds + length(deleted),
+        hold_bytes: counts.hold_bytes + bytes(deleted)
+      }
+
+      if n < @erase_batch,
+        do: {:ok, counts},
+        else: erase_from(instance, last <> <<0>>, upper, counts)
+    else
+      {:ok, {0, []}} -> {:ok, counts}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp bytes(hits), do: Enum.reduce(hits, 0, fn {_key, size}, sum -> sum + size end)
 end

@@ -28,7 +28,7 @@ defmodule Ankusa.Admin.Router do
   | `POST /v1/replays` | `replays:write` + a `tenant` (filtered), and `dlq:write` / `quarantine:write` for those kinds |
   | `GET /v1/replays[/:id]` | `replays:read` + a `tenant` (filtered) |
   | `PATCH /v1/replays/:id` | `replays:write` + a `tenant` (filtered) |
-  | `GET /v1/quarantine`, `DELETE /v1/quarantine` | `quarantine:read` / `quarantine:write` + a `tenant` (filtered) |
+  | `GET /v1/quarantine`, `DELETE /v1/quarantine` (either class: `?class=policy` for held hooks) | `quarantine:read` / `quarantine:write` + a `tenant` (filtered) |
   | `GET /v1/tenants/:tenant/sources[/:name]` | `sources:read` + `tenant:<tenant>` |
   | `POST/PUT/DELETE /v1/tenants/:tenant/sources[/:name]` | `sources:write` + `tenant:<tenant>` |
   | `GET /v1/rate-limits` | `rate_limits:read` + a `tenant` (filtered) |
@@ -89,6 +89,9 @@ defmodule Ankusa.Admin.Router do
   # calls, small enough that one call never holds the pen for long.
   @default_purge_limit 1000
   @max_purge_limit 10_000
+  # The pen's two classes (ADR 0007 §5), and the reasons a hold carries.
+  @quarantine_classes %{"verification" => :verification, "policy" => :policy}
+  @hold_reasons %{"quota_exceeded" => :quota_exceeded, "suspended" => :suspended}
 
   # Same rule as `Ankusa.SourceStore` (and `ClaimCheck.Ref`): a tenant or source
   # name is a URL path segment and a storage partition, so it must not need
@@ -461,50 +464,81 @@ defmodule Ankusa.Admin.Router do
     })
   end
 
+  # `class` picks the pen's class (ADR 0007 §5): `verification`, the default,
+  # lists what it always listed; `policy` lists holds, tenants in name order and
+  # each newest first, and takes `reason`, `since` and `until` too.
   defp quarantine_index(conn, tenants) do
     params = Plug.Conn.fetch_query_params(conn).query_params
 
-    case int_param(params, "limit", @default_limit) do
-      {:ok, limit} ->
-        case Ankusa.Edge.Quarantine.recent(
-               instance(conn),
-               clamp_limit(limit),
-               tenant_filter(tenants)
-             ) do
-          {:ok, entries} ->
-            send_json(conn, 200, %{entries: Enum.map(entries, &quarantine_entry/1)})
+    with {:ok, class} <- quarantine_class(params),
+         {:ok, reason} <- hold_reason(params, class),
+         {:ok, window} <- list_window(params, class),
+         {:ok, limit} <- int_param(params, "limit", @default_limit) do
+      listed =
+        case class do
+          :verification ->
+            Ankusa.Edge.Quarantine.recent(
+              instance(conn),
+              clamp_limit(limit),
+              tenant_filter(tenants)
+            )
 
-          {:error, _reason} ->
-            send_json(conn, 503, %{error: "store_unavailable"})
+          :policy ->
+            Ankusa.Edge.Hold.recent(
+              instance(conn),
+              clamp_limit(limit),
+              Map.merge(window, %{tenants: tenants, reason: reason})
+            )
         end
 
-      {:error, field} ->
-        invalid_filter(conn, field)
+      case listed do
+        {:ok, entries} ->
+          send_json(conn, 200, %{entries: Enum.map(entries, &quarantine_entry(&1, class))})
+
+        {:error, _reason} ->
+          send_json(conn, 503, %{error: "store_unavailable"})
+      end
+    else
+      {:error, field} -> invalid_filter(conn, field)
     end
   end
 
   # `since`/`until` are inclusive bounds on `received_at` (ms). No filter at
-  # all purges the oldest `limit` entries, of the caller's tenants only.
+  # all purges the oldest `limit` entries of the class, of the caller's
+  # tenants only.
   defp quarantine_purge(conn, tenants) do
     params = Plug.Conn.fetch_query_params(conn).query_params
 
-    with {:ok, source_id} <- string_param(params, "source_id"),
+    with {:ok, class} <- quarantine_class(params),
+         {:ok, reason} <- hold_reason(params, class),
+         {:ok, source_id} <- string_param(params, "source_id"),
          {:ok, id} <- string_param(params, "id"),
-         {:ok, since} <- non_neg_param(params, "since"),
-         {:ok, until} <- non_neg_param(params, "until"),
-         :ok <- if(since && until && until < since, do: {:error, "until"}, else: :ok),
+         {:ok, window} <- time_window(params),
          {:ok, limit} <- int_param(params, "limit", @default_purge_limit) do
-      filter =
-        Map.merge(
-          %{source_id: source_id, id: id, since: since, until: until},
-          tenant_filter(tenants)
-        )
-
+      filter = Map.merge(%{source_id: source_id, id: id}, window)
       limit = limit |> max(1) |> min(@max_purge_limit)
+      audit = [audit: Context.from_conn(conn)]
 
-      case Ankusa.Edge.Quarantine.purge(instance(conn), filter, limit,
-             audit: Context.from_conn(conn)
-           ) do
+      purged =
+        case class do
+          :verification ->
+            Ankusa.Edge.Quarantine.purge(
+              instance(conn),
+              Map.merge(filter, tenant_filter(tenants)),
+              limit,
+              audit
+            )
+
+          :policy ->
+            Ankusa.Edge.Hold.purge(
+              instance(conn),
+              Map.merge(filter, %{tenants: tenants, reason: reason}),
+              limit,
+              audit
+            )
+        end
+
+      case purged do
         {:ok, %{deleted: deleted, bytes: bytes, more: more}} ->
           send_json(conn, 200, %{deleted: deleted, bytes: bytes, more: more})
 
@@ -518,6 +552,30 @@ defmodule Ankusa.Admin.Router do
 
   defp tenant_filter(nil), do: %{}
   defp tenant_filter(tenants), do: %{tenants: tenants}
+
+  defp quarantine_class(params) do
+    with {:ok, class} <- optional_enum(params, "class", @quarantine_classes),
+         do: {:ok, class || :verification}
+  end
+
+  # A hold's reason; the verification class has no such filter.
+  defp hold_reason(params, :verification),
+    do: if(Map.has_key?(params, "reason"), do: {:error, "reason"}, else: {:ok, nil})
+
+  defp hold_reason(params, :policy), do: optional_enum(params, "reason", @hold_reasons)
+
+  # The verification class's list takes no window; the policy class's does.
+  defp list_window(_params, :verification), do: {:ok, %{}}
+  defp list_window(params, :policy), do: time_window(params)
+
+  defp time_window(params) do
+    with {:ok, since} <- non_neg_param(params, "since"),
+         {:ok, until} <- non_neg_param(params, "until") do
+      if since && until && until < since,
+        do: {:error, "until"},
+        else: {:ok, %{since: since, until: until}}
+    end
+  end
 
   defp non_neg_param(params, key) do
     case int_param(params, key, nil) do
@@ -1273,19 +1331,25 @@ defmodule Ankusa.Admin.Router do
   defp dlq_error_class(class), do: to_string(class)
 
   # `tenant_id` and `size` are absent from entries written before the pen kept
-  # them (0.4): `null`.
+  # them (0.4): `null`. A verification entry's reason is the verifier's term,
+  # `inspect/1`ed; a hold's is its plain name.
   defp quarantine_entry(
-         %{id: id, source_id: source_id, received_at: received_at, reason: reason} = e
+         %{id: id, source_id: source_id, received_at: received_at, reason: reason} = e,
+         class
        ) do
     %{
       id: id,
+      class: Atom.to_string(class),
       source_id: source_id,
       tenant_id: Map.get(e, :tenant_id),
       received_at: received_at,
-      reason: inspect(reason),
+      reason: entry_reason(class, reason),
       size: Map.get(e, :size)
     }
   end
+
+  defp entry_reason(:policy, reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp entry_reason(_class, reason), do: inspect(reason)
 
   # ── request bits ────────────────────────────────────────────────────────────
 

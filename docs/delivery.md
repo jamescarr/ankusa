@@ -1822,6 +1822,28 @@ list, a purge and a quarantine replay are limited to the caller's tenants:
 deletes only those tenants' entries, and `tenant:*` is required for the whole
 pen. An entry written before the pen kept the tenant belongs to `default`.
 
+**The policy class** is read and purged on the same routes with
+`class=policy`. `GET /v1/quarantine?class=policy` lists held hooks tenant by
+tenant in name order, each tenant's newest first, every entry with
+`"class": "policy"` and its plain `"reason"` (`quota_exceeded` or
+`suspended`); it takes `tenant`, `reason` and `since`/`until`.
+`DELETE /v1/quarantine?class=policy` deletes up to `limit` of them, oldest
+first within a tenant, filtered by `tenant`, `reason`, `source_id`, `id` and
+`since`/`until`. Without `class` both routes are the verification class's, as
+they always were (every entry says `"class": "verification"`), and `reason`
+there is `400 invalid_filter`. Scopes and the tenant filter are the same for
+both classes. A purge of holds scans in the caller, at most 100 000 holds a
+call (`more` as below), and hands the pen what it found: the pen deletes them
+in one synced batch with one `quarantine.purge` audit row whose detail says
+`"class": "policy"`, and gives each one back to its tenant's share and to the
+class's count before it answers, so a caller that times out or dies after the
+pen committed leaves nothing counted. An entry a running release has claimed
+is neither deleted nor counted. A tenant erase deletes the tenant's holds
+with its other pen entries: they are one range, deleted in synced batches of
+500, and the erase's `tenant.delete` row counts them as `holds` and
+`hold_bytes`. From Elixir: `Ankusa.Edge.Hold.recent/3` and
+`Ankusa.Edge.Hold.purge/4`.
+
 **Release** with a `quarantine` replay job, after fixing the source's secret:
 
 ```sh

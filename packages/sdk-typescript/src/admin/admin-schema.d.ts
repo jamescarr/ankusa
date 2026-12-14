@@ -255,16 +255,21 @@ export interface paths {
          * @description The newest quarantined entries from this node's store, newest first.
          *     Metadata only — bodies are never returned; the whole request stays in
          *     the store until a `quarantine` replay job releases it or a purge
-         *     deletes it.
+         *     deletes it. `class=policy` lists the hooks held for tenants instead:
+         *     tenants in name order, each tenant's newest first, at most 100 000
+         *     entries examined per call.
          */
         get: operations["listQuarantined"];
         put?: never;
         post?: never;
         /**
          * Delete quarantined hooks
-         * @description Deletes up to `limit` entries matching every given filter, oldest
-         *     first, in one synced batch, and frees their bytes against
-         *     `quarantine.max_bytes`. No filter deletes the oldest `limit` entries.
+         * @description Deletes up to `limit` entries of the class matching every given
+         *     filter, oldest first, in one synced batch, and frees their bytes
+         *     against `quarantine.max_bytes` (`class=policy`: against each tenant's
+         *     share and `quarantine.hold_total_bytes`, tenants in name order, each
+         *     oldest first). No filter deletes the oldest `limit` entries. An entry a
+         *     running release job has claimed is neither deleted nor counted.
          *     Deleted hooks are gone for good — to keep the ones that now verify, run
          *     a `quarantine` replay job first. One call examines at most 100 000
          *     entries, oldest first; `more: true` says it stopped there, before
@@ -416,7 +421,8 @@ export interface paths {
          * @description Starts a resumable job that deletes everything this node holds for the
          *     tenant: its stored sources and routes (each a `deleted` lifecycle event),
          *     its rate-limit override, its pending, in-flight and dead delivery rows,
-         *     archive obligations, quarantine rows, claim objects (`claims/tenant=<t>/`
+         *     archive obligations, quarantine rows of both classes (its held hooks
+         *     too), claim objects (`claims/tenant=<t>/`
          *     on every claim store), dedupe keys and entities; then writes the tombstone
          *     `m:erased:<tenant>` and one `tenant.delete` audit row in one synced batch,
          *     which becomes the `io.ankusa.tenant.deleted` lifecycle event. The tenant is
@@ -801,14 +807,19 @@ export interface components {
         };
         QuarantineEntry: {
             id: string;
+            /**
+             * @description The pen's class the entry is held in.
+             * @enum {string}
+             */
+            class: "verification" | "policy";
             source_id: string;
             /** @description The hook's tenant (`default` unless the source or a tenant route set one); `null` only for entries held before the pen recorded it. */
             tenant_id?: string | null;
             /** @description When the edge received the hook, unix milliseconds. */
             received_at: number;
-            /** @description `inspect/1` of the verifier failure, e.g. `:no_match`. */
+            /** @description For `verification`, `inspect/1` of the verifier failure, e.g. `:no_match`; for `policy`, why the hook is held: `quota_exceeded` or `suspended`. */
             reason: string;
-            /** @description Bytes the entry holds against `quarantine.max_bytes`; `null` for entries held before the pen recorded it. */
+            /** @description Bytes the entry holds against its class's ceiling (`quarantine.max_bytes`, or `quarantine.hold_total_bytes` and the tenant's share for `policy`); `null` for entries held before the pen recorded it. */
             size?: number | null;
         };
         QuarantinePage: {
@@ -817,7 +828,7 @@ export interface components {
         QuarantinePurge: {
             /** @description Entries deleted. */
             deleted: number;
-            /** @description The bytes they held against `quarantine.max_bytes`. */
+            /** @description The bytes they held against their class's ceiling. */
             bytes: number;
             /**
              * @description `true` when the call examined 100 000 entries without finding
@@ -1402,7 +1413,7 @@ export interface components {
         };
     };
     responses: {
-        /** @description `400`. `invalid_filter`: a non-integer `since`, `until` or `limit`, a negative `since`/`until` or an `until` before `since` on a quarantine purge, a non-string `source_id` or `id`, a replay spec with an unknown key or a bad field (`kind`, `since`/`until`, `from`/`to`, `sinks`, `rate`, `max_lag_ms`, `state`), or a replay body that is not a JSON object or is over 64 KiB. `field` names the offending parameter or key. */
+        /** @description `400`. `invalid_filter`: a non-integer `since`, `until` or `limit`, a negative `since`/`until` or an `until` before `since` on a quarantine purge, a non-string `source_id` or `id`, an unknown quarantine `class` or `reason`, or a `reason` without `class=policy`, a replay spec with an unknown key or a bad field (`kind`, `since`/`until`, `from`/`to`, `sinks`, `rate`, `max_lag_ms`, `state`), or a replay body that is not a JSON object or is over 64 KiB. `field` names the offending parameter or key. */
         InvalidFilter: {
             headers: {
                 [name: string]: unknown;
@@ -1573,7 +1584,16 @@ export interface components {
             };
         };
     };
-    parameters: never;
+    parameters: {
+        /**
+         * @description The pen's class (ADR 0007 §5): `verification`, hooks that failed
+         *     verification, or `policy`, verified hooks held for a tenant past its
+         *     quota or while it is suspended. Anything else is `400 invalid_filter`.
+         */
+        QuarantineClass: "verification" | "policy";
+        /** @description `class=policy` only (otherwise `400 invalid_filter`): the holds with this reason. */
+        HoldReason: "quota_exceeded" | "suspended";
+    };
     requestBodies: never;
     headers: never;
     pathItems: never;
@@ -1962,6 +1982,18 @@ export interface operations {
     listQuarantined: {
         parameters: {
             query?: {
+                /**
+                 * @description The pen's class (ADR 0007 §5): `verification`, hooks that failed
+                 *     verification, or `policy`, verified hooks held for a tenant past its
+                 *     quota or while it is suspended. Anything else is `400 invalid_filter`.
+                 */
+                class?: components["parameters"]["QuarantineClass"];
+                /** @description `class=policy` only (otherwise `400 invalid_filter`): the holds with this reason. */
+                reason?: components["parameters"]["HoldReason"];
+                /** @description `class=policy` only: inclusive lower bound on `received_at`, unix milliseconds. */
+                since?: number;
+                /** @description `class=policy` only: inclusive upper bound on `received_at`, unix milliseconds. Must not be less than `since`. */
+                until?: number;
                 /** @description Maximum entries returned. Values outside 0..1000 are clamped to that range. */
                 limit?: number;
             };
@@ -1990,6 +2022,14 @@ export interface operations {
     purgeQuarantined: {
         parameters: {
             query?: {
+                /**
+                 * @description The pen's class (ADR 0007 §5): `verification`, hooks that failed
+                 *     verification, or `policy`, verified hooks held for a tenant past its
+                 *     quota or while it is suspended. Anything else is `400 invalid_filter`.
+                 */
+                class?: components["parameters"]["QuarantineClass"];
+                /** @description `class=policy` only (otherwise `400 invalid_filter`): the holds with this reason. */
+                reason?: components["parameters"]["HoldReason"];
                 /** @description Exact source id. */
                 source_id?: string;
                 /** @description Exact envelope id. */

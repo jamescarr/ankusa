@@ -702,8 +702,29 @@ defmodule Ankusa.Admin.RouterTest do
 
     assert %{"entries" => [entry]} = JSON.decode!(conn.resp_body)
     assert entry["source_id"] == "strict"
+    assert entry["class"] == "verification"
     assert entry["reason"] =~ "missing_signature"
     refute Map.has_key?(entry, "body")
+
+    # The class is explicit or the default; holds are another class, and a
+    # reason filter is the policy class's alone.
+    conn = call(config.instance, :get, "/v1/quarantine?class=verification")
+    assert %{"entries" => [_]} = JSON.decode!(conn.resp_body)
+    conn = call(config.instance, :get, "/v1/quarantine?class=policy")
+    assert %{"entries" => []} = JSON.decode!(conn.resp_body)
+
+    for {query, field} <- [
+          {"class=holds", "class"},
+          {"reason=suspended", "reason"},
+          {"class=verification&reason=suspended", "reason"},
+          {"class=policy&reason=bad_signature", "reason"},
+          {"class=policy&since=10&until=5", "until"}
+        ],
+        method <- [:get, :delete] do
+      conn = call(config.instance, method, "/v1/quarantine?" <> query)
+      assert conn.status == 400, "#{method} #{query} was #{conn.status}"
+      assert JSON.decode!(conn.resp_body) == %{"error" => "invalid_filter", "field" => field}
+    end
   end
 
   test "DELETE /v1/quarantine purges the matching entries and reports their bytes" do
@@ -2629,6 +2650,89 @@ defmodule Ankusa.Admin.RouterTest do
                json(tcall(inst, :delete, "/v1/quarantine?tenant=acme", "operator"))
 
       assert %{"deleted" => 1} = json(tcall(inst, :delete, "/v1/quarantine", "operator"))
+    end
+
+    test "tenant scoped holds: list and purge only the caller's tenants, oldest purged first" do
+      config = start_tenant_instance(quarantining_sources())
+      inst = config.instance
+      share = %{max_hooks: 10, max_bytes: 1_000_000}
+      at = System.system_time(:millisecond) - 10_000
+
+      [old, new, globex] =
+        for {tenant, i} <- [{"acme", 0}, {"acme", 1}, {"globex", 2}] do
+          body = ~s({"n":#{i}})
+
+          env = %Ankusa.Envelope{
+            id: Ankusa.UUIDv7.generate(),
+            source_id: "#{tenant}.strict",
+            tenant_id: tenant,
+            received_at: at + i,
+            method: "POST",
+            path: "/webhooks/#{tenant}.strict",
+            headers: [],
+            body: body,
+            size: byte_size(body)
+          }
+
+          assert :ok = Ankusa.Edge.Hold.put(inst, env, :quota_exceeded, share)
+          env
+        end
+
+      # The verification class is what an unqualified list shows.
+      assert %{"entries" => []} = json(tcall(inst, :get, "/v1/quarantine", "operator"))
+
+      assert %{"entries" => [first, second]} =
+               json(tcall(inst, :get, "/v1/quarantine?class=policy", "acme"))
+
+      assert [first["id"], second["id"]] == [new.id, old.id]
+
+      assert %{"class" => "policy", "reason" => "quota_exceeded", "tenant_id" => "acme"} =
+               first
+
+      assert %{"entries" => [%{"id" => globex_id}]} =
+               json(tcall(inst, :get, "/v1/quarantine?class=policy", "globex"))
+
+      assert globex_id == globex.id
+
+      assert %{"entries" => all} =
+               json(tcall(inst, :get, "/v1/quarantine?class=policy", "operator"))
+
+      assert Enum.map(all, & &1["id"]) == [new.id, old.id, globex.id]
+
+      assert %{"entries" => []} =
+               json(tcall(inst, :get, "/v1/quarantine?class=policy&reason=suspended", "operator"))
+
+      for method <- [:get, :delete] do
+        conn = tcall(inst, method, "/v1/quarantine?class=policy&tenant=globex", "acme")
+        assert conn.status == 403
+        assert %{"scope" => "tenant:globex"} = json(conn)
+      end
+
+      # An unfiltered purge by a tenant-limited principal takes only its own,
+      # oldest first, in one audited batch naming the class.
+      assert %{"deleted" => 1, "bytes" => bytes, "more" => false} =
+               json(tcall(inst, :delete, "/v1/quarantine?class=policy&limit=1", "acme"))
+
+      assert %{"entries" => [%{"id" => left_id}]} =
+               json(tcall(inst, :get, "/v1/quarantine?class=policy", "acme"))
+
+      assert left_id == new.id
+      assert %{hooks: 1, bytes: acme_bytes} = Ankusa.Edge.Hold.held(inst, "acme")
+      assert acme_bytes > 0 and bytes > 0
+
+      assert {:ok, %{entries: [row]}} = Ankusa.Audit.list(inst, action: "quarantine.purge")
+
+      assert %{"class" => "policy", "deleted" => 1, "filter" => %{"tenants" => ["acme"]}} =
+               row.detail
+
+      # A verification purge does not touch holds.
+      assert %{"deleted" => 0} = json(tcall(inst, :delete, "/v1/quarantine", "operator"))
+
+      assert %{"deleted" => 2} =
+               json(tcall(inst, :delete, "/v1/quarantine?class=policy", "operator"))
+
+      assert {:ok, %{held_hooks: 0, held_bytes: 0, held_tenants: 0}} =
+               Ankusa.Edge.Quarantine.held(inst)
     end
 
     test "DELETE /v1/dlq evicts archived rows of the caller's tenants, is 401/403 without scope, and is audited" do
