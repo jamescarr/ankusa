@@ -67,13 +67,16 @@ defmodule Ankusa.Edge.Quarantine do
   verification, keyed by time, bounded per source and by `max_bytes`. The
   *policy* class holds verified hooks for a tenant (`Ankusa.Edge.Hold`): keyed
   by tenant (`Keys.hold_summary/3`, family `holds`), so a tenant's holds are one
-  range, and bounded by a share per tenant and by a ceiling of its own,
-  `quarantine.hold_total_bytes`. The two classes share the pen's process, its
-  group commit and its #{1_000} waiting writes (`write/4`), and nothing else:
-  neither's bytes count against the other's ceiling. The pen counts the policy
-  class in `:held_bytes` and `:held_hooks`, and each tenant's share in a table of
-  `{tenant, hooks, bytes, full}` rows (`shares_table/1`), all rebuilt at boot by
-  one fold of the family.
+  range, and bounded by a share per tenant, a write bucket per tenant (a row
+  keyed `{:hold, tenant}` in the same bucket table as the sources', swept the
+  same way) and a ceiling of its own, `quarantine.hold_total_bytes`. The two
+  classes share the pen's process, its group commit and its #{1_000} waiting
+  writes (`write/4`), and nothing else: neither's bytes count against the
+  other's ceiling, and at most #{500} of the waiting writes are policy holds
+  (`:hold_pending`), so the verification class always has the other half. The
+  pen counts the policy class in `:held_bytes` and `:held_hooks`, and each
+  tenant's share in a table of `{tenant, hooks, bytes, full}` rows
+  (`shares_table/1`), all rebuilt at boot by one fold of the family.
   """
 
   use GenServer
@@ -110,6 +113,9 @@ defmodule Ankusa.Edge.Quarantine do
   @write_timeout_ms 5_000
   # Writes waiting for the pen (queued or in the group being committed).
   @max_pending 1_000
+  # Of those, the most that may be policy holds (ADR 0007 §5): the verification
+  # class always has the rest.
+  @max_hold_pending 500
   # The most writes one group commit takes.
   @write_group 256
 
@@ -153,13 +159,20 @@ defmodule Ankusa.Edge.Quarantine do
             "quarantine.max_bytes must be a positive integer, got #{inspect(max_bytes)}"
     end
 
-    for key <- [:hold_total_bytes, :hold_max_hooks, :hold_max_bytes] do
+    for key <- [:hold_total_bytes, :hold_max_hooks, :hold_max_bytes, :hold_burst] do
       value = Map.get(quarantine, key)
 
       unless is_integer(value) and value >= 1 do
         raise ArgumentError,
               "quarantine.#{key} must be a positive integer, got #{inspect(value)}"
       end
+    end
+
+    hold_rate = Map.get(quarantine, :hold_rate)
+
+    unless is_number(hold_rate) and hold_rate > 0 do
+      raise ArgumentError,
+            "quarantine.hold_rate must be a positive number, got #{inspect(hold_rate)}"
     end
 
     :ok
@@ -197,10 +210,10 @@ defmodule Ankusa.Edge.Quarantine do
   # then the bytes and the write. Whatever refuses the hook after that gives
   # the token back.
   defp charged_put(instance, env, reason, tenant) do
-    limits = Ankusa.config(instance).quarantine
+    %{burst: burst, rate: rate} = Ankusa.config(instance).quarantine
     source_id = env.source_id
 
-    case charge(instance, source_id, limits) do
+    case charge_bucket(instance, source_id, rate, burst) do
       {:error, {:rate_limited, retry_after_ms}} ->
         refused(:rate_limited, instance, source_id, tenant)
         {:rate_limited, retry_after_ms}
@@ -211,12 +224,12 @@ defmodule Ankusa.Edge.Quarantine do
             :ok
 
           :full ->
-            refund(instance, source_id, increment)
+            refund_bucket(instance, source_id, increment)
             refused(:full, instance, source_id, tenant)
             :full
 
           {:error, _reason} = error ->
-            refund(instance, source_id, increment)
+            refund_bucket(instance, source_id, increment)
             error
         end
     end
@@ -233,7 +246,9 @@ defmodule Ankusa.Edge.Quarantine do
   @spec hit(atom(), String.t(), String.t() | nil) ::
           :ok | {:rate_limited, pos_integer()} | {:error, :store_unavailable}
   def hit(instance, source_id, tenant_id) do
-    case charge(instance, source_id, Ankusa.config(instance).quarantine) do
+    %{burst: burst, rate: rate} = Ankusa.config(instance).quarantine
+
+    case charge_bucket(instance, source_id, rate, burst) do
       {:ok, _increment} ->
         :ok
 
@@ -662,21 +677,33 @@ defmodule Ankusa.Edge.Quarantine do
 
   # ── request-side admission ────────────────────────────────────────────────
 
-  defp charge(instance, source_id, %{burst: burst, rate: rate}) do
+  @doc false
+  # Take one token of the bucket `key` in the pen's bucket table (GCRA, as
+  # `Ankusa.Edge.RateLimiter`'s buckets are): `burst` back to back, refilled
+  # `rate` a second. A source's bucket is keyed by its id, a tenant's write
+  # bucket for the policy class by `{:hold, tenant}` (`Ankusa.Edge.Hold`); the
+  # pen's 60 s sweep drops either once it is full again. Returns the increment
+  # to hand `refund_bucket/3` if what follows refuses the hook. A pen that is
+  # not running raises `ArgumentError` (its table went with it).
+  @spec charge_bucket(atom(), term(), number(), pos_integer()) ::
+          {:ok, pos_integer()} | {:error, {:rate_limited, pos_integer()}}
+  def charge_bucket(instance, key, rate, burst) do
     {increment, capacity} =
       RateLimiter.gcra(System.convert_time_unit(1, :second, :native), rate, burst, 1)
 
-    case RateLimiter.hit_bucket(buckets_table(instance), source_id, increment, capacity) do
+    case RateLimiter.hit_bucket(buckets_table(instance), key, increment, capacity) do
       :ok -> {:ok, increment}
       {:error, {:rate_limited, _retry_after_ms}} = denied -> denied
     end
   end
 
-  # Moves the row's arrival time back by what `charge/3` moved it forward: a
-  # refusal after the token was taken must not have cost the source anything.
-  # A row the sweep deleted meanwhile was a full bucket already.
-  defp refund(instance, source_id, increment) do
-    :ets.update_counter(buckets_table(instance), source_id, {2, -increment})
+  @doc false
+  # Moves the row's arrival time back by what `charge_bucket/4` moved it
+  # forward: a refusal after the token was taken must not have cost the bucket
+  # anything. A row the sweep deleted meanwhile was a full bucket already.
+  @spec refund_bucket(atom(), term(), pos_integer()) :: :ok
+  def refund_bucket(instance, key, increment) do
+    :ets.update_counter(buckets_table(instance), key, {2, -increment})
     :ok
   rescue
     ArgumentError -> :ok
@@ -717,19 +744,21 @@ defmodule Ankusa.Edge.Quarantine do
   # The reservation and the group-commit call, for either class: `size` bytes
   # against the class's ceiling (`:verification`: `:bytes` against
   # `quarantine.max_bytes`; `:policy`: `:held_bytes` against
-  # `quarantine.hold_total_bytes`), then one of the pen's 1 000 waiting
-  # writes, then the class's entry count (`:entries` or `:held_hooks`), then the
+  # `quarantine.hold_total_bytes`), then, for `:policy` only, one of the
+  # class's 500 waiting writes (`:hold_pending`), then one of the pen's
+  # 1 000, then the class's entry count (`:entries` or `:held_hooks`), then the
   # write. Charge first, compare, undo on refusal: two racers at the edge of a
-  # cap see different counts, so the pen never passes a ceiling or
-  # `@max_pending`, and a refusal leaves every count as it found it (`:full`,
-  # `{:error, :overload}`, or `{:error, :store_unavailable}` when the store
-  # refused the batch).
+  # cap see different counts, so the pen never passes a ceiling,
+  # `@max_hold_pending` or `@max_pending`, and a refusal leaves every count as
+  # it found it (`:full`, `{:error, :overload}`, or `{:error,
+  # :store_unavailable}` when the store refused the batch).
   #
   # A pen that does not answer within 5 s exits the caller,
   # with the bytes and the entry still counted: the write may land afterwards.
-  # The pen takes the write off `pending` once it has answered it, so a caller
-  # that gave up still counts while its message is queued. A pen that is not
-  # running raises `ArgumentError` (its tables went with it).
+  # The pen takes the write off `pending` (and a hold off `hold_pending`) once
+  # it has answered it, so a caller that gave up, or was killed, still counts
+  # while its message is queued and never leaves a count behind. A pen that is
+  # not running raises `ArgumentError` (its tables went with it).
   @spec write(atom(), :verification | :policy, [Store.op()], non_neg_integer()) ::
           :ok | :full | {:error, :overload | :store_unavailable}
   def write(instance, class, ops, size) when class in [:verification, :policy] do
@@ -742,15 +771,24 @@ defmodule Ankusa.Edge.Quarantine do
         give_back(counters, bytes_key, size)
         :full
 
+      not class_slot(counters, class) ->
+        give_back(counters, bytes_key, size)
+        {:error, :overload}
+
       :ets.update_counter(counters, :pending, {2, 1}) > @max_pending ->
         give_back(counters, :pending, 1)
+        release_slot(counters, class)
         give_back(counters, bytes_key, size)
         {:error, :overload}
 
       true ->
         :ets.update_counter(counters, entries_key, {2, 1})
 
-        case GenServer.call(Ankusa.via(instance, :quarantine), {:write, ops}, @write_timeout_ms) do
+        case GenServer.call(
+               Ankusa.via(instance, :quarantine),
+               {:write, class, ops},
+               @write_timeout_ms
+             ) do
           :ok ->
             :ok
 
@@ -764,6 +802,22 @@ defmodule Ankusa.Edge.Quarantine do
 
   defp class_counters(:verification), do: {:bytes, :entries}
   defp class_counters(:policy), do: {:held_bytes, :held_hooks}
+
+  # The class's own share of the pen's waiting writes: the policy class may
+  # take 500 of them; the verification class has only the pen's own bound.
+  defp class_slot(_counters, :verification), do: true
+
+  defp class_slot(counters, :policy) do
+    if :ets.update_counter(counters, :hold_pending, {2, 1}) > @max_hold_pending do
+      give_back(counters, :hold_pending, 1)
+      false
+    else
+      true
+    end
+  end
+
+  defp release_slot(_counters, :verification), do: :ok
+  defp release_slot(counters, :policy), do: give_back(counters, :hold_pending, 1)
 
   defp ceiling(limits, :verification), do: limits.max_bytes
   defp ceiling(limits, :policy), do: limits.hold_total_bytes
@@ -794,6 +848,7 @@ defmodule Ankusa.Edge.Quarantine do
         {:bytes, bytes},
         {:entries, entries},
         {:pending, 0},
+        {:hold_pending, 0},
         {:held_bytes, held_bytes},
         {:held_hooks, held_hooks}
       ])
@@ -811,10 +866,11 @@ defmodule Ankusa.Edge.Quarantine do
 
   # Group commit: this write and every other one already queued (up to
   # `@write_group`) go to the store in one synced batch, and each caller gets
-  # that batch's answer. The rows of different hooks never share a key.
+  # that batch's answer. The rows of different hooks never share a key. The
+  # group leaves `pending`, and its holds `hold_pending`, once it is answered.
   @impl true
-  def handle_call({:write, ops}, from, state) do
-    {froms, groups, n} = drain_writes([from], [ops], 1)
+  def handle_call({:write, class, ops}, from, state) do
+    {froms, groups, n, holds} = drain_writes([from], [ops], 1, hold_count(class))
 
     reply =
       case Store.write(state.instance, Enum.concat(groups), sync: true) do
@@ -827,7 +883,9 @@ defmodule Ankusa.Edge.Quarantine do
       end
 
     Enum.each(froms, &GenServer.reply(&1, reply))
-    give_back(counters_table(state.instance), :pending, n)
+    counters = counters_table(state.instance)
+    give_back(counters, :hold_pending, holds)
+    give_back(counters, :pending, n)
     {:noreply, state}
   end
 
@@ -869,15 +927,20 @@ defmodule Ankusa.Edge.Quarantine do
   def handle_cast({:reconcile, pid, keys}, state),
     do: {:noreply, start_reconcile(state, %{claimant: pid, keys: keys})}
 
-  defp drain_writes(froms, groups, n) when n >= @write_group, do: {froms, groups, n}
+  defp drain_writes(froms, groups, n, holds) when n >= @write_group,
+    do: {froms, groups, n, holds}
 
-  defp drain_writes(froms, groups, n) do
+  defp drain_writes(froms, groups, n, holds) do
     receive do
-      {:"$gen_call", from, {:write, ops}} -> drain_writes([from | froms], [ops | groups], n + 1)
+      {:"$gen_call", from, {:write, class, ops}} ->
+        drain_writes([from | froms], [ops | groups], n + 1, holds + hold_count(class))
     after
-      0 -> {froms, groups, n}
+      0 -> {froms, groups, n, holds}
     end
   end
+
+  defp hold_count(:policy), do: 1
+  defp hold_count(:verification), do: 0
 
   # The hits still in the store, deleted in one synced batch: `{:ok, deleted}`.
   defp delete_present(_instance, [], _attrs, _context), do: {:ok, []}
@@ -1267,8 +1330,9 @@ defmodule Ankusa.Edge.Quarantine do
     ArgumentError -> {:error, :undecodable}
   end
 
-  # Bucket rows `{source_id, tat}` and the counters `{:bytes, n}`, `{:entries,
-  # n}`, `{:pending, n}`: both written by request processes, owned (and
+  # Bucket rows `{source_id | {:hold, tenant}, tat}` and the counters `{:bytes,
+  # n}`, `{:entries, n}`, `{:pending, n}`, `{:hold_pending, n}`, `{:held_bytes,
+  # n}`, `{:held_hooks, n}`: both written by request processes, owned (and
   # recreated at a restart) by the pen.
   # The instance name is operator config: one atom per instance, never request input.
   # sobelow_skip ["DOS.BinToAtom"]

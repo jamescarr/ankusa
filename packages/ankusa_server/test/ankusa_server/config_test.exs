@@ -82,7 +82,9 @@ defmodule AnkusaServer.ConfigTest do
                retention_days: 14,
                hold_total_bytes: 1_073_741_824,
                hold_max_hooks: 10_000,
-               hold_max_bytes: 67_108_864
+               hold_max_bytes: 67_108_864,
+               hold_rate: 20,
+               hold_burst: 100
              }
 
     assert config.store_headers == Ankusa.Edge.StoredHeaders.default()
@@ -3423,7 +3425,7 @@ defmodule AnkusaServer.ConfigTest do
     path =
       tmp_config(
         "quarantine: {burst: 5, rate: 0.5, max_bytes: 1024, hold_total_bytes: 4096, " <>
-          "hold_max_hooks: 3, hold_max_bytes: 512}\n"
+          "hold_max_hooks: 3, hold_max_bytes: 512, hold_rate: 2.5, hold_burst: 7}\n"
       )
 
     assert Config.load!(path: path, env: %{}).config.quarantine ==
@@ -3434,7 +3436,9 @@ defmodule AnkusaServer.ConfigTest do
                retention_days: 14,
                hold_total_bytes: 4096,
                hold_max_hooks: 3,
-               hold_max_bytes: 512
+               hold_max_bytes: 512,
+               hold_rate: 2.5,
+               hold_burst: 7
              }
   end
 
@@ -3494,7 +3498,13 @@ defmodule AnkusaServer.ConfigTest do
           {"quarantine: {hold_total_bytes: 0}",
            "quarantine.hold_total_bytes must be a positive integer, got 0"},
           {"quarantine: {hold_max_bytes: -1}",
-           "quarantine.hold_max_bytes must be a positive integer, got -1"}
+           "quarantine.hold_max_bytes must be a positive integer, got -1"},
+          {"quarantine: {hold_rate: fast}",
+           ~s(quarantine.hold_rate: expected a number, got "fast")},
+          {"quarantine: {hold_rate: 0}", "quarantine.hold_rate must be a positive number, got 0"},
+          {"quarantine: {hold_burst: 0}",
+           "quarantine.hold_burst must be a positive integer, got 0"},
+          {"quarantine: {hold_burst: 1.5}", "quarantine.hold_burst: expected an integer, got 1.5"}
         ] do
       path = tmp_config(yaml <> "\n")
       error = assert_raise ConfigError, fn -> Config.load!(path: path, env: %{}) end

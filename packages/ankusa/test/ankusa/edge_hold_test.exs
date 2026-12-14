@@ -182,31 +182,110 @@ defmodule Ankusa.Edge.HoldTest do
     assert %{entries: 0, bytes: 0, held_hooks: 1} = held!(inst)
   end
 
-  test "a hold refused for waiting writes gives back its share and the class's counts" do
-    config = start_edge()
+  test "holds take at most half of the pen's waiting writes; a refused one gives back everything" do
+    # A verification bucket big enough for 500 quarantines of one source.
+    config = start_edge(quarantine: %{burst: 10_000, rate: 10_000})
     inst = config.instance
-    share = %{max_hooks: 2_000, max_bytes: 100_000_000}
+    # A write bucket of 501 tokens that refills about never: whether the
+    # refused hold kept its token decides the next hold's answer.
+    share = %{max_hooks: 2_000, max_bytes: 100_000_000, rate: 0.001, burst: 501}
 
     pen = Ankusa.whereis(inst, :quarantine)
     :ok = :sys.suspend(pen)
     on_exit(fn -> if Process.alive?(pen), do: :sys.resume(pen) end)
 
-    waiting =
-      for _ <- 1..1_000 do
+    holds =
+      for _ <- 1..500 do
         Task.async(fn -> Hold.put(inst, envelope("flood"), :quota_exceeded, share) end)
       end
 
-    counters = :"ankusa_quarantine_counters_#{inst}"
-    wait_until(fn -> :ets.lookup_element(counters, :pending, 2) == 1_000 end)
+    wait_until(fn -> counter(inst, :hold_pending) == 500 end)
+    assert counter(inst, :pending) == 500
     before = held!(inst)
 
+    # The 501st hold is refused while the pen still has 500 waiting writes free.
+    assert {:error, :overload} = Hold.put(inst, envelope("flood"), :quota_exceeded, share)
     assert {:error, :overload} = Hold.put(inst, envelope("late"), :quota_exceeded, share)
     assert Hold.held(inst, "late") == %{hooks: 0, bytes: 0}
     assert held!(inst) == before
+    assert counter(inst, :hold_pending) == 500
+
+    # The verification class still has its half, and then the pen is full.
+    quarantines =
+      for _ <- 1..500 do
+        Task.async(fn -> Quarantine.put(inst, envelope("acme"), :bad_signature) end)
+      end
+
+    wait_until(fn -> counter(inst, :pending) == 1_000 end)
+    assert {:error, :overload} = Quarantine.put(inst, envelope("acme"), :bad_signature)
 
     :ok = :sys.resume(pen)
-    assert Enum.all?(Task.await_many(waiting, 20_000), &(&1 == :ok))
-    assert %{held_hooks: 1_000, pending: 0, held_tenants: 1} = held!(inst)
+    assert Enum.all?(Task.await_many(holds ++ quarantines, 20_000), &(&1 == :ok))
+
+    assert %{held_hooks: 500, entries: 500, pending: 0, held_tenants: 1} = held!(inst)
+    assert counter(inst, :hold_pending) == 0
+    assert shares(inst) == folded(inst)
+
+    # The refused hold gave its token back: the 501st token is still there.
+    assert :ok = Hold.put(inst, envelope("flood"), :quota_exceeded, share)
+    assert {:rate_limited, _ms} = Hold.put(inst, envelope("flood"), :quota_exceeded, share)
+  end
+
+  test "an empty write bucket refuses the hold and leaves the share untouched" do
+    config = start_edge()
+    inst = config.instance
+    share = %{max_hooks: 10, max_bytes: 1_000_000, rate: 0.001, burst: 2}
+
+    answers = for _ <- 1..3, do: Hold.put(inst, envelope("acme"), :quota_exceeded, share)
+    assert [:ok, :ok, {:rate_limited, retry_after_ms}] = answers
+    assert is_integer(retry_after_ms) and retry_after_ms > 0
+
+    assert %{hooks: 2} = Hold.held(inst, "acme")
+    assert %{held_hooks: 2} = held!(inst)
+    assert shares(inst) == folded(inst)
+
+    # Another tenant has a bucket of its own.
+    assert :ok = Hold.put(inst, envelope("globex"), :quota_exceeded, share)
+  end
+
+  test "a share without a bucket gets the node's quarantine.hold_rate and hold_burst" do
+    config = start_edge(quarantine: %{hold_rate: 0.001, hold_burst: 1})
+    inst = config.instance
+
+    assert :ok = Hold.put(inst, envelope("acme"), :quota_exceeded, @share)
+    assert {:rate_limited, _ms} = Hold.put(inst, envelope("acme"), :quota_exceeded, @share)
+    assert %{hooks: 1} = Hold.held(inst, "acme")
+  end
+
+  test "a hold the class's ceiling refuses gives its token back" do
+    config = start_edge(quarantine: %{hold_total_bytes: 1})
+    inst = config.instance
+    share = %{max_hooks: 10, max_bytes: 1_000_000, rate: 0.001, burst: 1}
+
+    # A one-token bucket: the second call would be rate limited had the first
+    # kept its token.
+    assert :full = Hold.put(inst, envelope("acme"), :quota_exceeded, share)
+    assert :full = Hold.put(inst, envelope("acme"), :quota_exceeded, share)
+    assert shares(inst) == []
+  end
+
+  test "a caller killed while its hold waits for the pen leaves no waiting write counted" do
+    config = start_edge()
+    inst = config.instance
+
+    pen = Ankusa.whereis(inst, :quarantine)
+    :ok = :sys.suspend(pen)
+    on_exit(fn -> if Process.alive?(pen), do: :sys.resume(pen) end)
+
+    caller = spawn(fn -> Hold.put(inst, envelope("acme"), :quota_exceeded, @share) end)
+    wait_until(fn -> counter(inst, :hold_pending) == 1 end)
+    Process.exit(caller, :kill)
+
+    :ok = :sys.resume(pen)
+    wait_until(fn -> counter(inst, :hold_pending) == 0 and counter(inst, :pending) == 0 end)
+
+    # The write was queued, so it landed, and the counts say so.
+    assert %{held_hooks: 1, held_tenants: 1} = held!(inst)
     assert shares(inst) == folded(inst)
   end
 
@@ -270,17 +349,35 @@ defmodule Ankusa.Edge.HoldTest do
     assert Hold.held(:no_such_pen, "acme") == %{hooks: 0, bytes: 0}
   end
 
-  test "the policy class's config keys are positive integers" do
-    for key <- [:hold_total_bytes, :hold_max_hooks, :hold_max_bytes],
+  test "the policy class's config keys are checked" do
+    for key <- [:hold_total_bytes, :hold_max_hooks, :hold_max_bytes, :hold_burst],
         bad <- [0, -1, 1.5, "10", nil] do
       assert_raise ArgumentError,
                    "quarantine.#{key} must be a positive integer, got #{inspect(bad)}",
                    fn -> Quarantine.validate_config!(test_config(quarantine: %{key => bad})) end
     end
 
-    assert %{hold_total_bytes: 1_073_741_824, hold_max_hooks: 10_000, hold_max_bytes: 67_108_864} =
-             Ankusa.Config.new().quarantine
+    for bad <- [0, -1, -0.5, "10", nil] do
+      assert_raise ArgumentError,
+                   "quarantine.hold_rate must be a positive number, got #{inspect(bad)}",
+                   fn ->
+                     Quarantine.validate_config!(test_config(quarantine: %{hold_rate: bad}))
+                   end
+    end
+
+    assert :ok = Quarantine.validate_config!(test_config(quarantine: %{hold_rate: 0.5}))
+
+    assert %{
+             hold_total_bytes: 1_073_741_824,
+             hold_max_hooks: 10_000,
+             hold_max_bytes: 67_108_864,
+             hold_rate: 20,
+             hold_burst: 100
+           } = Ankusa.Config.new().quarantine
   end
+
+  defp counter(inst, key),
+    do: :ets.lookup_element(:"ankusa_quarantine_counters_#{inst}", key, 2)
 
   defp wait_until(fun, tries \\ 500) do
     cond do
