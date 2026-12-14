@@ -64,7 +64,9 @@ defmodule Ankusa.Edge.RateLimiter do
        /v1/tenants/:tenant/rate-limit`), persisted to this node's `Ankusa.Store`
        and node-local, exactly like `Ankusa.SourceStore.Persistent`'s sources.
        Its rate keys are `r:<tenant>` and its quota and hold `p:<tenant>` (ADR
-       0007 §7), so a release that predates quotas still reads the rate keys;
+       0007 §7), so a release that predates quotas still reads the rate keys.
+       The tenant's suspension (`Ankusa.Tenant.Suspension`) is kept in the same
+       `p:` row, and this process owns its table and makes its writes too;
     2. `rate_limits.tenants[tenant]`;
     3. `rate_limits.default`.
 
@@ -118,6 +120,7 @@ defmodule Ankusa.Edge.RateLimiter do
   alias Ankusa.Net.ClientIP
   alias Ankusa.Store
   alias Ankusa.Store.Keys
+  alias Ankusa.Tenant.Suspension
 
   @type limit :: %{
           required(:rate) => number(),
@@ -228,6 +231,16 @@ defmodule Ankusa.Edge.RateLimiter do
 
     :ets.insert(settings, {:settings, :crypto.strong_rand_bytes(8), proxies})
 
+    # `{tenant, suspension}`, one row per suspended tenant: what ingest reads
+    # with one lookup (`Ankusa.Tenant.Suspension.mode/2`).
+    suspensions =
+      :ets.new(Suspension.table(instance), [
+        :named_table,
+        :protected,
+        :set,
+        read_concurrency: true
+      ])
+
     # `:public`, because every request process runs `hit/3`'s compare-and-swap
     # against one — that is the whole point of the CAS. The table ids are a
     # tuple in `:persistent_term`, written here and never on the request path:
@@ -256,7 +269,12 @@ defmodule Ankusa.Edge.RateLimiter do
     case load_persisted(instance, overrides) do
       :ok ->
         timer = Process.send_after(self(), :sweep, @sweep_tick_ms)
-        {:ok, %{instance: instance, config: config, shard: 0, timer: timer}}
+
+        # The highest suspension revision this node has handed out: the next
+        # write takes one above it, whatever the clock says.
+        revision = :ets.foldl(fn {_t, %{revision: r}}, acc -> max(r, acc) end, 0, suspensions)
+
+        {:ok, %{instance: instance, config: config, shard: 0, timer: timer, revision: revision}}
 
       {:error, reason} ->
         {:stop, {:rate_limits_load_failed, reason}}
@@ -1129,7 +1147,9 @@ defmodule Ankusa.Edge.RateLimiter do
         [] -> nil
       end
 
-    case persist_put(state.instance, context, tenant_id, before, limit) do
+    suspension = Suspension.get(state.instance, tenant_id)
+
+    case persist_put(state.instance, context, tenant_id, before, limit, suspension) do
       :ok ->
         :ets.insert(table, {tenant_id, limit})
         reset_buckets(state.instance, tenant_id)
@@ -1149,9 +1169,11 @@ defmodule Ankusa.Edge.RateLimiter do
         {:reply, {:error, :not_found}, state}
 
       [{^tenant_id, current}] ->
+        # The `p:` row stays when the tenant is suspended: the suspension is
+        # not the override's.
         ops = [
           {:delete, :default, Keys.rate_limit(tenant_id)},
-          {:delete, :default, Keys.tenant_policy(tenant_id)}
+          policy_op(tenant_id, %{}, Suspension.get(state.instance, tenant_id))
         ]
 
         attrs = %{
@@ -1175,14 +1197,114 @@ defmodule Ankusa.Edge.RateLimiter do
     end
   end
 
+  # ── suspensions ─────────────────────────────────────────────────────────────
+
+  # `Ankusa.Tenant.Suspension.put/4`, parsed: set or change. `since` is kept
+  # from a suspension in force; the row and its `tenant.suspend` audit row are
+  # one synced batch, and the table changes only once it is durable.
+  def handle_call({:suspend, tenant_id, %{mode: mode, reason: reason}, context}, _from, state) do
+    %{instance: instance} = state
+    before = Suspension.get(instance, tenant_id)
+    revision = next_revision(state, before)
+
+    suspension = %{
+      mode: mode,
+      reason: reason,
+      since: if(before, do: before.since, else: System.os_time(:millisecond)),
+      revision: revision
+    }
+
+    attrs = %{
+      action: "tenant.suspend",
+      tenant: tenant_id,
+      resource: tenant_id,
+      before_hash: Audit.digest(instance, before),
+      after_hash: Audit.digest(instance, suspension),
+      revision: revision,
+      detail: %{"mode" => Atom.to_string(mode), "reason" => reason}
+    }
+
+    ops = [policy_op(tenant_id, override_policy(instance, tenant_id), suspension)]
+
+    case suspension_commit(instance, context, attrs, ops) do
+      :ok ->
+        :ets.insert(Suspension.table(instance), {tenant_id, suspension})
+        {:reply, {:ok, suspension}, %{state | revision: revision}}
+
+      {:error, _reason} = error ->
+        {:reply, error, state}
+    end
+  end
+
+  def handle_call({:resume, tenant_id, context}, _from, state) do
+    %{instance: instance} = state
+
+    case Suspension.get(instance, tenant_id) do
+      nil ->
+        {:reply, {:error, :not_found}, state}
+
+      current ->
+        revision = next_revision(state, current)
+
+        attrs = %{
+          action: "tenant.resume",
+          tenant: tenant_id,
+          resource: tenant_id,
+          before_hash: Audit.digest(instance, current),
+          revision: revision
+        }
+
+        ops = [policy_op(tenant_id, override_policy(instance, tenant_id), nil)]
+
+        case suspension_commit(instance, context, attrs, ops) do
+          :ok ->
+            :ets.delete(Suspension.table(instance), tenant_id)
+            {:reply, :ok, %{state | revision: revision}}
+
+          {:error, _reason} = error ->
+            {:reply, error, state}
+        end
+    end
+  end
+
+  # ADR 0007 §6: a number higher than the tenant's last, and than any this node
+  # handed out, and the write's time when the clock is past both.
+  defp next_revision(state, current) do
+    last = if current, do: current.revision, else: 0
+    max(System.os_time(:millisecond), max(state.revision, last) + 1)
+  end
+
+  defp suspension_commit(instance, context, attrs, ops) do
+    case Audit.commit(instance, context, attrs, ops) do
+      :ok ->
+        :ok
+
+      {:error, :audit_backlog} = refused ->
+        refused
+
+      {:error, reason} ->
+        Logger.error("[ankusa] could not persist a suspension: #{inspect(reason)}")
+        {:error, :store_unavailable}
+    end
+  end
+
+  # What the tenant's override keeps in its `p:` row: its quota and hold.
+  defp override_policy(instance, tenant_id) do
+    case :ets.lookup(overrides_table(instance), tenant_id) do
+      [{^tenant_id, limit}] -> Map.take(limit, @policy_keys)
+      [] -> %{}
+    end
+  end
+
   # ── persistence ─────────────────────────────────────────────────────────────
 
   # Two keys per override, in the same synced batch as its audit row, so a
   # `PUT` answers "stored": the rate keys in `r:<tenant>`, the only keys a
   # release that predates quotas reads (its parser refuses an unknown one and
-  # would drop the whole override), and the quota and hold in `p:<tenant>`,
-  # deleted when the limit has neither (ADR 0007 §7).
-  defp persist_put(instance, context, tenant_id, before, limit) do
+  # would drop the whole override), and the quota and hold in `p:<tenant>`
+  # beside the tenant's suspension, deleted when it has none of them (ADR 0007
+  # §7).
+  defp persist_put(instance, context, tenant_id, before, limit, suspension) do
     {policy, rate} = Map.split(limit, @policy_keys)
 
     attrs = %{
@@ -1196,15 +1318,22 @@ defmodule Ankusa.Edge.RateLimiter do
 
     Audit.commit(instance, context, attrs, [
       {:put, :default, Keys.rate_limit(tenant_id), JSON.encode!(limit_detail(rate))},
-      policy_op(tenant_id, policy)
+      policy_op(tenant_id, policy, suspension)
     ])
   end
 
-  defp policy_op(tenant_id, policy) when policy == %{},
-    do: {:delete, :default, Keys.tenant_policy(tenant_id)}
+  # The whole `p:<tenant>` row, rebuilt on every write to any of its keys: the
+  # override's quota and hold, and the suspension (`nil`: none).
+  defp policy_op(tenant_id, policy, suspension) do
+    row =
+      if suspension,
+        do: Map.put(limit_detail(policy), "suspension", Suspension.to_stored(suspension)),
+        else: limit_detail(policy)
 
-  defp policy_op(tenant_id, policy),
-    do: {:put, :default, Keys.tenant_policy(tenant_id), JSON.encode!(limit_detail(policy))}
+    if row == %{},
+      do: {:delete, :default, Keys.tenant_policy(tenant_id)},
+      else: {:put, :default, Keys.tenant_policy(tenant_id), JSON.encode!(row)}
+  end
 
   # The limit as JSON-shaped attrs: what is stored, audited and re-read. A
   # quota's and a hold's keys, and a quota's period, are strings too.
@@ -1234,9 +1363,10 @@ defmodule Ankusa.Edge.RateLimiter do
     end
   end
 
-  # `p:<tenant>` rows by tenant: `{:ok, keys}` with the keys this release knows,
-  # or `:error` for a row that is not a JSON object. A row holding only keys a
-  # later release writes is nothing to this one, so it is left out.
+  # `p:<tenant>` rows by tenant: `{:ok, keys}` with the override's keys this
+  # release knows, or `:error` for a row that is not a JSON object. A row
+  # holding only a suspension, or only keys a later release writes, is no
+  # override, so it is left out. A suspension is loaded into its table here.
   defp load_policies(instance) do
     %{lo: lo, hi: hi} = Keys.family(:tenant_policy)
     known = Enum.map(@policy_keys, &Atom.to_string/1)
@@ -1246,6 +1376,7 @@ defmodule Ankusa.Edge.RateLimiter do
 
       case JSON.decode(value) do
         {:ok, attrs} when is_map(attrs) ->
+          load_suspension(instance, tenant, attrs)
           policy = Map.take(attrs, known)
           {:cont, if(policy == %{}, do: acc, else: Map.put(acc, tenant, {:ok, policy}))}
 
@@ -1326,6 +1457,30 @@ defmodule Ankusa.Edge.RateLimiter do
   defp skip_policy(tenant, reason) do
     Logger.warning("[ankusa] skipping persisted quota for tenant #{inspect(tenant)}: #{reason}")
   end
+
+  # A suspension this release cannot read is skipped with a warning: the
+  # tenant's hooks are then answered as if it were not suspended.
+  defp load_suspension(instance, tenant, %{"suspension" => stored}) when stored != nil do
+    result =
+      with :ok <- stored_tenant(tenant) do
+        case Suspension.from_stored(stored) do
+          {:ok, suspension} -> {:ok, suspension}
+          {:error, why} -> {:error, :invalid, why}
+        end
+      end
+
+    case result do
+      {:ok, suspension} ->
+        :ets.insert(Suspension.table(instance), {tenant, suspension})
+
+      {:error, :invalid, why} ->
+        Logger.warning(
+          "[ankusa] skipping persisted suspension for tenant #{inspect(tenant)}: #{why}"
+        )
+    end
+  end
+
+  defp load_suspension(_instance, _tenant, _attrs), do: :ok
 
   # ── ETS ─────────────────────────────────────────────────────────────────────
 

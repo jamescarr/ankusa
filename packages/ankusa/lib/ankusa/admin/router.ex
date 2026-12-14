@@ -35,6 +35,7 @@ defmodule Ankusa.Admin.Router do
   | `GET/PUT/DELETE /v1/tenants/:tenant/rate-limit` | `rate_limits:read` / `rate_limits:write` + `tenant:<tenant>` |
   | `POST /v1/tenants/:tenant/quota/reset` | `rate_limits:write` + `tenant:<tenant>` |
   | `DELETE /v1/tenants/:tenant?confirm=<tenant>`, `GET /v1/tenants/:tenant/erase` | `tenants:write` + `tenant:*` |
+  | `PUT/DELETE /v1/tenants/:tenant/suspension` | `tenants:write` + `tenant:*` |
 
   The DLQ, the quarantine pen, replay jobs and the rate-limit listing hold every
   tenant's rows, so they are filtered by tenant (`Auth.authorize_tenants/4`).
@@ -70,12 +71,15 @@ defmodule Ankusa.Admin.Router do
   alias Ankusa.Edge.Quota
   alias Ankusa.Edge.RateLimiter
   alias Ankusa.Principal
+  alias Ankusa.Tenant.Suspension
 
   # A replay body is a filter, not a payload: three optional scalar keys. 64 KiB
   # is already an order of magnitude more than it can legitimately need.
   @max_replay_body 65_536
   @max_source_body 65_536
   @max_rate_limit_body 65_536
+  # `{"mode": "...", "reason": "<at most 256 bytes>"}`
+  @max_suspension_body 4_096
   # `{"level": "..."}`
   @max_log_level_body 1_024
   @default_limit 100
@@ -243,6 +247,17 @@ defmodule Ankusa.Admin.Router do
 
   get "/v1/tenants/:tenant/erase" do
     Auth.authorize_global(conn, "tenants:write", &tenant_erase_status(&1, tenant))
+  end
+
+  # A suspension (ADR 0007 §6) is the edge node's own state, kept with its rate
+  # limits, and like an erase it needs `tenant:*`: a tenant's own token cannot
+  # lift it.
+  put "/v1/tenants/:tenant/suspension" do
+    global_role(conn, "tenants:write", :edge, &suspension_put(&1, tenant))
+  end
+
+  delete "/v1/tenants/:tenant/suspension" do
+    global_role(conn, "tenants:write", :edge, &suspension_delete(&1, tenant))
   end
 
   match _ do
@@ -931,6 +946,70 @@ defmodule Ankusa.Admin.Router do
 
   defp iso8601(ms), do: ms |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()
 
+  # ── tenant suspension ───────────────────────────────────────────────────────
+
+  # `200` with the suspension in force: `since` is when the tenant became
+  # suspended (kept by a later `PUT`), `revision` the write's (ADR 0007 §6).
+  defp suspension_put(conn, tenant) do
+    if valid_identity?(tenant) do
+      with_suspension_body(conn, fn attrs, conn ->
+        case Suspension.put(instance(conn), tenant, attrs, audit: Context.from_conn(conn)) do
+          {:ok, suspension} ->
+            send_json(conn, 200, %{
+              tenant: tenant,
+              mode: Atom.to_string(suspension.mode),
+              reason: suspension.reason,
+              since: iso8601(suspension.since),
+              revision: suspension.revision
+            })
+
+          {:error, :invalid, message} ->
+            invalid_suspension(conn, message)
+
+          {:error, :audit_backlog} ->
+            audit_backlog(conn)
+
+          {:error, :store_unavailable} ->
+            send_json(conn, 503, %{error: "store_unavailable"})
+        end
+      end)
+    else
+      invalid_tenant(conn)
+    end
+  end
+
+  defp suspension_delete(conn, tenant) do
+    if valid_identity?(tenant) do
+      case Suspension.delete(instance(conn), tenant, audit: Context.from_conn(conn)) do
+        :ok -> Plug.Conn.send_resp(conn, 204, "")
+        {:error, :not_found} -> send_json(conn, 404, %{error: "not_suspended"})
+        {:error, :audit_backlog} -> audit_backlog(conn)
+        {:error, :store_unavailable} -> send_json(conn, 503, %{error: "store_unavailable"})
+      end
+    else
+      invalid_tenant(conn)
+    end
+  end
+
+  defp with_suspension_body(conn, fun) do
+    case Ankusa.Http.read_body_limited(conn, @max_suspension_body, read_opts(conn)) do
+      {:ok, body, conn} ->
+        case JSON.decode(body) do
+          {:ok, map} when is_map(map) -> fun.(map, conn)
+          _ -> invalid_suspension(conn, "body must be a JSON object")
+        end
+
+      {:too_large, conn} ->
+        invalid_suspension(conn, "body must be a JSON object")
+
+      {:error, _reason, conn} ->
+        invalid_suspension(conn, "body must be a JSON object")
+    end
+  end
+
+  defp invalid_suspension(conn, message),
+    do: send_json(conn, 400, %{error: "invalid_suspension", message: message})
+
   # ── per-tenant rate limits ──────────────────────────────────────────────────
 
   # The node default applies to every tenant and names none; the overrides are
@@ -1395,6 +1474,9 @@ defmodule Ankusa.Admin.Router do
 
   defp tenant_role(conn, scope, tenant, role, fun),
     do: Auth.authorize_tenant(conn, scope, tenant, &require_role(&1, role, fun))
+
+  defp global_role(conn, scope, role, fun),
+    do: Auth.authorize_global(conn, scope, &require_role(&1, role, fun))
 
   # Absent → `default`. Present but not an integer (a query string always
   # arrives as a binary; a JSON body may carry either) → `{:error, key}`.

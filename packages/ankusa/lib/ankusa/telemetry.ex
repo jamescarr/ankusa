@@ -46,6 +46,7 @@ defmodule Ankusa.Telemetry do
   | `[:ankusa, :tenant, :state]` | `:pending` (one event per tenant of the top 100 by pending) | `:instance`, `:tenant` |
   | `[:ankusa, :quarantine, :state]` | `:bytes`, `:entries`, `:pending`, `:max_bytes` (the configured `quarantine.max_bytes`), `:claims` (entries a release has claimed and not yet settled, given up or had reconciled), `:held_hooks`, `:held_bytes`, `:held_tenants` (the policy class: hooks held for tenants, ADR 0007 §5), `:hold_total_bytes` (the configured `quarantine.hold_total_bytes`) | `:instance` |
   | `[:ankusa, :quota, :state]` | `:warning`, `:exceeded` (tenants that crossed each threshold of their quota in the live windows), `:rows` (the quota counter's rows; `Ankusa.Edge.Quota.states/1`) | `:instance`. `ankusa_quota_tenants_warning`, `ankusa_quota_tenants_exceeded`, `ankusa_quota_rows` |
+  | `[:ankusa, :suspension, :state]` | `:tenants` (tenants suspended on this node; `Ankusa.Tenant.Suspension.count/1`) | `:instance`. `ankusa_tenants_suspended` |
   | `[:ankusa, :quota, :checkpoint_failed]` | `:rows` (dirty rows the checkpoint could not write; they stay dirty) | `:instance`. `ankusa_quota_checkpoint_failures_total` |
   | `[:ankusa, :disk, :state]` | `:free_bytes`, `:total_bytes` | `:instance` |
   | `[:ankusa, :http, :state]` | `:pools` (outbound HTTP connection pools open in `Ankusa.HttpClient.Pools`) | `:instance` |
@@ -91,8 +92,9 @@ defmodule Ankusa.Telemetry do
   | `[:ankusa, :audit, :state]` | `:rows`, `:bytes`, `:outbox_backlog` | `:instance`. The trail's size and the lifecycle outbox's lag |
 
   `:outcome` on `:ingest` is one of `:committed`, `:duplicate`, `:filtered`, `:quarantined`,
-  `:rejected`, `:rate_limited`, `:quota_exceeded`, `:tenant_overload`, `:quarantine_rate_limited`,
-  `:dedupe_pending`, `:quarantine_full`, `:overload` or `:store_unavailable`. `:source_id` on
+  `:rejected`, `:rate_limited`, `:quota_exceeded`, `:tenant_suspended`, `:tenant_overload`,
+  `:quarantine_rate_limited`, `:dedupe_pending`, `:quarantine_full`, `:overload` or
+  `:store_unavailable`. `:source_id` on
   `[:ankusa, :ingest]` is
   always a configured source's id: a request for a source that does not exist
   is a refusal, emitted as `[:ankusa, :ingest, :refused]`, never on the span.

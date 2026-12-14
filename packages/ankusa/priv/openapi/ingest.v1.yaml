@@ -13,8 +13,9 @@ info:
     (`wal.type: disk`) or by the source's sinks (`wal.type: none`). `201
     accepted` means durably accepted; `202 quarantined` means the hook was
     durably held instead: the source's policy kept a failed-verification hook
-    instead of rejecting it, or a verified hook past its tenant's period quota
-    was held for the tenant (`quota.on_exceed: quarantine`).
+    instead of rejecting it, or a verified hook was held for its tenant: past
+    the tenant's period quota (`quota.on_exceed: quarantine`), or while the
+    tenant is suspended with `mode: quarantine`.
 
     There is no request authentication here beyond provider signature
     verification, which is webhook semantics rather than access control: the
@@ -62,6 +63,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/VerificationFailed'
+        '403':
+          $ref: '#/components/responses/TenantSuspended'
         '404':
           $ref: '#/components/responses/UnknownSource'
         '413':
@@ -96,6 +99,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/VerificationFailed'
+        '403':
+          $ref: '#/components/responses/TenantSuspended'
         '404':
           $ref: '#/components/responses/UnknownSource'
         '413':
@@ -214,13 +219,14 @@ components:
           description: |
             For a failed verification, `inspect/1` of the verifier's failure
             reason, e.g. `:no_match`. For a verified hook held for its tenant,
-            the plain name of why: `quota_exceeded`.
+            the plain name of why: `quota_exceeded` or `suspended`.
       description: |
         Verification failed and the source's `on_verify_failure` is
-        `quarantine`; or the hook verified, its tenant has used its period
-        quota, and the quota's `on_exceed` is `quarantine`, so it is held in
-        the tenant's share of the pen until the operator releases or purges
-        it. Do not retry it: it is kept.
+        `quarantine`; or the hook verified and is held in its tenant's share of
+        the pen until the operator releases or purges it, because the tenant
+        has used its period quota and the quota's `on_exceed` is `quarantine`,
+        or because the tenant is suspended with `mode: quarantine`. Do not
+        retry it: it is kept.
     Error:
       type: object
       required: [error]
@@ -239,6 +245,7 @@ components:
             - rate_limited
             - tenant_overload
             - quota_exceeded
+            - tenant_suspended
             - ip_rate_limited
             - node_rate_limited
             - source_rate_limited
@@ -337,7 +344,7 @@ components:
           schema:
             $ref: '#/components/schemas/Accepted'
     Quarantined:
-      description: '`202`. Held for an operator; see the source''s `on_verify_failure`, or the tenant quota''s `on_exceed`.'
+      description: '`202`. Held for an operator; see the source''s `on_verify_failure`, the tenant quota''s `on_exceed`, or the tenant''s suspension.'
       content:
         application/json:
           schema:
@@ -355,6 +362,19 @@ components:
         `401`. `verification_failed`: the signature check failed and the
         source's `on_verify_failure` is `reject`. Permanent for this body — do
         not retry it unchanged.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    TenantSuspended:
+      description: |
+        `403`. `tenant_suspended`: the hook verified (or was accepted flagged),
+        but its tenant is suspended on this node. Nothing was stored. Under a
+        suspension with `mode: quarantine` this is a hook that could not be held
+        (the tenant's hold share or the node's ceiling for holds is full, or it
+        writes holds too fast), or one accepted flagged, which is never held.
+        Lasts until the operator lifts the suspension; there is no
+        `Retry-After`.
       content:
         application/json:
           schema:

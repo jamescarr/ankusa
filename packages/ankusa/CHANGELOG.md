@@ -13,6 +13,29 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 
 ### Added
 
+- **Suspend a tenant: `PUT` and `DELETE /v1/tenants/{tenant}/suspension`**
+  (ADR 0007 §6; `Ankusa.Tenant.Suspension`). `{"mode": "reject" | "quarantine",
+  "reason": "<at most 256 bytes>"}` (`tenants:write` and `tenant:*`, `:edge`
+  role) answers `200 {"tenant","mode","reason","since","revision"}`; `DELETE`
+  answers `204`, or `404 not_suspended`; a bad body is
+  `400 invalid_suspension` with the parser's `message`. While it lasts, every
+  hook of the tenant that verified is `403 {"error":"tenant_suspended"}` under
+  `reject`; under `quarantine` a cleanly verified hook is held in the
+  tenant's share of the pen's policy class and answered
+  `202 {"status":"quarantined","reason":"suspended"}` (`403` when it cannot be
+  held, and always for a hook accepted flagged), which needs `wal.type` `disk`
+  or `dual`. The switch is read after verification (a forged hook is still
+  `401`) and before routing, rate and quota, so nothing is charged. A later
+  `PUT` keeps `since`; every write, the lift included, takes a `revision`
+  above the tenant's last (`max(now_ms, last + 1)`). The suspension is the
+  `suspension` key of the tenant's `p:<tenant>` row, beside an override's
+  `quota` and `hold` (a suspended tenant without an override has a `p:` row
+  and no `r:` row), written with its `tenant.suspend` or `tenant.resume`
+  audit row in one synced batch, so it survives a restart; a tenant erase
+  lifts it. `Ankusa.Edge.Ingest` answers `{:error, :tenant_suspended}` (span
+  outcome `tenant_suspended`, left unmarked on a trace), and the gauge
+  `ankusa_tenants_suspended` (`[:ankusa, :suspension, :state]`) counts the
+  suspended tenants of an `:edge` node. Both OpenAPI documents carry it.
 - **`on_exceed: quarantine`: a hook past the quota is held and answered
   `202`** (ADR 0007 §1, §4, §5). A limit's `quota` takes `on_exceed`
   (`:reject`, the default, or `:quarantine`; in JSON `"reject"` or

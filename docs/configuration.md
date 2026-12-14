@@ -1701,7 +1701,10 @@ role also gets
 `GET /v1/rate-limits` and `GET|PUT|DELETE /v1/tenants/{tenant}/rate-limit`,
 which read and adjust this node's per-tenant ingest limits, and
 `POST /v1/tenants/{tenant}/quota/reset`, which clears a tenant's quota count
-([Rate limits](#rate-limits)); a store that cannot be read or written answers
+([Rate limits](#rate-limits)), and `PUT|DELETE /v1/tenants/{tenant}/suspension`,
+which suspends a tenant (every hook it sends refused with `403 tenant_suspended`,
+or held, whatever its usage) and lifts it
+([Suspending a tenant](multi-tenancy.md#suspending-a-tenant)); a store that cannot be read or written answers
 `503 store_unavailable`. Every route but `GET /health` and `GET /ready` needs a
 credential and a scope: see [Control-plane
 authentication](#control-plane-authentication). The HTTP contract is
@@ -1742,13 +1745,14 @@ Scopes (`Ankusa.Principal`): `metrics:read` (`/metrics`, `/v1/wal`),
 `quarantine:read` and `quarantine:write`, `rate_limits:read` and
 `rate_limits:write`, `routes:read` and `routes:write`, `claims:read`,
 `tenants:write` (`DELETE /v1/tenants/{tenant}` and `GET /v1/tenants/{tenant}/erase`,
-a [tenant erase](multi-tenancy.md#erasing-a-tenant); it also needs `tenant:*`), and
+a [tenant erase](multi-tenancy.md#erasing-a-tenant), and `PUT|DELETE /v1/tenants/{tenant}/suspension`,
+[suspending a tenant](multi-tenancy.md#suspending-a-tenant); it also needs `tenant:*`), and
 `dlq:write`, which starting a `dlq` replay also needs (`quarantine:write` for a
 `quarantine` replay). `config:write` (with `tenant:*`) changes the node's
 [log level](#logs) (`PUT /v1/log-level`) and [reloads its config](#reloading-the-config)
 (`POST /v1/config/reload`).
 `audit:read` reads `GET /v1/audit`: every change to a source, route, IP rule,
-rate-limit override, quota reset, quarantine purge, replay job, log-level change or config reload, newest first, with
+rate-limit override, quota reset, tenant suspension, quarantine purge, replay job, log-level change or config reload, newest first, with
 `since`, `until` (ms), `actor`, `action`, `tenant`, `limit` and `cursor`
 filters. The trail spans tenants, so a reader without `tenant:*` sees only its
 own tenants' rows (none of the rows that belong to no tenant), and naming

@@ -1073,7 +1073,7 @@ defmodule Ankusa.Edge.RateLimitTest do
           {:put, :default, Ankusa.Store.Keys.tenant_policy("acme"),
            JSON.encode!(%{"quota" => @json_quota})},
           {:put, :default, Ankusa.Store.Keys.tenant_policy("globex"),
-           JSON.encode!(%{"suspension" => %{"mode" => "reject"}})}
+           JSON.encode!(%{"later_key" => %{"mode" => "reject"}})}
         ],
         sync: true
       )

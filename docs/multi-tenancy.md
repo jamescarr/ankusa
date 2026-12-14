@@ -363,6 +363,58 @@ nobody releases is deleted once it is older than the tenant's `hold.days`
 reach. The job's API and its counters are in
 [`delivery.md#quarantine`](delivery.md#quarantine).
 
+## Suspending a tenant
+
+A quota stops a tenant at its plan's cap. Non-payment and abuse need a switch
+that stops everything a tenant sends, whatever its usage, and gives it back
+with one call ([ADR 0007](https://github.com/jamescarr/ankusa/blob/main/docs/adr/0007-tenant-quotas-and-policy-quarantine.md)
+§6):
+
+```sh
+curl -X PUT http://127.0.0.1:4002/v1/tenants/acme/suspension \
+  -H 'authorization: Bearer <token>' \
+  -d '{"mode":"reject","reason":"non-payment"}'
+# {"tenant":"acme","mode":"reject","reason":"non-payment",
+#  "since":"2026-12-14T09:30:00.000Z","revision":1797240600000}
+
+curl -X DELETE http://127.0.0.1:4002/v1/tenants/acme/suspension \
+  -H 'authorization: Bearer <token>'
+# 204
+```
+
+| `mode` | A hook that verified | A hook accepted flagged |
+| --- | --- | --- |
+| `reject` | `403 {"error":"tenant_suspended"}` | `403` |
+| `quarantine` | held in the tenant's share of the pen and answered `202 {"status":"quarantined","reason":"suspended"}`; `403` when the share, the node's ceiling for holds or the tenant's hold rate has no room | `403`: it did not verify, so it is never held |
+
+The switch is read after verification, so a forged hook is still `401` and
+learns nothing, and before routing, rate and quota, so a suspended tenant's
+hooks spend none of its budget: once the suspension is lifted the tenant has
+its whole burst and its quota count is what it was. A hook no sink selects is
+still `201 filtered` under `mode: quarantine`. Hooks accepted before the
+suspension are delivered as usual. What was held is released like a quota's
+holds, with `"reason":"suspended"` to release only these
+([Releasing what was held](#releasing-what-was-held)); lifting the suspension
+does not release them. `mode: quarantine` needs `wal.type` `disk` or `dual`,
+which can release a held hook (`400 invalid_suspension` otherwise).
+
+A `PUT` on a suspended tenant changes its mode or reason and keeps `since`.
+Every write, the lift included, carries a `revision` higher than the tenant's
+last (the write's time in milliseconds, or one more than the last when the
+clock has not moved past it), and is one synced batch with its audit row,
+`tenant.suspend` (with the mode and reason) or `tenant.resume`. Both routes
+need `tenants:write` and `tenant:*`: a tenant's own token can neither suspend
+nor lift. `400 invalid_suspension` carries the reason in `message`
+(`mode must be one of reject, quarantine`, `reason must be a string of at most
+256 bytes`, `unknown field "<key>"`); a `DELETE` of a tenant that is not
+suspended is `404 not_suspended`.
+
+The suspension is stored with the tenant's rate-limit override, in its
+`p:<tenant>` row, so it survives a restart, and an erase lifts it. Like an
+override it is this node's: in a fleet, suspend the tenant on every edge
+node. `ankusa_tenants_suspended` is how many tenants a node has suspended,
+and its refusals are `ankusa_ingest_requests_total{outcome="tenant_suspended"}`.
+
 ## Routes are owned by a tenant and bound to a source
 
 With route management on (`routes.enabled`), the route that admitted a request
@@ -408,7 +460,8 @@ stage waits (bounded, retried) until the tenant's `inflight` counter is 0, so
 an attempt that is running cannot write a delivery row back after its row was
 deleted. Then, in order and each recorded before the next: its sources and
 routes (audited, each a `deleted` lifecycle event), its rate-limit override
-with the quota it carries, and its quota count,
+with the quota it carries, its suspension (lifted with a `tenant.resume` row),
+and its quota count,
 its pending, in-flight and dead rows and archive obligations (reclaiming the
 hooks nobody else holds), its quarantine rows of both classes (the hooks that
 failed verification and the hooks held for it; the audit row counts the held

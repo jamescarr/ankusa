@@ -398,6 +398,32 @@ defmodule Ankusa.MetricsTest do
     assert scrape =~ ~r/^ankusa_ingest_requests_total\{[^}]*outcome="quarantined"[^}]*\} 1$/m
   end
 
+  test "suspension: a refused hook is tagged tenant_suspended, and the gauge counts suspended tenants" do
+    config = start_instance()
+    inst = config.instance
+    req = Map.put(request("demo", "x"), :tenant_id, "acme")
+
+    gauge = fn ->
+      :ok = Ankusa.Metrics.Gauges.measure(inst)
+      scrape = Ankusa.Metrics.scrape(inst)
+      [_, value] = Regex.run(~r/^ankusa_tenants_suspended\{instance="#{inst}"\} (\S+)$/m, scrape)
+      value |> Float.parse() |> elem(0)
+    end
+
+    assert gauge.() == 0.0
+    assert {:ok, _} = Ankusa.Tenant.Suspension.put(inst, "acme", %{"mode" => "reject"})
+    assert gauge.() == 1.0
+
+    assert {:error, :tenant_suspended} = Ankusa.Edge.Ingest.ingest(inst, req)
+    assert {:error, :tenant_suspended} = Ankusa.Edge.Ingest.ingest(inst, req)
+
+    scrape = Ankusa.Metrics.scrape(inst)
+    assert scrape =~ ~r/^ankusa_ingest_requests_total\{[^}]*outcome="tenant_suspended"[^}]*\} 2$/m
+
+    assert :ok = Ankusa.Tenant.Suspension.delete(inst, "acme")
+    assert gauge.() == 0.0
+  end
+
   test "duration histograms are exported in seconds, not native units" do
     config = start_instance()
 
