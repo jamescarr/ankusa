@@ -305,6 +305,107 @@ tests:
               description: "For 10 minutes node-a:4002 has answered rate_limit from its own limiter and dedupe index instead of fleet.store. No hook is refused for it, but N nodes admit N times a tenant's limit, and a retry that lands on another node can be a second hook."
               runbook_url: "https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/fleet-limiter.md"
 
+  - name: "tenant quota: a tenant refused for want of a hold for 10 minutes; held, rejected and rate-limited hooks are not that"
+    interval: 1m
+    input_series:
+      - series: "ankusa_quota_exceeded_total{job=\"ankusa\",instance=\"node-a:4002\",exported_instance=\"default\",tenant_id=\"acme\",action=\"hold_full\"}"
+        values: "0+6x30"
+      - series: "ankusa_quota_exceeded_total{job=\"ankusa\",instance=\"node-a:4002\",exported_instance=\"default\",tenant_id=\"beta\",action=\"quarantined\"}"
+        values: "0+60x30"
+      - series: "ankusa_quota_exceeded_total{job=\"ankusa\",instance=\"node-a:4002\",exported_instance=\"default\",tenant_id=\"gamma\",action=\"rejected\"}"
+        values: "0+60x30"
+      - series: "ankusa_quota_exceeded_total{job=\"ankusa\",instance=\"node-a:4002\",exported_instance=\"default\",tenant_id=\"delta\",action=\"hold_limited\"}"
+        values: "0+60x30"
+      - series: "ankusa_quota_exceeded_total{job=\"ankusa\",instance=\"node-a:4002\",exported_instance=\"default\",tenant_id=\"beta\",action=\"hold_full\"}"
+        values: "4x30"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: AnkusaTenantHoldFull
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: AnkusaTenantHoldFull
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              job: "ankusa"
+              instance: "node-a:4002"
+              exported_instance: "default"
+              tenant_id: "acme"
+            exp_annotations:
+              summary: "node-a:4002 refuses a tenant's hooks past its quota: there is no room to hold them"
+              description: "For 10 minutes Ankusa instance default on node-a:4002 has answered a tenant whose quota says on_exceed: quarantine with 429 quota_exceeded, because the tenant's hold share or the node's quarantine.hold_total_bytes is full. Its plan promises to keep these hooks; they are kept only if the sender retries after room was made. Without a tenant_id label the node runs with metrics.detail: none."
+              runbook_url: "https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/tenant-quota.md"
+      - eval_time: 20m
+        alertname: AnkusaHoldsNearFull
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: AnkusaQuotaCheckpointFailing
+        exp_alerts: []
+
+  - name: "tenant quota: held hooks over 80 % of the node's ceiling for 15 minutes, not held hooks at half"
+    interval: 1m
+    input_series:
+      - series: "ankusa_quarantine_held_bytes{job=\"ankusa\",instance=\"node-a:4002\",exported_instance=\"default\"}"
+        values: "939524096x40"
+      - series: "ankusa_quarantine_hold_total_bytes{job=\"ankusa\",instance=\"node-a:4002\",exported_instance=\"default\"}"
+        values: "1073741824x40"
+      - series: "ankusa_quarantine_held_bytes{job=\"ankusa\",instance=\"node-b:4002\",exported_instance=\"default\"}"
+        values: "500000000x40"
+      - series: "ankusa_quarantine_hold_total_bytes{job=\"ankusa\",instance=\"node-b:4002\",exported_instance=\"default\"}"
+        values: "1073741824x40"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AnkusaHoldsNearFull
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: AnkusaHoldsNearFull
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              job: "ankusa"
+              instance: "node-a:4002"
+              exported_instance: "default"
+            exp_annotations:
+              summary: "node-a:4002's held hooks fill 87.5% of quarantine.hold_total_bytes"
+              description: "The hooks held for tenants on Ankusa instance default on node-a:4002 (past a quota, or while suspended) have taken more than 80 % of quarantine.hold_total_bytes for 15 minutes. At the ceiling every hold on the node is refused, whatever room a tenant's own share has: 429 quota_exceeded, or 403 tenant_suspended for a suspended tenant."
+              runbook_url: "https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/tenant-quota.md"
+      - eval_time: 20m
+        alertname: AnkusaTenantHoldFull
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: AnkusaQuotaCheckpointFailing
+        exp_alerts: []
+
+  - name: "tenant quota: checkpoints failing for 5 minutes; an old failure does not alert"
+    interval: 1m
+    input_series:
+      - series: "ankusa_quota_checkpoint_failures_total{job=\"ankusa\",instance=\"node-a:4002\",exported_instance=\"default\"}"
+        values: "0+60x30"
+      - series: "ankusa_quota_checkpoint_failures_total{job=\"ankusa\",instance=\"node-b:4002\",exported_instance=\"default\"}"
+        values: "3x30"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: AnkusaQuotaCheckpointFailing
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: AnkusaQuotaCheckpointFailing
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              job: "ankusa"
+              instance: "node-a:4002"
+              exported_instance: "default"
+            exp_annotations:
+              summary: "node-a:4002 cannot write its tenants' quota counts to the store"
+              description: "For 5 minutes the once-a-second checkpoint of the quota counts of Ankusa instance default on node-a:4002 has failed. Quotas are still enforced from memory, but a restart now comes back with the counts last written, in the tenants' favour. The store is refusing writes."
+              runbook_url: "https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/tenant-quota.md"
+      - eval_time: 15m
+        alertname: AnkusaTenantHoldFull
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: AnkusaHoldsNearFull
+        exp_alerts: []
+
   - name: "delivery latency: p99 above 5 s for a sink that is delivering"
     interval: 1m
     input_series:

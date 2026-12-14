@@ -330,7 +330,10 @@ action}` counts each outcome: `rejected`, `quarantined`, `hold_full` (no room)
 and `hold_limited` (room, not now). Another tenant's hooks never wait for
 this: a tenant flooding past its quota writes to the pen at its `hold.rate`
 and no faster, and the hooks that failed verification keep half of the pen's
-waiting writes for themselves.
+waiting writes for themselves. A tenant refused with `hold_full` for 10
+minutes raises `AnkusaTenantHoldFull`, and held hooks past 80 % of
+`quarantine.hold_total_bytes` raise `AnkusaHoldsNearFull`
+([runbook](https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/tenant-quota.md)).
 
 A hold needs a queue writer to release it through, so `on_exceed: quarantine`
 is refused at boot and through the admin API on a node with `wal.type: none`.

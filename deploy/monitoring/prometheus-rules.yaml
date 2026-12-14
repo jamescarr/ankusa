@@ -154,7 +154,8 @@ groups:
           runbook_url: https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/tenant-overload.md
 
   # Admission: what refuses or holds a hook before the ack path, by policy rather
-  # than by failure (the quarantine pen, the tenant rate limit, the fleet limiter).
+  # than by failure (the quarantine pen, the tenant rate limit, the fleet limiter,
+  # a tenant's period quota and the hooks held for it).
   - name: ankusa.admission
     rules:
       - alert: AnkusaQuarantineNearFull
@@ -223,6 +224,56 @@ groups:
             admit N times a tenant's limit, and a retry that lands on another node can be a second
             hook.
           runbook_url: https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/fleet-limiter.md
+
+      - alert: AnkusaTenantHoldFull
+        expr: |
+          sum by (job, instance, exported_instance, tenant_id) (
+            rate(ankusa_quota_exceeded_total{action="hold_full"}[5m])
+          ) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} refuses a tenant's hooks past its quota: there is no room to hold them"
+          description: >-
+            For 10 minutes Ankusa instance {{ $labels.exported_instance }} on {{ $labels.instance }}
+            has answered a tenant whose quota says on_exceed: quarantine with 429 quota_exceeded,
+            because the tenant's hold share or the node's quarantine.hold_total_bytes is full. Its
+            plan promises to keep these hooks; they are kept only if the sender retries after room
+            was made. Without a tenant_id label the node runs with metrics.detail: none.
+          runbook_url: https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/tenant-quota.md
+
+      - alert: AnkusaHoldsNearFull
+        expr: ankusa_quarantine_held_bytes / ankusa_quarantine_hold_total_bytes > 0.8
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }}'s held hooks fill {{ $value | humanizePercentage }} of quarantine.hold_total_bytes"
+          description: >-
+            The hooks held for tenants on Ankusa instance {{ $labels.exported_instance }} on
+            {{ $labels.instance }} (past a quota, or while suspended) have taken more than 80 % of
+            quarantine.hold_total_bytes for 15 minutes. At the ceiling every hold on the node is
+            refused, whatever room a tenant's own share has: 429 quota_exceeded, or 403
+            tenant_suspended for a suspended tenant.
+          runbook_url: https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/tenant-quota.md
+
+      - alert: AnkusaQuotaCheckpointFailing
+        expr: |
+          sum by (job, instance, exported_instance) (
+            rate(ankusa_quota_checkpoint_failures_total[5m])
+          ) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} cannot write its tenants' quota counts to the store"
+          description: >-
+            For 5 minutes the once-a-second checkpoint of the quota counts of Ankusa instance
+            {{ $labels.exported_instance }} on {{ $labels.instance }} has failed. Quotas are still
+            enforced from memory, but a restart now comes back with the counts last written, in the
+            tenants' favour. The store is refusing writes.
+          runbook_url: https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/tenant-quota.md
 
   - name: ankusa.delivery
     rules:
