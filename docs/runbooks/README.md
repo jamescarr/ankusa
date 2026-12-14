@@ -18,5 +18,6 @@ The dashboard is [`deploy/monitoring/grafana/ankusa.json`](https://github.com/ja
 | [tenant-overload](tenant-overload.md) | `AnkusaTenantOverload`, `AnkusaRateLimitedRatioHigh` | one tenant refused with `429 tenant_overload`; a fifth of a node's hooks refused with `429 rate_limited` |
 | [quarantine-full](quarantine-full.md) | `AnkusaQuarantineNearFull`, `AnkusaQuarantineRefusing` | the quarantine pen filling, or full and refusing with `503 quarantine_full` |
 | [fleet-limiter](fleet-limiter.md) | `AnkusaFleetLimiterDegraded` | a node answering its fleet rate limits or dedupe alone, without `fleet.store` |
+| [tenant-quota](tenant-quota.md) | `AnkusaTenantHoldFull`, `AnkusaHoldsNearFull`, `AnkusaQuotaCheckpointFailing` | a tenant's hooks past its quota refused for want of room to hold them; held hooks near `quarantine.hold_total_bytes`; quota counts not reaching the store |
 | [memory-growth](memory-growth.md) | `AnkusaMemoryGrowth` | the VM's memory climbing |
 | [metrics-cardinality](metrics-cardinality.md) | `AnkusaMetricsSeriesOverBudget` | more than 10 000 series on a node |
