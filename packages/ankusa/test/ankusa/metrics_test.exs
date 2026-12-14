@@ -806,6 +806,25 @@ defmodule Ankusa.MetricsTest do
       # A forged hook for a quarantining source goes to the pen.
       assert {:quarantined, _} = Ankusa.Edge.Ingest.ingest(inst, request("strict", "{}"))
 
+      # One hook held for a tenant: the pen's policy class, counted apart.
+      held = %Ankusa.Envelope{
+        id: Ankusa.UUIDv7.generate(),
+        source_id: "demo",
+        tenant_id: "acme",
+        received_at: System.system_time(:millisecond),
+        method: "POST",
+        path: "/",
+        headers: [],
+        body: "{}",
+        size: 2
+      }
+
+      assert :ok =
+               Ankusa.Edge.Hold.put(inst, held, :quota_exceeded, %{
+                 max_hooks: 10,
+                 max_bytes: 1_000_000
+               })
+
       # One tenant past its quota: one counter row, one exceeded tenant.
       quota = %{period: :day, hooks: 1}
       assert {:ok, _} = Ankusa.Edge.Quota.charge(inst, "acme", quota, 2)
@@ -835,6 +854,11 @@ defmodule Ankusa.MetricsTest do
       assert gauge(scrape, "ankusa_quarantine_max_bytes", inst) == 1_073_741_824.0
       # No release holds any entry claimed.
       assert gauge(scrape, "ankusa_quarantine_claims", inst) == 0.0
+      # The held hook is the policy class's, beside its own ceiling.
+      assert gauge(scrape, "ankusa_quarantine_held_hooks", inst) == 1.0
+      assert gauge(scrape, "ankusa_quarantine_held_bytes", inst) > 0.0
+      assert gauge(scrape, "ankusa_quarantine_held_tenants", inst) == 1.0
+      assert gauge(scrape, "ankusa_quarantine_hold_total_bytes", inst) == 1_073_741_824.0
       assert gauge(scrape, "ankusa_http_pools", inst) == 0.0
       # `demo` and `strict` both declare no `dedupe`.
       assert gauge(scrape, "ankusa_sources_without_dedupe", inst) == 2.0

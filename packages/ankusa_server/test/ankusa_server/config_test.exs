@@ -75,7 +75,15 @@ defmodule AnkusaServer.ConfigTest do
     end
 
     assert config.quarantine ==
-             %{burst: 100, rate: 20, max_bytes: 1_073_741_824, retention_days: 14}
+             %{
+               burst: 100,
+               rate: 20,
+               max_bytes: 1_073_741_824,
+               retention_days: 14,
+               hold_total_bytes: 1_073_741_824,
+               hold_max_hooks: 10_000,
+               hold_max_bytes: 67_108_864
+             }
 
     assert config.store_headers == Ankusa.Edge.StoredHeaders.default()
     assert config.route_resolver == {Ankusa.RouteResolver.Path, [prefix: ["webhooks"]]}
@@ -3351,10 +3359,22 @@ defmodule AnkusaServer.ConfigTest do
   end
 
   test "a quarantine section maps to core's quarantine config" do
-    path = tmp_config("quarantine: {burst: 5, rate: 0.5, max_bytes: 1024}\n")
+    path =
+      tmp_config(
+        "quarantine: {burst: 5, rate: 0.5, max_bytes: 1024, hold_total_bytes: 4096, " <>
+          "hold_max_hooks: 3, hold_max_bytes: 512}\n"
+      )
 
     assert Config.load!(path: path, env: %{}).config.quarantine ==
-             %{burst: 5, rate: 0.5, max_bytes: 1024, retention_days: 14}
+             %{
+               burst: 5,
+               rate: 0.5,
+               max_bytes: 1024,
+               retention_days: 14,
+               hold_total_bytes: 4096,
+               hold_max_hooks: 3,
+               hold_max_bytes: 512
+             }
   end
 
   test "an egress.pools section maps to core's egress.pools config" do
@@ -3406,7 +3426,14 @@ defmodule AnkusaServer.ConfigTest do
           {"quarantine: {max_byte: 1}", ~s(quarantine: unknown key "max_byte")},
           {"quarantine: {rate: slow}", ~s(quarantine.rate: expected a number, got "slow")},
           {"quarantine: {burst: 0}", "quarantine.burst must be a positive integer, got 0"},
-          {"quarantine: {max_bytes: 0}", "quarantine.max_bytes must be a positive integer, got 0"}
+          {"quarantine: {max_bytes: 0}",
+           "quarantine.max_bytes must be a positive integer, got 0"},
+          {"quarantine: {hold_max_hooks: lots}",
+           ~s(quarantine.hold_max_hooks: expected an integer, got "lots")},
+          {"quarantine: {hold_total_bytes: 0}",
+           "quarantine.hold_total_bytes must be a positive integer, got 0"},
+          {"quarantine: {hold_max_bytes: -1}",
+           "quarantine.hold_max_bytes must be a positive integer, got -1"}
         ] do
       path = tmp_config(yaml <> "\n")
       error = assert_raise ConfigError, fn -> Config.load!(path: path, env: %{}) end

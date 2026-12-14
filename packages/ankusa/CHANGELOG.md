@@ -11,6 +11,26 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 
 ## [Unreleased]
 
+### Added
+
+- **The quarantine pen's policy class: a tenant-keyed shelf with a share per
+  tenant and a ceiling of its own** (ADR 0007 §5). `Ankusa.Edge.Hold.put/4`
+  durably holds a verified hook for its tenant (reason `:quota_exceeded` or
+  `:suspended`) under `<<?h, tenant, 0, received_at, id>>` and `?g` in the
+  `quarantine` column family (key family `holds`), so a tenant's holds are one
+  range. A hold is bounded by the tenant's share (`max_hooks`, `max_bytes`:
+  `:hold_full`), then by the class's ceiling, `quarantine.hold_total_bytes`
+  (`:full`), then by the pen's 1 000 waiting writes, each charged and undone in
+  the caller. The two classes share the pen's process, group commit and waiting
+  writes and nothing else: `quarantine.max_bytes` stays the verification
+  class's alone. New config keys `quarantine.hold_total_bytes` (1 GiB),
+  `quarantine.hold_max_hooks` (10 000) and `quarantine.hold_max_bytes` (64 MiB),
+  positive integers. `Quarantine.held/1` also returns `held_hooks`,
+  `held_bytes`, `held_tenants` and `hold_total_bytes`, and the gauges
+  `ankusa_quarantine_held_hooks`, `ankusa_quarantine_held_bytes`,
+  `ankusa_quarantine_held_tenants` and `ankusa_quarantine_hold_total_bytes`
+  report them. Nothing at ingest holds a hook yet. No store format change.
+
 ### Changed
 
 - **The quarantine pen's gauge reads counters, and a purge no longer holds up

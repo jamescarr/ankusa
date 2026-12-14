@@ -23,8 +23,10 @@ defmodule Ankusa.Metrics.Gauges do
       from the counters of the first 10 000 tenants of the active index.
     * `[:ankusa, :quarantine, :state]` — the pen's `bytes`, `entries` and
       `pending` (writes waiting for its group commit), `max_bytes` (the
-      configured `quarantine.max_bytes`, what `bytes` is capped at) and
-      `claims` (entries a release holds claimed); on an `:edge` node.
+      configured `quarantine.max_bytes`, what `bytes` is capped at),
+      `claims` (entries a release holds claimed), and the policy class's
+      `held_hooks`, `held_bytes` and `held_tenants` beside its ceiling,
+      `hold_total_bytes`; on an `:edge` node.
     * `[:ankusa, :quota, :state]` — `warning` and `exceeded` (how many tenants
       crossed each threshold of their quota in the live windows) and `rows`
       (the quota counter's rows), from `Ankusa.Edge.Quota.states/1`: the
