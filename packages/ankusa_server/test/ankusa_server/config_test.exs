@@ -3245,6 +3245,67 @@ defmodule AnkusaServer.ConfigTest do
              })
   end
 
+  test "a limit's quota maps to core's: an atom period and integer counts, on the default and a tenant" do
+    path =
+      tmp_config("""
+      rate_limits:
+        default: {rate: 5, burst: 5, quota: {period: month, hooks: 100}}
+        tenants:
+          acme: {rate: 100, burst: 200, quota: {period: day, hooks: "50000", bytes: 5000000000}}
+          globex: {rate: 10, burst: 10, quota: {period: manual, bytes: "${GLOBEX_BYTES}"}}
+          initech: {rate: 10, burst: 10, quota: null}
+      """)
+
+    rate_limits = Config.load!(path: path, env: %{"GLOBEX_BYTES" => "1000000"}).config.rate_limits
+
+    assert rate_limits.default == %{rate: 5, burst: 5, quota: %{period: :month, hooks: 100}}
+
+    assert rate_limits.tenants == %{
+             "acme" => %{
+               rate: 100,
+               burst: 200,
+               quota: %{period: :day, hooks: 50_000, bytes: 5_000_000_000}
+             },
+             "globex" => %{rate: 10, burst: 10, quota: %{period: :manual, bytes: 1_000_000}},
+             "initech" => %{rate: 10, burst: 10}
+           }
+  end
+
+  test "a bad quota names rate_limits.<…>.quota, and core's rules come back as core's message" do
+    for {yaml, message} <- [
+          {"rate_limits: {default: {rate: 1, burst: 1, quota: 5}}",
+           "rate_limits.default.quota: expected a mapping, got 5"},
+          {"rate_limits: {default: {rate: 1, burst: 1, quota: {per: day, hooks: 3}}}",
+           ~s(rate_limits.default.quota: unknown key "per")},
+          {"rate_limits: {default: {rate: 1, burst: 1, quota: {period: week, hooks: 3}}}",
+           ~s(rate_limits.default.quota.period: unknown value "week"; expected one of day, month, manual)},
+          {"rate_limits: {tenants: {acme: {rate: 1, burst: 1, quota: {period: day, hooks: lots}}}}",
+           ~s(rate_limits.tenants.acme.quota.hooks: expected an integer, got "lots")},
+          {"rate_limits: {tenants: {acme: {rate: 1, burst: 1, quota: {period: day, bytes: 1.5}}}}",
+           "rate_limits.tenants.acme.quota.bytes: expected an integer, got 1.5"},
+          {"rate_limits: {default: {rate: 1, burst: 1, quota: {period: day}}}",
+           "rate_limits.default.quota needs at least one of hooks and bytes"},
+          {"rate_limits: {default: {rate: 1, burst: 1, quota: {hooks: 3}}}",
+           "rate_limits.default.quota.period must be one of day, month, manual, got nil"},
+          {"rate_limits: {default: {rate: 1, burst: 1, quota: {}}}",
+           "rate_limits.default.quota.period must be one of day, month, manual, got nil"},
+          {"rate_limits: {tenants: {acme: {rate: 1, burst: 1, quota: {period: month, hooks: 0}}}}",
+           "rate_limits.tenants.acme.quota.hooks must be an integer of at least 1, got 0"},
+          {"rate_limits: {default: {rate: 1, burst: 1, quota: {period: month, bytes: 0}}}",
+           "rate_limits.default.quota.bytes must be an integer of at least 1, got 0"},
+          {"rate_limits: {per_ip: {rate: 1, burst: 1, quota: {period: day, hooks: 1}}}",
+           ~s(rate_limits.per_ip: unknown key "quota")},
+          {"""
+           rate_limits: {scope: fleet, default: {rate: 1, burst: 1, quota: {period: day, hooks: 1}}}
+           fleet: {store: {url: "redis://redis:6379"}}
+           """, "rate_limits.default.quota is not supported with rate_limits.scope: fleet"}
+        ] do
+      path = tmp_config(yaml <> "\n")
+      error = assert_raise ConfigError, fn -> Config.load!(path: path, env: %{}) end
+      assert error.message == message
+    end
+  end
+
   test "sources.default: absent keeps core's 100 MB/s, null switches the ceiling off" do
     absent = tmp_config("rate_limits: {per_ip: {rate: 1, burst: 1}}\n")
 

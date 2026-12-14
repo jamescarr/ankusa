@@ -95,7 +95,7 @@ is the [key reference](#ankusa-config) below.
 | `sources` | One entry per catch-URL source. See below |
 | `source_store` | `type` (`static` \| `persistent` \| `redis`; `persistent` adds API-managed sources kept in this node's store, `redis` keeps them in Redis, shared by every node with the same namespace; a `url` with no `type` means `redis`), `url`, `namespace` (`ankusa:sources:<instance>`), `tick_ms` (30000), `timeout_ms` (5000), `load_timeout_ms` (300000) — the last five only with `type: redis`. See [`multi-tenancy.md#dynamic-sources`](multi-tenancy.md#dynamic-sources) |
 | `secrets` | `kek` (a 32-byte key, base64, optionally `<id>:<base64>`; use `${VAR}`), `kek_previous` (a list, or one comma-separated string, of keys that may still decrypt). With a `kek`, the secrets of API-managed sources are encrypted before they are stored (`source_store.type: persistent` or `redis`); unset, they are stored as plain JSON. See [Encryption at rest](storage.md#encryption-at-rest). `providers.<name>` (`type: aws` or `vault`, and their settings) and `cache_ttl_ms` (`0`) name the secret managers `${sm:<name>:<ref>}` reads from; see [Secret sources](#secret-sources) |
-| `rate_limits` | `default` (`null` = unlimited; **required** with `routing: tenant_path`), `tenants` (`{tenant_id: {rate, burst, ...}}`; a limit may add `bytes_per_second`, `burst_bytes`, `max_body_bytes`, `max_queue`, `max_queue_bytes`), `per_ip` (`{rate, burst}` or `null`), `node` (`{rate, burst}` or `null`), `sources` (`default: {bytes_per_second, burst_bytes}`; 100 MB/s, `null` = off), `scope` (`node` \| `fleet`; default `node`). Per node, except the tenant quota under `scope: fleet`. `per_ip`, `node` and `sources` are charged before the body is read; the tenant's after verification. See [Rate limits](#rate-limits) |
+| `rate_limits` | `default` (`null` = unlimited; **required** with `routing: tenant_path`), `tenants` (`{tenant_id: {rate, burst, ...}}`; a limit may add `bytes_per_second`, `burst_bytes`, `max_body_bytes`, `max_queue`, `max_queue_bytes`, and `quota`: `{period: day \| month \| manual, hooks, bytes}`, a period quota), `per_ip` (`{rate, burst}` or `null`), `node` (`{rate, burst}` or `null`), `sources` (`default: {bytes_per_second, burst_bytes}`; 100 MB/s, `null` = off), `scope` (`node` \| `fleet`; default `node`). Per node, except the tenant quota under `scope: fleet`. `per_ip`, `node` and `sources` are charged before the body is read; the tenant's after verification. See [Rate limits](#rate-limits) |
 | `dedupe` | `scope` (`node` \| `fleet`; default `node`). Where a source's provider event key (its `dedupe:`) collapses: `fleet` claims it in `fleet.store` first. Needs `fleet.store`. See [Fleet scope](#fleet-scope). `max_entries` (100000000) and `max_entries_per_tenant` (30000000), integers ≥ 1: the most live dedupe keys the node, and one tenant, holds; past either a new key is `503 dedupe_quota`, `Retry-After: 60`. `max_json_bytes` (1048576), an integer ≥ 1: the biggest body the request path decodes as JSON, for a source's `json` dedupe, `event_type` or `ordering_key`; a larger body is stored with no dedupe key, no event type and a keyless lane |
 | `fleet` | `store` (`{type: redis, url, namespace, pool_size}`; absent with both scopes `node`), `timeout_ms` (20; 1–1000), `pending_ttl_ms` (30000), `breaker_window_ms` (1000), `breaker_min_calls` (20), `breaker_failure_rate` (0.5), `breaker_open_ms` (5000). The shared store behind `rate_limits.scope: fleet` and `dedupe.scope: fleet`. See [Fleet scope](#fleet-scope) |
 | `quarantine` | `burst` (100), `rate` (20 per second), `max_bytes` (1 GiB), `retention_days` (14), `hold_total_bytes` (1 GiB), `hold_max_hooks` (10000), `hold_max_bytes` (64 MiB). The pen for hooks whose source has `on_verify_failure: quarantine`: one token bucket per source (over it, `429 quarantine_rate_limited`), and a byte cap (a full pen answers `503 quarantine_full`; it never evicts). The `hold_*` keys bound its second class, verified hooks held for a tenant: a ceiling of its own and each tenant's default share of it. At most 1 000 writes may wait for the pen's disk write at once (fixed, not a key; past it `503 overload` with `Retry-After: 1`; gauge `ankusa_quarantine_pending`). Per node. See [`delivery.md#quarantine`](delivery.md#quarantine) |
@@ -1132,7 +1132,8 @@ curl -X POST http://127.0.0.1:4002/v1/config/reload \
 
 and applies the keys that may change while it runs: `log` (`level` and `format`,
 and only when the file's value changed: a level set with `PUT /v1/log-level`
-survives a reload that does not touch `log`), `rate_limits` (all but `scope`),
+survives a reload that does not touch `log`), `rate_limits` (all but `scope`;
+a tenant's `quota` included, and the counts already made are kept),
 static `sources` (a rotated secret, an added or removed source), the `routes`
 seed, `dispatch.concurrency`, `dispatch.sink_concurrency`, `dispatch.tenants`,
 `metrics.detail` (the metric definitions are rebuilt, so their counters restart
@@ -1469,7 +1470,7 @@ The gateway's listener keys are not core's: `Ankusa.Gateway.Config.new/2`
 | `routes.log_sample` | `100` | 1 in N rejections is logged at `:debug`; `0` disables it. |
 | `routes.ip_denied_status` | `403` | Status for an IP denial, or `404` for uniformity with a missing route. With `403` a sender can tell a route that has its own `ip_rules` (which denied it) from a path that does not exist (`404`); `404` removes that distinction. |
 | `routes.seed` | `[]` | Route definitions loaded at boot (see below). With the ETS store they are loaded on **every** boot. |
-| `rate_limits.default`, `rate_limits.tenants` | `nil`, `%{}` | Per-tenant ingest limits, `%{rate: hooks_per_second, burst: hooks}`; fractions are allowed (`0.5` is one every two seconds) and both keys are required. Optional: `bytes_per_second` (a number > 0) and `burst_bytes` (an integer ≥ 1, needs `bytes_per_second`; default one second's worth), `max_body_bytes` (an integer from 1 to the instance's `max_body_bytes`; `413` past it), `max_queue` and `max_queue_bytes` (integers ≥ 1: what the tenant may hold in this node's batchers at once; past either is `429 tenant_overload`). Precedence is a runtime override, then the tenant's own entry, then `default`, and the first one found applies whole; no limit means unlimited. A `default` is required when the route resolver is `RouteResolver.TenantPath`. See [Rate limits](#rate-limits). |
+| `rate_limits.default`, `rate_limits.tenants` | `nil`, `%{}` | Per-tenant ingest limits, `%{rate: hooks_per_second, burst: hooks}`; fractions are allowed (`0.5` is one every two seconds) and both keys are required. Optional: `bytes_per_second` (a number > 0) and `burst_bytes` (an integer ≥ 1, needs `bytes_per_second`; default one second's worth), `max_body_bytes` (an integer from 1 to the instance's `max_body_bytes`; `413` past it), `max_queue` and `max_queue_bytes` (integers ≥ 1: what the tenant may hold in this node's batchers at once; past either is `429 tenant_overload`), `quota` (`%{period: :day \| :month \| :manual, hooks: n, bytes: n}`: a period quota, past it `429 quota_exceeded`; see [Rate limits](#rate-limits)). Precedence is a runtime override, then the tenant's own entry, then `default`, and the first one found applies whole; no limit means unlimited. A `default` is required when the route resolver is `RouteResolver.TenantPath`. See [Rate limits](#rate-limits). |
 | `rate_limits.per_ip`, `rate_limits.node` | `nil`, `nil` | `%{rate: hooks_per_second, burst: hooks}` charged before the body is read: per client address (`routes.trusted_proxies` decides whose `X-Forwarded-For` counts; an IPv6 address is its `/64`) and for the whole node. Over it: `429 ip_rate_limited` / `429 node_rate_limited`. `nil` is off. |
 | `rate_limits.sources` | `%{default: %{bytes_per_second: 100_000_000}}` | Body bytes per second for each source, charged before the body is read with its declared `Content-Length` (a body with none is charged when read): `429 source_rate_limited`. `%{default: %{bytes_per_second: n, burst_bytes: n}}` (`burst_bytes` defaults to one second's worth); `%{default: nil}` switches it off. CPU protection, not a quota. |
 | `rate_limits.scope` | `:node` | `:node` or `:fleet`. Where the tenant quota (`default`, `tenants`: hooks and bytes per second) is counted. `:fleet` shares one bucket per tenant across every edge node through `fleet.store`; `per_ip`, `node` and `sources` stay per node. Needs `fleet.store`. See [Fleet scope](#fleet-scope). |
@@ -2021,6 +2022,7 @@ rate_limits:
       max_body_bytes: 1000000     # at most http.max_body_bytes; 413 past it
       max_queue: 2000             # hooks held in this node's batchers at once
       max_queue_bytes: 67108864   # body bytes held there at once
+      quota: {period: month, hooks: 1000000}   # a period quota (below)
 ```
 
 `rate` and `burst` are required; the rest are optional, and a tenant's entry
@@ -2047,23 +2049,33 @@ the partition's `batcher.max_queue` alone, which it can fill for everybody.
 
 A limit may also carry a **period quota** on top of its rate: hooks and/or
 body bytes per UTC day, per UTC month, or until it is reset
-([ADR 0007](https://github.com/jamescarr/ankusa/blob/main/docs/adr/0007-tenant-quotas-and-policy-quarantine.md) §1, §2). It is set in
-the Elixir config, on `rate_limits.default` and `rate_limits.tenants` (the
-YAML key follows), or on a tenant's override through the admin API (below):
+([ADR 0007](https://github.com/jamescarr/ankusa/blob/main/docs/adr/0007-tenant-quotas-and-policy-quarantine.md) §1, §2). It is set on
+`rate_limits.default` and `rate_limits.tenants`, or on a tenant's override
+through the admin API (below):
 
-```elixir
-rate_limits: %{
-  default: %{rate: 50, burst: 100, quota: %{period: :month, hooks: 100_000}},
-  tenants: %{
-    "acme" => %{rate: 500, burst: 1000, quota: %{period: :day, hooks: 50_000, bytes: 5_000_000_000}}
-  }
-}
+```yaml
+rate_limits:
+  default: {rate: 50, burst: 100, quota: {period: month, hooks: 100000}}
+  tenants:
+    acme:
+      rate: 500
+      burst: 1000
+      quota: {period: day, hooks: 50000, bytes: 5000000000}
 ```
 
-`period` is `:day`, `:month` or `:manual` and is required, with at least one of
-`hooks` and `bytes` (integers of at least 1); a bad value refuses the boot
-with the key's name (`rate_limits.default.quota.period must be one of day,
-month, manual, got :week`). One hook is one charge of 1 hook and its body's
+`period` is `day`, `month` or `manual` and is required, with at least one of
+`hooks` and `bytes` (integers of at least 1). A bad value fails the load,
+`check-config` included (exit `78`), naming the key:
+`rate_limits.default.quota.period: unknown value "week"; expected one of day,
+month, manual`, `rate_limits.default.quota: unknown key "per"`,
+`rate_limits.default.quota needs at least one of hooks and bytes`,
+`rate_limits.tenants.acme.quota.hooks must be an integer of at least 1, got
+0`. An application that embeds the library writes the same thing with atoms,
+`quota: %{period: :month, hooks: 100_000}`, and gets the same messages for
+the rules the image leaves to core (`rate_limits.default.quota.period must be
+one of day, month, manual, got :week`).
+
+One hook is one charge of 1 hook and its body's
 bytes, made after the rate buckets admitted it, for a hook that verified
 cleanly and that a sink selects: a forged hook, one accepted flagged, one
 quarantined for verification, one no sink selects (`201 filtered`) and one the
@@ -2077,6 +2089,12 @@ window turns, and 3 600 for a `:manual` quota. Each refusal is counted on
 node's (`Ankusa.Edge.Quota`), checkpointed to its store every second and on
 stop, so it survives a restart; a quota is refused at boot under
 `rate_limits.scope: fleet`.
+
+`rate_limits` is reloadable, quotas included: a [config
+reload](#reloading-the-config) that changes a quota's `hooks` or `bytes`
+applies at once, with no restart, and keeps the counts already made, so a
+tenant that was refused gets in as soon as its raised quota has room. A reload
+that changes a quota's `period` starts a new count.
 
 An override carries a quota in JSON, with the period as a string:
 

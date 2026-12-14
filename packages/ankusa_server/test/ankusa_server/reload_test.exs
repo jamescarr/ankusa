@@ -22,7 +22,7 @@ defmodule AnkusaServer.ReloadTest do
     on_exit(fn -> Logger.configure(level: original) end)
   end
 
-  defp yaml(dir, opts \\ []) do
+  defp yaml(dir, opts) do
     """
     node: {roles: [edge, dispatch], data_dir: "#{dir}/data"}
     log: {level: #{opts[:level] || "info"}}
@@ -41,6 +41,7 @@ defmodule AnkusaServer.ReloadTest do
       seed:
         - {id: a, path: "#{opts[:seed_path] || "/hooks/a"}"}
     rate_limits:
+    #{quota_default(opts[:quota_hooks])}
       tenants:
         acme: {rate: #{opts[:rate] || 1}, burst: #{opts[:burst] || 2}}
     dispatch: {concurrency: #{opts[:concurrency] || 4}}
@@ -51,10 +52,16 @@ defmodule AnkusaServer.ReloadTest do
     """
   end
 
-  defp boot(%{tmp_dir: dir}) do
+  # A `manual` quota, so no window turns over in the middle of a test.
+  defp quota_default(nil), do: ""
+
+  defp quota_default(hooks),
+    do: "  default: {rate: 1000, burst: 1000, quota: {period: manual, hooks: #{hooks}}}"
+
+  defp boot(%{tmp_dir: dir}, opts \\ []) do
     inst = :"reload_#{System.unique_integer([:positive])}"
     path = Path.join(dir, "ankusa.yml")
-    File.write!(path, yaml(dir))
+    File.write!(path, yaml(dir, opts))
 
     loaded = AnkusaServer.Config.load!(path: path, env: %{})
     start_supervised!({Ankusa.Instance, %{loaded.config | instance: inst, port: 0}})
@@ -78,6 +85,21 @@ defmodule AnkusaServer.ReloadTest do
   end
 
   defp json(conn), do: JSON.decode!(conn.resp_body)
+
+  # A hook of source `gh` (tenant "default"), signed with the boot's secret; the status.
+  defp post(inst) do
+    body = ~s({"zen":"Keep it logically awesome."})
+    signature = :crypto.mac(:hmac, :sha256, "s1", body) |> Base.encode16(case: :lower)
+
+    conn =
+      :post
+      |> Plug.Test.conn("/webhooks/gh", body)
+      |> Plug.Conn.put_req_header("x-hub-signature-256", "sha256=" <> signature)
+      |> Plug.Conn.put_req_header("x-github-event", "ping")
+      |> Plug.Conn.put_req_header("x-github-delivery", "d-#{System.unique_integer([:positive])}")
+
+    Ankusa.Edge.Router.call(conn, Ankusa.Edge.Router.init(instance: inst)).status
+  end
 
   defp reload!(inst), do: call(inst, :post, "/v1/config/reload")
 
@@ -139,6 +161,37 @@ defmodule AnkusaServer.ReloadTest do
     # one audit row, by the caller, naming what changed
     assert [row] = rows(inst)
     assert %{"actor" => "operator", "result" => "ok", "detail" => %{"keys" => ^keys}} = row
+  end
+
+  test "a reload that raises a quota's hooks applies with no restart and keeps the count already made",
+       ctx do
+    opts = [seed_path: "/webhooks/gh", quota_hooks: 2]
+    %{inst: inst} = node = boot(ctx, opts)
+
+    assert {%{quota: %{period: :manual, hooks: 2}}, :default} =
+             RateLimiter.effective(inst, "default")
+
+    assert Enum.map(1..3, fn _ -> post(inst) end) == [201, 201, 429]
+
+    rewrite(node, Keyword.put(opts, :quota_hooks, 3))
+    conn = reload!(inst)
+    assert conn.status == 200
+
+    assert json(conn) == %{
+             "status" => "reloaded",
+             "keys" => ["rate_limits.default.quota.hooks"],
+             "sources" => [],
+             "kept" => []
+           }
+
+    assert {%{quota: %{period: :manual, hooks: 3}}, :default} =
+             RateLimiter.effective(inst, "default")
+
+    # the two hooks counted before the reload still count: one more fits, not three
+    assert Enum.map(1..2, fn _ -> post(inst) end) == [201, 429]
+
+    assert %{hooks: 3} =
+             Ankusa.Edge.Quota.usage(inst, "default", %{period: :manual, hooks: 3})
   end
 
   test "a reload that leaves `log` alone keeps the level an operator set at runtime", ctx do

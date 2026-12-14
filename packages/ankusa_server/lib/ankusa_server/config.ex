@@ -140,7 +140,9 @@ defmodule AnkusaServer.Config do
   @fleet_keys ~w(store timeout_ms pending_ttl_ms breaker_window_ms breaker_min_calls breaker_failure_rate breaker_open_ms)
   @fleet_store_keys ~w(type url namespace pool_size)
   @fleet_store_types ~w(redis)
-  @rate_limit_keys ~w(rate burst bytes_per_second burst_bytes max_body_bytes max_queue max_queue_bytes)
+  @rate_limit_keys ~w(rate burst bytes_per_second burst_bytes max_body_bytes max_queue max_queue_bytes quota)
+  @quota_keys ~w(period hooks bytes)
+  @quota_periods ~w(day month manual)
   @hook_limit_keys ~w(rate burst)
   @rate_limit_sources_keys ~w(default)
   @source_limit_keys ~w(bytes_per_second burst_bytes)
@@ -1159,7 +1161,7 @@ defmodule AnkusaServer.Config do
   end
 
   # A tenant's (or the default) limit: `rate` and `burst`, plus any of the
-  # optional byte, body and queue keys.
+  # optional byte, body and queue keys, and a period quota.
   defp rate_limit!(value, path) do
     limit = section!(value, @rate_limit_keys, path)
 
@@ -1169,6 +1171,27 @@ defmodule AnkusaServer.Config do
     |> put_key(:max_body_bytes, int_opt(limit, "max_body_bytes", path))
     |> put_key(:max_queue, int_opt(limit, "max_queue", path))
     |> put_key(:max_queue_bytes, int_opt(limit, "max_queue_bytes", path))
+    |> put_key(:quota, quota_opt(limit, path))
+  end
+
+  # `quota` (ADR 0007 §1): types only. A missing `period`, a quota with neither
+  # `hooks` nor `bytes` and the ranges are core's
+  # (`Ankusa.Edge.RateLimiter.validate_config!/1`), so `check-config` and an
+  # embedded boot print the same message.
+  defp quota_opt(limit, path) do
+    case limit["quota"] do
+      nil ->
+        nil
+
+      value ->
+        path = path ++ ["quota"]
+        quota = section!(value, @quota_keys, path)
+
+        %{}
+        |> put_key(:period, atom_enum_opt(quota, "period", @quota_periods, path))
+        |> put_key(:hooks, int_opt(quota, "hooks", path))
+        |> put_key(:bytes, int_opt(quota, "bytes", path))
+    end
   end
 
   # `per_ip` and `node`: hooks per second and a burst, nothing more.
