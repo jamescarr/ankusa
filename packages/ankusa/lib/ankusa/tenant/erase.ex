@@ -98,8 +98,7 @@ defmodule Ankusa.Tenant.Erase do
       end
 
     # The rows themselves too (`r:`, and in `p:` the override's quota and the
-    # suspension), whether
-    # or not a limiter was there to forget them, and
+    # suspension), whether or not a limiter was there to forget them, and
     # the tenant's fleet buckets (a no-op unless `rate_limits.scope: :fleet`;
     # best effort, the buckets expire once full again). Fleet dedupe claims
     # expire on their own TTL: Redis has no prefix delete to remove them by.
