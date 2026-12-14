@@ -23,7 +23,7 @@ defmodule Ankusa.Telemetry do
   | `[:ankusa, :quarantine, :rate_limited]` | — | `:instance`, `:source_id`, `:tenant_id` |
   | `[:ankusa, :quarantine, :full]` | — | `:instance`, `:source_id`, `:tenant_id` |
   | `[:ankusa, :rate_limit, :rejected]` | — | `:instance`, `:tenant_id`, `:source_id` |
-  | `[:ankusa, :quota, :exceeded]` | — | `:instance`, `:tenant_id`, `:source_id`, `:action` (`:rejected`: answered `429 quota_exceeded`). One per hook past its tenant's period quota; `ankusa_quota_exceeded_total` |
+  | `[:ankusa, :quota, :exceeded]` | — | `:instance`, `:tenant_id`, `:source_id`, `:action` (`:rejected`: answered `429 quota_exceeded` under `on_exceed: :reject`; under `on_exceed: :quarantine`, `:quarantined`: held and answered `202`, `:hold_full`: `429`, the tenant's share or the class's ceiling had no room, `:hold_limited`: `429`, the tenant's write bucket was empty or too many holds waited for the pen). One per hook past its tenant's period quota; `ankusa_quota_exceeded_total` |
   | `[:ankusa, :fleet, :degraded]` | `:degraded` (`1` while the kind is answered from this node alone, else `0`; every second, per kind that is `:fleet`-scoped) | `:instance`, `:kind` (`:rate_limit`, `:dedupe`) |
   | `[:ankusa, :fleet, :breaker]` | — | `:instance`, `:state` (`:open`, `:closed`) |
   | `[:ankusa, :fleet, :fallback]` | — | `:instance`, `:kind`, `:reason` (`:breaker_open`, `:error`). One per hook a fleet call did not answer |

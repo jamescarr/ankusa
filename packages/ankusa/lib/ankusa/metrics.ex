@@ -250,7 +250,10 @@ defmodule Ankusa.Metrics do
         )
       ),
       # A hook past its tenant's period quota (`Ankusa.Edge.Quota`), by what
-      # happened to it: `rejected` is the `429 quota_exceeded`.
+      # happened to it: `rejected` is the `429 quota_exceeded` of
+      # `on_exceed: reject`; under `on_exceed: quarantine`, `quarantined` is a
+      # `202` (held), `hold_full` a `429` with no room to hold it and
+      # `hold_limited` a `429` with room, not now (ADR 0007 §5).
       counter(
         "ankusa.quota.exceeded.total",
         scoped(own,

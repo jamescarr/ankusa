@@ -1472,7 +1472,7 @@ The gateway's listener keys are not core's: `Ankusa.Gateway.Config.new/2`
 | `routes.log_sample` | `100` | 1 in N rejections is logged at `:debug`; `0` disables it. |
 | `routes.ip_denied_status` | `403` | Status for an IP denial, or `404` for uniformity with a missing route. With `403` a sender can tell a route that has its own `ip_rules` (which denied it) from a path that does not exist (`404`); `404` removes that distinction. |
 | `routes.seed` | `[]` | Route definitions loaded at boot (see below). With the ETS store they are loaded on **every** boot. |
-| `rate_limits.default`, `rate_limits.tenants` | `nil`, `%{}` | Per-tenant ingest limits, `%{rate: hooks_per_second, burst: hooks}`; fractions are allowed (`0.5` is one every two seconds) and both keys are required. Optional: `bytes_per_second` (a number > 0) and `burst_bytes` (an integer ≥ 1, needs `bytes_per_second`; default one second's worth), `max_body_bytes` (an integer from 1 to the instance's `max_body_bytes`; `413` past it), `max_queue` and `max_queue_bytes` (integers ≥ 1: what the tenant may hold in this node's batchers at once; past either is `429 tenant_overload`), `quota` (`%{period: :day \| :month \| :manual, hooks: n, bytes: n}`: a period quota, past it `429 quota_exceeded`; see [Rate limits](#rate-limits)), `hold` (`%{max_hooks: n, max_bytes: n, days: 1..365, rate: number, burst: n}`, each optional: the tenant's share of the quarantine pen's policy class, a key left out being the node's `quarantine.hold_max_hooks`, `hold_max_bytes`, `retention_days`, `hold_rate` or `hold_burst`; `Ankusa.Edge.RateLimiter.hold_share/2` merges the two). Precedence is a runtime override, then the tenant's own entry, then `default`, and the first one found applies whole; no limit means unlimited. A `default` is required when the route resolver is `RouteResolver.TenantPath`. See [Rate limits](#rate-limits). |
+| `rate_limits.default`, `rate_limits.tenants` | `nil`, `%{}` | Per-tenant ingest limits, `%{rate: hooks_per_second, burst: hooks}`; fractions are allowed (`0.5` is one every two seconds) and both keys are required. Optional: `bytes_per_second` (a number > 0) and `burst_bytes` (an integer ≥ 1, needs `bytes_per_second`; default one second's worth), `max_body_bytes` (an integer from 1 to the instance's `max_body_bytes`; `413` past it), `max_queue` and `max_queue_bytes` (integers ≥ 1: what the tenant may hold in this node's batchers at once; past either is `429 tenant_overload`), `quota` (`%{period: :day \| :month \| :manual, hooks: n, bytes: n, on_exceed: :reject \| :quarantine}`: a period quota, past it `429 quota_exceeded`, or under `on_exceed: :quarantine` (not with `wal: :none`) held in the tenant's `hold` share and answered `202`; see [Rate limits](#rate-limits)), `hold` (`%{max_hooks: n, max_bytes: n, days: 1..365, rate: number, burst: n}`, each optional: the tenant's share of the quarantine pen's policy class, a key left out being the node's `quarantine.hold_max_hooks`, `hold_max_bytes`, `retention_days`, `hold_rate` or `hold_burst`; `Ankusa.Edge.RateLimiter.hold_share/2` merges the two). Precedence is a runtime override, then the tenant's own entry, then `default`, and the first one found applies whole; no limit means unlimited. A `default` is required when the route resolver is `RouteResolver.TenantPath`. See [Rate limits](#rate-limits). |
 | `rate_limits.per_ip`, `rate_limits.node` | `nil`, `nil` | `%{rate: hooks_per_second, burst: hooks}` charged before the body is read: per client address (`routes.trusted_proxies` decides whose `X-Forwarded-For` counts; an IPv6 address is its `/64`) and for the whole node. Over it: `429 ip_rate_limited` / `429 node_rate_limited`. `nil` is off. |
 | `rate_limits.sources` | `%{default: %{bytes_per_second: 100_000_000}}` | Body bytes per second for each source, charged before the body is read with its declared `Content-Length` (a body with none is charged when read): `429 source_rate_limited`. `%{default: %{bytes_per_second: n, burst_bytes: n}}` (`burst_bytes` defaults to one second's worth); `%{default: nil}` switches it off. CPU protection, not a quota. |
 | `rate_limits.scope` | `:node` | `:node` or `:fleet`. Where the tenant quota (`default`, `tenants`: hooks and bytes per second) is counted. `:fleet` shares one bucket per tenant across every edge node through `fleet.store`; `per_ip`, `node` and `sources` stay per node. Needs `fleet.store`. See [Fleet scope](#fleet-scope). |
@@ -2073,13 +2073,16 @@ rate_limits:
 ```
 
 `period` is `day`, `month` or `manual` and is required, with at least one of
-`hooks` and `bytes` (integers of at least 1). A bad value fails the load,
+`hooks` and `bytes` (integers of at least 1). `on_exceed` says what happens
+past the quota: `reject` (the default) or `quarantine` (below). A bad value
+fails the load,
 `check-config` included (exit `78`), naming the key:
 `rate_limits.default.quota.period: unknown value "week"; expected one of day,
 month, manual`, `rate_limits.default.quota: unknown key "per"`,
 `rate_limits.default.quota needs at least one of hooks and bytes`,
 `rate_limits.tenants.acme.quota.hooks must be an integer of at least 1, got
-0`. An application that embeds the library writes the same thing with atoms,
+0`, `rate_limits.default.quota.on_exceed: unknown value "hold"; expected one
+of reject, quarantine`. An application that embeds the library writes the same thing with atoms,
 `quota: %{period: :month, hooks: 100_000}`, and gets the same messages for
 the rules the image leaves to core (`rate_limits.default.quota.period must be
 one of day, month, manual, got :week`).
@@ -2089,12 +2092,33 @@ bytes, made after the rate buckets admitted it, for a hook that verified
 cleanly and that a sink selects: a forged hook, one accepted flagged, one
 quarantined for verification, one no sink selects (`201 filtered`) and one the
 rate refused are not counted. The charge is given back when the commit did
-not make the hook durable, and for a duplicate. Past the quota the sender gets
-`429 quota_exceeded` and nothing is stored; its `Retry-After` is the seconds to
-the window's end (a day at most) plus 0 to 899 seconds of the tenant's own, so
-the senders of every capped tenant do not all come back in the second the
-window turns, and 3 600 for a `:manual` quota. Each refusal is counted on
-`ankusa_quota_exceeded_total{tenant_id, action="rejected"}`. The count is this
+not make the hook durable, and for a duplicate. Past the quota, under
+`on_exceed: reject`, the sender gets `429 quota_exceeded` and nothing is
+stored; its `Retry-After` is the seconds to the window's end (a day at most)
+plus 0 to 899 seconds of the tenant's own, so the senders of every capped
+tenant do not all come back in the second the window turns, and 3 600 for a
+`:manual` quota. Each refusal is counted on
+`ankusa_quota_exceeded_total{tenant_id, action="rejected"}`.
+
+Under `on_exceed: quarantine` a hook past the quota is not lost: it is held
+for the tenant in its `hold` share of the quarantine pen's policy class
+(below, and [`delivery.md`](delivery.md#quarantine)) and answered
+`202 {"status":"quarantined","reason":"quota_exceeded"}` once it is on disk,
+until a release (`POST /v1/replays` with `"kind": "quarantine", "class":
+"policy"`) delivers it, a purge deletes it, or it is older than the tenant's
+`hold.days`. A held hook is not counted against the quota, and neither is its
+release. A hook that cannot be held is `429 quota_exceeded` like a rejected
+one: with the quota's `Retry-After` when the tenant's share or the node's
+`quarantine.hold_total_bytes` has no room (`action="hold_full"`), and with the
+tenant's write bucket's (`hold.rate`), or one second when 500 holds already
+wait for the pen's disk write, when there is room but not now
+(`action="hold_limited"`). Each hold is counted with `action="quarantined"`.
+A hold needs a queue writer to be released through, so `on_exceed:
+quarantine` does not boot on a `wal.type: none` node
+(`rate_limits.default.quota.on_exceed: quarantine needs wal.type disk or
+dual`), and is `400` there through the admin API.
+
+The count is this
 node's (`Ankusa.Edge.Quota`), checkpointed to its store every second and on
 stop, so it survives a restart; a quota is refused at boot under
 `rate_limits.scope: fleet`.
@@ -2105,13 +2129,14 @@ applies at once, with no restart, and keeps the counts already made, so a
 tenant that was refused gets in as soon as its raised quota has room. A reload
 that changes a quota's `period` starts a new count.
 
-An override carries a quota in JSON, with the period as a string:
+An override carries a quota in JSON, with the period and `on_exceed` as
+strings:
 
 ```sh
 curl -X PUT http://127.0.0.1:4002/v1/tenants/acme/rate-limit \
   -H "authorization: Bearer $ADMIN_TOKEN" \
-  -d '{"rate": 500, "burst": 1000, "quota": {"period": "month", "hooks": 100000}}'
-# {"tenant":"acme","rate":500,"burst":1000,"quota":{"period":"month","hooks":100000},"source":"override"}
+  -d '{"rate": 500, "burst": 1000, "quota": {"period": "month", "hooks": 100000, "on_exceed": "quarantine"}}'
+# {"tenant":"acme","rate":500,"burst":1000,"quota":{"period":"month","hooks":100000,"on_exceed":"quarantine"},"source":"override"}
 ```
 
 The answer, and every later `GET`, shows the quota beside the rate with
@@ -2119,7 +2144,9 @@ The answer, and every later `GET`, shows the quota beside the rate with
 message as at boot, without the key's prefix (`quota.period must be one of
 day, month, manual, got "week"`), and under `rate_limits.scope: fleet` any
 override with a quota is `400` with `quota is not supported with
-rate_limits.scope: fleet`. An override replaces the tenant's limit whole, so an
+rate_limits.scope: fleet`; on a `wal.type: none` node one with `on_exceed:
+quarantine` is `400` with `quota.on_exceed: quarantine needs wal.type disk or
+dual`. An override replaces the tenant's limit whole, so an
 override without a quota leaves the tenant with none, whatever its configured
 limit says. The quota is stored beside the override's rate keys, not in their
 row: a node rolled back to a release without quotas still reads the override's
@@ -2184,9 +2211,8 @@ the same message without the key's prefix (`hold.days must be an integer from
 It is stored with the quota in the override's second row, never in its rate
 keys, so a node rolled back to a release without it still reads the override's
 rate. A `hold` is allowed under `rate_limits.scope: fleet`: the pen, and so
-the share, is always this node's. Nothing at ingest holds a hook yet; the
-quota's `on_exceed: quarantine` and a suspension with `mode: quarantine` are
-what will, each with the tenant's share.
+the share, is always this node's. A quota's `on_exceed: quarantine` is what
+holds a hook in it, with the tenant's share.
 
 The checks cost one ETS compare-and-swap per bucket per request, and a denial
 writes nothing; the `[:ankusa, :rate_limit, :rejected]` event and its

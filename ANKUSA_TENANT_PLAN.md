@@ -195,7 +195,7 @@ Settled with the owner on 2026-12-08. A bullet does not reopen them.
   *Proof:* `cd packages/ankusa && CASE=hold_release MIX_ENV=test mix run bench/tenant_policy_drill.exs` → `PASS hold_release: held=2 moved=2 delivered=5 replayed=2 held_after=0 used=3 expired=1`.
   *Anchors:* ADR 0007 §5; `packages/ankusa/lib/ankusa/replay.ex:64-82,141-160,235-311`, `dispatch/replayer.ex:240-262,578-620,842-884,996-1125,1145-1150`, `edge/quarantine.ex:232-246,602-633,779-828`, `admin/router.ex:985-1142`, `packages/ankusa_server/lib/ankusa_server/fleet_replay.ex:53-55,238-266`.
 
-- [ ] **HLD-6 — `on_exceed: quarantine`: a hook past the quota is held and answered `202`** (after: 15)
+- [x] **HLD-6 — `on_exceed: quarantine`: a hook past the quota is held and answered `202`** (after: 15)
   *Why:* the owner's products refuse one plan's hooks past the cap and must not lose another's. QUO-2 refuses. HLD-1 to HLD-5 built the place to keep a hook, its bounds, and every way out of it (list, purge, erase, release, expiry). This bullet lets a limit choose and wires the choice into ingest: the first moment a hook can be held.
   *Change:*
   - `quota.on_exceed` (`reject` | `quarantine`, default `reject`) in `RateLimiter.parse_limit/2` and `validate_limit!/3` with ADR §1's messages; `on_exceed: quarantine` under `wal: :none` is refused at boot and at `PUT` with §1's message. The image's `@quota_keys` gains `on_exceed`; `reference.yml`; `config_test.exs`.

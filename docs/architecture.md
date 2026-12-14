@@ -194,9 +194,12 @@ it. Detail in [`delivery.md`](delivery.md#direct-mode).
      bytes per UTC day, per UTC month, or until reset; ADR 0007): once the
      buckets admitted the hook it is charged to the tenant's count on this
      node (`Ankusa.Edge.Quota`, ETS in the request's own process), and past
-     the quota it is `429 quota_exceeded` with nothing stored; the charge is
-     given back when the commit does not make the hook durable, and for a
-     duplicate. See [`configuration.md#rate-limits`](configuration.md#rate-limits);
+     the quota it is `429 quota_exceeded` with nothing stored, or, when the
+     quota's `on_exceed` is `quarantine`, held for the tenant in its share of
+     the quarantine pen's policy class (`Ankusa.Edge.Hold`, the pen's group
+     commit) and answered `202`; a hook that cannot be held is the same `429`.
+     The charge is given back when the commit does not make the hook durable,
+     and for a duplicate. See [`configuration.md#rate-limits`](configuration.md#rate-limits);
      tested in `edge_rate_limit_test.exs` (`per ip pre-read`, `tenant overload
      isolates`, `tenant body cap`, `quota: …`).
 3. **`Ankusa.Edge.Batcher`** (one GenServer per partition, default two)

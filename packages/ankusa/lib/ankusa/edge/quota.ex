@@ -63,7 +63,8 @@ defmodule Ankusa.Edge.Quota do
   @type quota :: %{
           required(:period) => period(),
           optional(:hooks) => pos_integer(),
-          optional(:bytes) => pos_integer()
+          optional(:bytes) => pos_integer(),
+          optional(:on_exceed) => :reject | :quarantine
         }
 
   @typedoc "What `charge/4` admitted: hand it to `settle/3` or `refund/2`."

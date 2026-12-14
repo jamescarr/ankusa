@@ -9,6 +9,12 @@ own ([`docs/releasing.md`](../../docs/releasing.md)).
 
 ### Added
 
+- A limit's `quota` takes `on_exceed` (`reject`, the default, or
+  `quarantine`): past the quota, `quarantine` holds the tenant's verified
+  hooks in its `hold` share of the quarantine pen and answers `202` (ADR 0007
+  §5). `check-config` refuses an unknown value, naming
+  `rate_limits.<…>.quota.on_exceed`, and `quarantine` with `wal.type: none`;
+  `config-examples/reference.yml` documents it.
 - `docker-entrypoint replay --filter` takes `class` and `reason`, so
   `--kind quarantine --filter class=policy,tenant=<t>` releases the hooks held
   for a tenant on every node of a fleet.

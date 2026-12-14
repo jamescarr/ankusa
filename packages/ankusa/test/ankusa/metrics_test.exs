@@ -376,6 +376,28 @@ defmodule Ankusa.MetricsTest do
     assert scrape =~ ~r/^ankusa_ingest_requests_total\{[^}]*outcome="quota_exceeded"[^}]*\} 1$/m
   end
 
+  test "quota: a held hook is counted as quarantined, by the quota and by the ingest outcome" do
+    quota = %{period: :day, hooks: 1, on_exceed: :quarantine}
+
+    config =
+      start_instance(
+        rate_limits: %{tenants: %{"acme" => %{rate: 1_000, burst: 1_000, quota: quota}}}
+      )
+
+    req = Map.put(request("demo", "x"), :tenant_id, "acme")
+
+    assert {:ok, _env} = Ankusa.Edge.Ingest.ingest(config.instance, req)
+    assert {:quarantined, :quota_exceeded} = Ankusa.Edge.Ingest.ingest(config.instance, req)
+
+    scrape = Ankusa.Metrics.scrape(config.instance)
+
+    assert [line] = series(scrape, "ankusa_quota_exceeded_total")
+    assert label(line, "tenant_id") == "acme"
+    assert label(line, "action") == "quarantined"
+    assert line =~ ~r/ 1(\.0)?$/
+    assert scrape =~ ~r/^ankusa_ingest_requests_total\{[^}]*outcome="quarantined"[^}]*\} 1$/m
+  end
+
   test "duration histograms are exported in seconds, not native units" do
     config = start_instance()
 

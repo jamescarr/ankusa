@@ -141,7 +141,8 @@ defmodule AnkusaServer.Config do
   @fleet_store_keys ~w(type url namespace pool_size)
   @fleet_store_types ~w(redis)
   @rate_limit_keys ~w(rate burst bytes_per_second burst_bytes max_body_bytes max_queue max_queue_bytes quota hold)
-  @quota_keys ~w(period hooks bytes)
+  @quota_keys ~w(period hooks bytes on_exceed)
+  @quota_on_exceed ~w(reject quarantine)
   @hold_keys ~w(max_hooks max_bytes days rate burst)
   @quota_periods ~w(day month manual)
   @hook_limit_keys ~w(rate burst)
@@ -1197,9 +1198,9 @@ defmodule AnkusaServer.Config do
   end
 
   # `quota` (ADR 0007 §1): types only. A missing `period`, a quota with neither
-  # `hooks` nor `bytes` and the ranges are core's
-  # (`Ankusa.Edge.RateLimiter.validate_config!/1`), so `check-config` and an
-  # embedded boot print the same message.
+  # `hooks` nor `bytes`, the ranges and `on_exceed: quarantine` under
+  # `wal.type: none` are core's (`Ankusa.Edge.RateLimiter.validate_config!/1`),
+  # so `check-config` and an embedded boot print the same message.
   defp quota_opt(limit, path) do
     case limit["quota"] do
       nil ->
@@ -1213,6 +1214,7 @@ defmodule AnkusaServer.Config do
         |> put_key(:period, atom_enum_opt(quota, "period", @quota_periods, path))
         |> put_key(:hooks, int_opt(quota, "hooks", path))
         |> put_key(:bytes, int_opt(quota, "bytes", path))
+        |> put_key(:on_exceed, atom_enum_opt(quota, "on_exceed", @quota_on_exceed, path))
     end
   end
 

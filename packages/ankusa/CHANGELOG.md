@@ -13,6 +13,28 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 
 ### Added
 
+- **`on_exceed: quarantine`: a hook past the quota is held and answered
+  `202`** (ADR 0007 §1, §4, §5). A limit's `quota` takes `on_exceed`
+  (`:reject`, the default, or `:quarantine`; in JSON `"reject"` or
+  `"quarantine"`), in the config and in `PUT /v1/tenants/{tenant}/rate-limit`,
+  stored in the override's `p:` row. Under `:quarantine` a verified hook past
+  its tenant's quota is held in the tenant's share of the pen's policy class
+  (`Ankusa.Edge.Hold.put/4` with `RateLimiter.hold_share/2`) and answered
+  `202 {"status":"quarantined","reason":"quota_exceeded"}`; it is not counted
+  against the quota. A hook that cannot be held is `429 quota_exceeded`:
+  with the quota's `Retry-After` when the share or the class is full, the
+  tenant's write bucket's when it is empty, and one second when too many
+  holds wait for the pen. `[:ankusa, :quota, :exceeded]` and
+  `ankusa_quota_exceeded_total` carry `action` `quarantined`, `hold_full` and
+  `hold_limited` beside `rejected`. `Edge.Fleet.admit/3` answers
+  `{:error, {:quota_exceeded, ms, on_exceed}}`. `on_exceed: :quarantine` is
+  refused at boot and at the admin API on a `wal: :none` node, which cannot
+  release (`quota.on_exceed: quarantine needs wal.type disk or dual`); a stored
+  override carrying it is skipped there with a warning, its rate keys kept. A
+  held hook's `202` names its reason plainly (`quota_exceeded`, `suspended`),
+  not with `inspect/1`. New drill cases `quota_quarantine` and
+  `hold_isolation` (a tenant flooding past its quota at 99:1, over the real
+  routers, costs another tenant's verification quarantine no refusal).
 - **Release held hooks with a replay job; expire them after the tenant's hold
   period** (ADR 0007 §5, ADR 0008 §2). `POST /v1/replays` with `kind:
   quarantine` takes `class` (`verification`, the default, whose job filter is
