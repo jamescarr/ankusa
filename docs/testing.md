@@ -515,7 +515,13 @@ The always-on tests cover:
   `[:ankusa, :quota, :checkpoint_failed]`, the sweep dropping ended windows
   and their stored rows (but not a row that names a live window), an audited
   reset, an erase's `forget/2`, and a node whose counter is restarting
-  admitting uncounted.
+  admitting uncounted. `admin/router_test.exs` ("quota reset") resets a count
+  through `POST /v1/tenants/{tenant}/quota/reset`: the answer carries what was
+  cleared, one `quota.reset` audit row is written and the stored row deleted,
+  the next charge is admitted, a `manual` quota refuses until it is reset, a
+  count of nothing writes no row, a limit without a quota is `409 no_quota`
+  (an override without one included), and a reset the store cannot record is
+  `503` and keeps the count.
   A commit is never
   abandoned: a record still buffered at its deadline behind a stuck commit is
   answered `503` and never stored, the writer refuses a batch whose deadline
@@ -1789,8 +1795,8 @@ the full 10 000-key budget, `error_class=throttled`), and for every tenant
 index at once with it (`Ankusa.Queue.dead/2` directly, `TENANTS=8` is the
 bound), and exits 1 unless every case's p99 is under 100 ms.
 
-`mise run bench:tenants` runs nine self-asserting scripts, with no baseline
-entry, in this order: gauges, dispatch tick, intake, tenant fairness,
+`mise run bench:tenants` runs ten self-asserting scripts, with no baseline
+entry, in this order: gauges, dispatch tick, intake, quota, tenant fairness,
 quarantine, quarantine purge, hold isolation, the tenant policy drill, routes.
 Five are described elsewhere:
 [`bench/intake_bench.exs`](https://github.com/jamescarr/ankusa/blob/main/packages/ankusa/bench/intake_bench.exs)
@@ -1816,6 +1822,16 @@ as amended in TEN-1.b: a store a thousand times bigger costs a little more per
 seek, on a CI runner the gauge tick went from 0.27 ms at 10⁵ rows to 0.59 ms at
 10⁶, while a tick that grew with the queue would cost tens of milliseconds or
 more at the top of either axis).
+[`bench/quota_bench.exs`](https://github.com/jamescarr/ankusa/blob/main/packages/ankusa/bench/quota_bench.exs)
+calls the tenant quota counter (`Ankusa.Edge.Quota`) directly and exits 1
+unless a `charge/4` costs under 20 µs at p99 with 10³ tenants counted and
+again with 10⁵ (the lowest p99 of three rounds of 10⁵ charges), 64 processes
+making 10 000 charges each against one quota of 100 000 hooks admit exactly
+100 000, a checkpoint of 10 000 dirty rows (`flush/1`, one synced batch, the
+best of three rounds, each started just after the process's own one-second
+checkpoint) takes under 100 ms and leaves every stored row equal to the
+count, and `states/1`, what the gauges read, costs under 100 µs at p99 with
+10⁵ rows.
 [`bench/routes_bench.exs`](https://github.com/jamescarr/ankusa/blob/main/packages/ankusa/bench/routes_bench.exs)
 publishes 10⁶ routes over 10⁵ distinct first segments (10⁵ routes in the gate:
 `ROUTES_BENCH_N`) and exits 1 unless the first publish and a reload each take
@@ -1865,7 +1881,14 @@ puts the same quota on an override through the admin router: the `PUT` is
 five hooks are `201, 201, 201, 429, 429`, the stored `r:` row holds only
 `burst` and `rate` and the `p:` row only `quota`, a `week` period is `400`
 with ADR 0007's message, a restart keeps the limit and the count, and a
-`DELETE` removes both rows and lets the next hook in. `hold_shelf` calls
+`DELETE` removes both rows and lets the next hook in. `quota_reset` resets a
+count through the admin router with token authentication: a tenant refused
+with `429 quota_exceeded` is reset by an operator (`200`, with the three hooks
+it cleared), its stored row is gone, one `quota.reset` audit row names the
+operator, and after a restart its next hook is `201`; a token for another
+tenant is `403`, a `manual` quota refuses with a `Retry-After` of an hour
+until it is reset, a count of nothing writes no row, a tenant without a
+quota is `409 no_quota` and a bad tenant `400`. `hold_shelf` calls
 the pen's policy class directly: a share of two hooks answers
 `ok, ok, hold_full`, the class's counts equal a fold of its keys while the
 verification class's stay at 0, a restart keeps them, another tenant's hold is

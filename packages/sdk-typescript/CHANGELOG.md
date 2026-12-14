@@ -16,6 +16,10 @@ this project follows [Semantic Versioning](https://semver.org/).
 - The generated admin types: `RateLimit` and `TenantRateLimit` gain `quota`
   (`Quota`: `period` of `day`, `month` or `manual`, and `hooks` and/or
   `bytes`), a tenant's period quota.
+- The generated admin types: `resetTenantQuota`
+  (`POST /v1/tenants/{tenant}/quota/reset`) and its `QuotaReset` result
+  (`tenant`, `reset`, and the `previous` count's `hooks` and `bytes`); `Error`
+  codes gain `no_quota` and `audit_backlog`.
 
 ## [0.6.0] - 2026-10-28
 

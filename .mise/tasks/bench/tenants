@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="The self-asserting tenant benches (gauges, dispatch tick, intake, tenant fairness, the quarantine pen, its purge and its policy class under a tenant's flood, the tenant policy drill, routes): no baseline, each asserts its own budgets; skipped by BENCH_REBASELINE"
+#MISE description="The self-asserting tenant benches (gauges, dispatch tick, intake, the quota counter, tenant fairness, the quarantine pen, its purge and its policy class under a tenant's flood, the tenant policy drill, routes): no baseline, each asserts its own budgets; skipped by BENCH_REBASELINE"
 set -euo pipefail
 source "$MISE_PROJECT_ROOT/.mise/lib/pkg.sh"
 cd "$ROOT/packages/ankusa"
@@ -11,6 +11,9 @@ cd "$ROOT/packages/ankusa"
 # `hold_isolation_bench`'s tenant flooding the pen's policy class at 99:1,
 # HLD-2), and have no baseline entry, so the gate cannot judge them
 # base-against-branch.
+# `quota_bench` is the tenant quota counter's (QUO-5): a charge's cost flat
+# from 10^3 to 10^5 tenants, concurrent charges never passing a quota, and
+# the checkpoint and the gauges' read at size.
 # `tenant_policy_drill` is the tenant plan's drill (DRL-1): every case of
 # `bench/tenant_drill/`, each a bullet's behaviour over the real routers, so a
 # case keeps running after its bullet merged.
@@ -39,6 +42,7 @@ benches=(
   gauges_bench
   dispatch_tick_bench
   intake_bench
+  quota_bench
   tenant_fairness_bench
   quarantine_bench
   quarantine_purge_bench

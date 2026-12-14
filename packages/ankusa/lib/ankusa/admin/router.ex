@@ -33,6 +33,7 @@ defmodule Ankusa.Admin.Router do
   | `POST/PUT/DELETE /v1/tenants/:tenant/sources[/:name]` | `sources:write` + `tenant:<tenant>` |
   | `GET /v1/rate-limits` | `rate_limits:read` + a `tenant` (filtered) |
   | `GET/PUT/DELETE /v1/tenants/:tenant/rate-limit` | `rate_limits:read` / `rate_limits:write` + `tenant:<tenant>` |
+  | `POST /v1/tenants/:tenant/quota/reset` | `rate_limits:write` + `tenant:<tenant>` |
   | `DELETE /v1/tenants/:tenant?confirm=<tenant>`, `GET /v1/tenants/:tenant/erase` | `tenants:write` + `tenant:*` |
 
   The DLQ, the quarantine pen, replay jobs and the rate-limit listing hold every
@@ -66,6 +67,7 @@ defmodule Ankusa.Admin.Router do
   alias Ankusa.Audit
   alias Ankusa.Audit.Context
   alias Ankusa.Config
+  alias Ankusa.Edge.Quota
   alias Ankusa.Edge.RateLimiter
   alias Ankusa.Principal
 
@@ -223,6 +225,11 @@ defmodule Ankusa.Admin.Router do
 
   delete "/v1/tenants/:tenant/rate-limit" do
     tenant_role(conn, "rate_limits:write", tenant, :edge, &rate_limit_delete(&1, tenant))
+  end
+
+  # The quota counter is the edge node's own state too (`Ankusa.Edge.Quota`).
+  post "/v1/tenants/:tenant/quota/reset" do
+    tenant_role(conn, "rate_limits:write", tenant, :edge, &quota_reset(&1, tenant))
   end
 
   # An erase removes the tenant everywhere on this node, so it needs `tenant:*`
@@ -917,6 +924,33 @@ defmodule Ankusa.Admin.Router do
         :ok -> Plug.Conn.send_resp(conn, 204, "")
         {:error, :not_found} -> send_json(conn, 404, %{error: "rate_limit_not_found"})
         {:error, :store_unavailable} -> send_json(conn, 503, %{error: "store_unavailable"})
+      end
+    else
+      invalid_tenant(conn)
+    end
+  end
+
+  # Clears the tenant's count in the current window of its effective limit's
+  # quota (ADR 0007 §3, §8): the next charge begins a new count. A count of
+  # nothing writes no audit row; it is still a `200`, since afterwards the count
+  # is zero either way.
+  defp quota_reset(conn, tenant) do
+    if valid_identity?(tenant) do
+      case RateLimiter.effective(instance(conn), tenant) do
+        {%{quota: quota}, _source} ->
+          case Quota.reset(instance(conn), tenant, quota, audit: Context.from_conn(conn)) do
+            {:ok, previous} ->
+              send_json(conn, 200, %{tenant: tenant, reset: true, previous: previous})
+
+            {:error, :audit_backlog} ->
+              audit_backlog(conn)
+
+            {:error, :store_unavailable} ->
+              send_json(conn, 503, %{error: "store_unavailable"})
+          end
+
+        {_no_quota, _source} ->
+          send_json(conn, 409, %{error: "no_quota"})
       end
     else
       invalid_tenant(conn)

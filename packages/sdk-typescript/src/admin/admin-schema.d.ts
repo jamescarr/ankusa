@@ -367,6 +367,37 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/tenants/{tenant}/quota/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The tenant id, as it appears in the catch URL. */
+                tenant: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reset a tenant's quota count
+         * @description Clears the tenant's count in the current window of the `quota` its
+         *     effective limit carries (the override, else `rate_limits.tenants`, else
+         *     `rate_limits.default`), so its next hook begins a new count. A `manual`
+         *     quota ends only this way; a `day` or `month` quota reset mid-window is
+         *     how a billing cycle that is not a calendar month is run. The count's
+         *     stored row is deleted in the synced batch of one `quota.reset` audit
+         *     row, so the reset survives a restart. A count of nothing is reset to
+         *     nothing and writes no row. No body. Needs `rate_limits:write` and
+         *     `tenant:<tenant>`. The count is this node's.
+         */
+        post: operations["resetTenantQuota"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/tenants/{tenant}": {
         parameters: {
             query?: never;
@@ -811,7 +842,7 @@ export interface components {
             remote_ip: string | null;
             /**
              * @description `source.create|update|delete`, `rate_limit.put|delete`,
-             *     `quarantine.purge`, `replay.create|update|cancel`,
+             *     `quota.reset`, `quarantine.purge`, `replay.create|update|cancel`,
              *     `route.create|update|delete`, `ip_rules.put`.
              */
             action: string;
@@ -1014,6 +1045,17 @@ export interface components {
             hooks?: number;
             /** @example 5000000000 */
             bytes?: number;
+        };
+        /** @description A reset tenant quota count, and what it held. */
+        QuotaReset: {
+            tenant: string;
+            /** @constant */
+            reset: true;
+            /** @description The count cleared, in the current window of the tenant's quota. */
+            previous: {
+                hooks: number;
+                bytes: number;
+            };
         };
         /**
          * @description One tenant's erase. `stage` and `started_at` (ISO 8601) appear while
@@ -1299,7 +1341,7 @@ export interface components {
         /** @description The error shape every endpoint answers with, on every listener. */
         Error: {
             /** @enum {string} */
-            error: "not_found" | "invalid_filter" | "role_not_enabled" | "invalid_route" | "duplicate_route" | "too_many_routes" | "invalid_query" | "invalid_ip_rules" | "invalid_request" | "invalid_body" | "invalid_tenant" | "invalid_rate_limit" | "rate_limit_not_found" | "store_unavailable" | "wal_disabled" | "unauthenticated" | "forbidden";
+            error: "not_found" | "invalid_filter" | "role_not_enabled" | "invalid_route" | "duplicate_route" | "too_many_routes" | "invalid_query" | "invalid_ip_rules" | "invalid_request" | "invalid_body" | "invalid_tenant" | "invalid_rate_limit" | "rate_limit_not_found" | "no_quota" | "store_unavailable" | "audit_backlog" | "wal_disabled" | "unauthenticated" | "forbidden";
             /**
              * @description The offending field: on `invalid_filter` the parameter or `body`; on
              *     the route errors the route field (`path`, `ip_rules`, …), the
@@ -2088,6 +2130,50 @@ export interface operations {
             404: components["responses"]["RateLimitNotFound"];
             409: components["responses"]["RoleNotEnabled"];
             503: components["responses"]["NodeStoreUnavailable"];
+        };
+    };
+    resetTenantQuota: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The tenant id, as it appears in the catch URL. */
+                tenant: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Reset. `previous` is what was cleared. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QuotaReset"];
+                };
+            };
+            400: components["responses"]["InvalidTenant"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description `no_quota`: the tenant's effective limit carries no `quota`, so there is nothing to reset. `role_not_enabled`: this node does not run the `:edge` role. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `store_unavailable`: this node's store could not be read or written, so nothing changed and the count is kept. `audit_backlog` (with `Retry-After: 60`): the audit trail is over its ceiling, so the change is not made. Both are transient: retry. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     eraseTenant: {

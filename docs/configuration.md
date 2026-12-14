@@ -1695,7 +1695,8 @@ this node's queue (pending or in flight) is `409 source_has_deliveries`
 their own. The check is this node's queue only, like the DLQ. The `:edge`
 role also gets
 `GET /v1/rate-limits` and `GET|PUT|DELETE /v1/tenants/{tenant}/rate-limit`,
-which read and adjust this node's per-tenant ingest limits
+which read and adjust this node's per-tenant ingest limits, and
+`POST /v1/tenants/{tenant}/quota/reset`, which clears a tenant's quota count
 ([Rate limits](#rate-limits)); a store that cannot be read or written answers
 `503 store_unavailable`. Every route but `GET /health` and `GET /ready` needs a
 credential and a scope: see [Control-plane
@@ -1743,7 +1744,7 @@ a [tenant erase](multi-tenancy.md#erasing-a-tenant); it also needs `tenant:*`), 
 [log level](#logs) (`PUT /v1/log-level`) and [reloads its config](#reloading-the-config)
 (`POST /v1/config/reload`).
 `audit:read` reads `GET /v1/audit`: every change to a source, route, IP rule,
-rate-limit override, quarantine purge, replay job, log-level change or config reload, newest first, with
+rate-limit override, quota reset, quarantine purge, replay job, log-level change or config reload, newest first, with
 `since`, `until` (ms), `actor`, `action`, `tenant`, `limit` and `cursor`
 filters. The trail spans tenants, so a reader without `tenant:*` sees only its
 own tenants' rows (none of the rows that belong to no tenant), and naming
@@ -2120,6 +2121,30 @@ row: a node rolled back to a release without quotas still reads the override's
 rate and enforces no quota, and upgrading again restores it (ADR 0007 §7). The
 count is kept when an override changes the quota's numbers and starts again
 when it changes its `period`.
+
+A tenant's count is cleared with `POST /v1/tenants/{tenant}/quota/reset`
+(`rate_limits:write` and `tenant:<tenant>`, `:edge` role). It resets the
+count in the current window of the quota the tenant's effective limit
+carries, whichever of the override, `rate_limits.tenants` and
+`rate_limits.default` it comes from, so the tenant's next hook begins a new
+count:
+
+```sh
+curl -X POST http://127.0.0.1:4002/v1/tenants/acme/quota/reset \
+  -H "authorization: Bearer $ADMIN_TOKEN"
+# {"tenant":"acme","reset":true,"previous":{"hooks":100000,"bytes":20480000}}
+```
+
+`previous` is the count it cleared. A `:manual` quota ends only this way; a
+`:day` or `:month` quota reset mid-window is how a billing cycle that is not a
+calendar month is run. The count's stored row is deleted in the synced batch
+of one `quota.reset` audit row (`detail`: the `period`, and the `hooks` and
+`bytes` cleared), so the reset survives a restart; a count of nothing is
+reset to nothing and writes no row. A tenant whose limit carries no quota is
+`409 {"error":"no_quota"}`, a bad tenant `400 invalid_tenant`, and a reset the
+store cannot record `503 store_unavailable` (or `503 audit_backlog` while the
+audit trail is over its ceiling), with the count kept. The reset is this
+node's, like the count.
 
 The checks cost one ETS compare-and-swap per bucket per request, and a denial
 writes nothing; the `[:ankusa, :rate_limit, :rejected]` event and its

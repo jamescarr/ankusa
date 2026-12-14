@@ -181,6 +181,7 @@ defmodule Ankusa.Admin.RouterTest do
   test "the rate-limit routes are edge-only, like the quarantine pen", %{inst: inst} do
     for {method, path} <- [
           get: "/v1/rate-limits",
+          post: "/v1/tenants/acme/quota/reset",
           get: "/v1/quarantine",
           delete: "/v1/quarantine"
         ] do
@@ -1952,6 +1953,123 @@ defmodule Ankusa.Admin.RouterTest do
         assert conn.status == 400, "#{method} returned #{conn.status}"
         assert %{"error" => "invalid_tenant"} = JSON.decode!(conn.resp_body)
       end
+    end
+  end
+
+  describe "quota reset" do
+    alias Ankusa.Edge.Quota
+
+    @day %{period: :day, hooks: 3}
+    @manual %{period: :manual, hooks: 1}
+
+    setup do
+      config =
+        test_config(
+          roles: [:edge],
+          admin: %{enabled: true, port: 0},
+          rate_limits: %{
+            default: %{rate: 5, burst: 10},
+            tenants: %{
+              "acme" => %{rate: 5, burst: 10, quota: @day},
+              "manual-co" => %{rate: 5, burst: 10, quota: @manual}
+            }
+          }
+        )
+
+      put_config(config)
+      start_supervised!({Ankusa.Instance, config})
+      %{inst: config.instance}
+    end
+
+    defp reset(inst, tenant), do: call(inst, :post, "/v1/tenants/#{tenant}/quota/reset")
+
+    defp reset_rows(inst),
+      do: JSON.decode!(call(inst, :get, "/v1/audit?action=quota.reset").resp_body)["entries"]
+
+    test "clears the count it reports, audited, and the next charge is admitted", %{inst: inst} do
+      for _ <- 1..3, do: assert({:ok, _} = Quota.charge(inst, "acme", @day, 5))
+      assert {:exceeded, _ms} = Quota.charge(inst, "acme", @day, 5)
+      :ok = Quota.flush(inst)
+      assert {:ok, _row} = Store.get(inst, :default, Keys.quota_usage("acme"))
+
+      conn = reset(inst, "acme")
+      assert conn.status == 200
+
+      assert JSON.decode!(conn.resp_body) == %{
+               "tenant" => "acme",
+               "reset" => true,
+               "previous" => %{"hooks" => 3, "bytes" => 15}
+             }
+
+      # The stored count went with the reset, in its audit row's batch.
+      assert Store.get(inst, :default, Keys.quota_usage("acme")) == :not_found
+
+      assert [row] = reset_rows(inst)
+
+      assert %{
+               "action" => "quota.reset",
+               "tenant" => "acme",
+               "resource" => "acme",
+               "result" => "ok",
+               "detail" => %{"period" => "day", "hooks" => 3, "bytes" => 15}
+             } = row
+
+      assert {:ok, _} = Quota.charge(inst, "acme", @day, 5)
+      assert %{hooks: 1} = Quota.usage(inst, "acme", @day)
+    end
+
+    test "a manual quota refuses until it is reset", %{inst: inst} do
+      assert {:ok, _} = Quota.charge(inst, "manual-co", @manual, 1)
+      assert {:exceeded, 3_600_000} = Quota.charge(inst, "manual-co", @manual, 1)
+
+      assert %{"previous" => %{"hooks" => 1, "bytes" => 1}} =
+               JSON.decode!(reset(inst, "manual-co").resp_body)
+
+      assert {:ok, _} = Quota.charge(inst, "manual-co", @manual, 1)
+    end
+
+    test "a count of nothing is reset to nothing and writes no audit row", %{inst: inst} do
+      conn = reset(inst, "acme")
+      assert conn.status == 200
+
+      assert JSON.decode!(conn.resp_body) == %{
+               "tenant" => "acme",
+               "reset" => true,
+               "previous" => %{"hooks" => 0, "bytes" => 0}
+             }
+
+      assert reset_rows(inst) == []
+    end
+
+    test "a tenant whose limit has no quota is 409 no_quota", %{inst: inst} do
+      # `globex` gets the default, which has none.
+      conn = reset(inst, "globex")
+      assert conn.status == 409
+      assert JSON.decode!(conn.resp_body) == %{"error" => "no_quota"}
+
+      # An override without a quota replaces `acme`'s configured one.
+      assert call(inst, :put, "/v1/tenants/acme/rate-limit", ~s({"rate":1,"burst":1})).status ==
+               200
+
+      assert reset(inst, "acme").status == 409
+      assert reset_rows(inst) == []
+    end
+
+    test "a bad tenant is 400 invalid_tenant", %{inst: inst} do
+      conn = reset(inst, "bad.tenant")
+      assert conn.status == 400
+      assert JSON.decode!(conn.resp_body) == %{"error" => "invalid_tenant"}
+    end
+
+    @tag :capture_log
+    test "a reset the store cannot record is 503 and keeps the count", %{inst: inst} do
+      for _ <- 1..2, do: assert({:ok, _} = Quota.charge(inst, "acme", @day, 5))
+      :ok = Supervisor.terminate_child(Ankusa.via(inst, :instance), {Ankusa.Store, inst})
+
+      conn = reset(inst, "acme")
+      assert conn.status == 503
+      assert JSON.decode!(conn.resp_body) == %{"error" => "store_unavailable"}
+      assert %{hooks: 2, bytes: 10} = Quota.usage(inst, "acme", @day)
     end
   end
 
