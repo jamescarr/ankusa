@@ -20,6 +20,7 @@ defmodule Ankusa.Audit do
   | `source.create`, `source.update`, `source.delete` | an API-managed source |
   | `rate_limit.put`, `rate_limit.delete` | a tenant's rate-limit override |
   | `quota.reset` | a tenant's quota count cleared (`POST /v1/tenants/{tenant}/quota/reset`; `Ankusa.Edge.Quota.reset/4`): `detail` has the `period` and the `hooks` and `bytes` it cleared; a count of nothing writes none |
+  | `tenant.suspend`, `tenant.resume` | a tenant's suspension set or changed, and lifted (`PUT`/`DELETE /v1/tenants/{tenant}/suspension`; `Ankusa.Tenant.Suspension`): `revision` is the write's (ADR 0007 §6), and `tenant.suspend`'s `detail` has the `mode` and `reason` |
   | `quarantine.purge` | held hooks deleted |
   | `replay.create`, `replay.update`, `replay.cancel` | a replay job |
   | `route.create`, `route.update`, `route.delete` | a route definition |

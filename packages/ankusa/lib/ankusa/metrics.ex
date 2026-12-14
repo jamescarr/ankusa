@@ -64,8 +64,8 @@ defmodule Ankusa.Metrics do
   rendered as numbers (only ever a store index or an HTTP status, both
   bounded), and anything else becomes `:other`. `:outcome` on ingest is already
   one of a fixed set (`:committed`, `:duplicate`, `:filtered`, `:quarantined`, `:rejected`,
-  `:rate_limited`, `:quota_exceeded`, `:tenant_overload`, `:quarantine_rate_limited`,
-  `:dedupe_pending`, `:quarantine_full`, `:overload`, `:tenant_limit`,
+  `:rate_limited`, `:quota_exceeded`, `:tenant_suspended`, `:tenant_overload`,
+  `:quarantine_rate_limited`, `:dedupe_pending`, `:quarantine_full`, `:overload`, `:tenant_limit`,
   `:dedupe_quota`, `:tenant_erasing`, `:store_unavailable`, and under `wal: :dual`
   `:intake_unavailable` or `:intake_pending`) because `Ankusa.Edge.Ingest` tags it before emitting.
   A request for a source that does not exist is counted on
@@ -759,7 +759,8 @@ defmodule Ankusa.Metrics do
           {"ankusa.vm.memory.bytes", [:ankusa, :vm, :state], :memory_bytes, :byte},
           {"ankusa.quota.tenants.warning", [:ankusa, :quota, :state], :warning, :unit},
           {"ankusa.quota.tenants.exceeded", [:ankusa, :quota, :state], :exceeded, :unit},
-          {"ankusa.quota.rows", [:ankusa, :quota, :state], :rows, :unit}
+          {"ankusa.quota.rows", [:ankusa, :quota, :state], :rows, :unit},
+          {"ankusa.tenants.suspended", [:ankusa, :suspension, :state], :tenants, :unit}
         ] do
       last_value(
         name,

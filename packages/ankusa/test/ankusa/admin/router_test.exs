@@ -2164,6 +2164,125 @@ defmodule Ankusa.Admin.RouterTest do
     end
   end
 
+  describe "tenant suspension" do
+    setup do
+      config =
+        test_config(
+          roles: [:edge],
+          admin: %{enabled: true, port: 0},
+          rate_limits: %{default: %{rate: 5, burst: 10}}
+        )
+
+      put_config(config)
+      start_supervised!({Ankusa.Instance, config})
+      %{inst: config.instance}
+    end
+
+    defp suspend(inst, tenant, body),
+      do: call(inst, :put, "/v1/tenants/#{tenant}/suspension", body)
+
+    defp suspension_rows(inst) do
+      %{"entries" => entries} = JSON.decode!(call(inst, :get, "/v1/audit").resp_body)
+      Enum.filter(entries, &(&1["action"] in ["tenant.suspend", "tenant.resume"]))
+    end
+
+    test "PUT suspends, a second PUT keeps since with a higher revision, DELETE lifts it, each audited",
+         %{inst: inst} do
+      conn = suspend(inst, "acme", ~s({"mode":"reject","reason":"non-payment"}))
+      assert conn.status == 200
+
+      assert %{
+               "tenant" => "acme",
+               "mode" => "reject",
+               "reason" => "non-payment",
+               "since" => since,
+               "revision" => r1
+             } = first = JSON.decode!(conn.resp_body)
+
+      assert {:ok, _at, 0} = DateTime.from_iso8601(since)
+      assert map_size(first) == 5
+
+      conn = suspend(inst, "acme", ~s({"mode":"quarantine"}))
+      assert conn.status == 200
+
+      assert %{"mode" => "quarantine", "reason" => nil, "since" => ^since, "revision" => r2} =
+               JSON.decode!(conn.resp_body)
+
+      assert r2 > r1
+
+      conn = call(inst, :delete, "/v1/tenants/acme/suspension")
+      assert conn.status == 204
+      assert conn.resp_body == ""
+
+      # Newest first: the lift, then the two writes, each with its own revision.
+      assert [resume, change, set] = suspension_rows(inst)
+
+      assert %{"action" => "tenant.suspend", "tenant" => "acme", "resource" => "acme"} = set
+      assert set["revision"] == r1
+      assert set["detail"] == %{"mode" => "reject", "reason" => "non-payment"}
+      assert %{"action" => "tenant.suspend", "revision" => ^r2} = change
+      assert change["detail"] == %{"mode" => "quarantine", "reason" => nil}
+      assert %{"action" => "tenant.resume", "tenant" => "acme", "result" => "ok"} = resume
+      assert resume["revision"] > r2
+    end
+
+    test "DELETE of a tenant that is not suspended is 404 not_suspended and writes no row",
+         %{inst: inst} do
+      conn = call(inst, :delete, "/v1/tenants/acme/suspension")
+      assert conn.status == 404
+      assert JSON.decode!(conn.resp_body) == %{"error" => "not_suspended"}
+      assert suspension_rows(inst) == []
+    end
+
+    test "a bad body is 400 invalid_suspension with the parser's message, a bad tenant 400 invalid_tenant",
+         %{inst: inst} do
+      for {body, message} <- [
+            {"", "body must be a JSON object"},
+            {"[1]", "body must be a JSON object"},
+            {~s({"reason":"x"}), "mode must be one of reject, quarantine"},
+            {~s({"mode":"stop"}), "mode must be one of reject, quarantine"},
+            {~s({"mode":"reject","reason":#{JSON.encode!(String.duplicate("x", 257))}}),
+             "reason must be a string of at most 256 bytes"},
+            {~s({"mode":"reject","note":"x"}), ~s(unknown field "note")}
+          ] do
+        conn = suspend(inst, "acme", body)
+        assert conn.status == 400, body
+
+        assert JSON.decode!(conn.resp_body) == %{
+                 "error" => "invalid_suspension",
+                 "message" => message
+               }
+      end
+
+      assert suspend(inst, "bad.tenant", ~s({"mode":"reject"})).status == 400
+
+      assert JSON.decode!(call(inst, :delete, "/v1/tenants/bad.tenant/suspension").resp_body) ==
+               %{"error" => "invalid_tenant"}
+
+      assert suspension_rows(inst) == []
+    end
+
+    test "a node without the edge role is 409 role_not_enabled" do
+      config = test_config(roles: [:dispatch], admin: %{enabled: true, port: 0})
+      put_config(config)
+      start_supervised!({Ankusa.Instance, config}, id: :dispatch_only)
+
+      conn = suspend(config.instance, "acme", ~s({"mode":"reject"}))
+      assert conn.status == 409
+      assert %{"error" => "role_not_enabled"} = JSON.decode!(conn.resp_body)
+    end
+
+    @tag :capture_log
+    test "a suspension the store cannot record is 503 and changes nothing", %{inst: inst} do
+      :ok = Supervisor.terminate_child(Ankusa.via(inst, :instance), {Ankusa.Store, inst})
+
+      conn = suspend(inst, "acme", ~s({"mode":"reject"}))
+      assert conn.status == 503
+      assert JSON.decode!(conn.resp_body) == %{"error" => "store_unavailable"}
+      assert Ankusa.Tenant.Suspension.get(inst, "acme") == nil
+    end
+  end
+
   # ── source-test helpers ────────────────────────────────────────────────────
 
   defp spec(overrides \\ %{}) do

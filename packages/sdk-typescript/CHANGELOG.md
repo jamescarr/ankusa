@@ -19,6 +19,10 @@ this project follows [Semantic Versioning](https://semver.org/).
 - The generated admin types: `Quota` gains `on_exceed` (`reject`, the default,
   or `quarantine`: a hook past the quota is held for the tenant and answered
   `202`).
+- The generated admin types: `PUT` and `DELETE /v1/tenants/{tenant}/suspension`
+  (`suspendTenant`, `resumeTenant`), with `SuspensionRequest` (`mode`:
+  `reject` or `quarantine`, and an optional `reason`) and `Suspension` (the
+  same, with `tenant`, `since` and `revision`): suspend a tenant, and lift it.
 - The generated admin types: `RateLimit` and `TenantRateLimit` gain `hold`
   (`Hold`: `max_hooks`, `max_bytes`, `days`, `rate` and `burst`, each
   optional), a tenant's share of the quarantine pen's policy class.

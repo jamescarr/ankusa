@@ -48,7 +48,14 @@ defmodule Ankusa.Edge.Ingest do
   `Ankusa.Edge.RateLimiter.hold_share/2`): `{:quarantined, :quota_exceeded}`,
   a `202`, once it is on disk. A hook that cannot be held (a full share or
   class, an empty write bucket, too many holds waiting) is the same
-  `{:error, {:quota_exceeded, ms}}` as a rejected one (ADR 0007 §5). With
+  `{:error, {:quota_exceeded, ms}}` as a rejected one (ADR 0007 §5).
+
+  Before any of that, a suspended tenant (`Ankusa.Tenant.Suspension`, one ETS
+  lookup, ADR 0007 §6) is refused, `{:error, :tenant_suspended}` (`403`), with
+  nothing charged: no rate bucket, no quota. Under `mode: :quarantine` a hook
+  that verified cleanly and that a sink selects is held for the tenant instead
+  (`{:quarantined, :suspended}`, a `202`), and is refused the same way when it
+  cannot be held; a hook accepted flagged is always refused. With
   `rate_limits.scope: :fleet` / `dedupe.scope: :fleet`
   the quota and the provider event key are counted fleet-wide
   (`Ankusa.Edge.Fleet`): an event key another node has claimed but not yet made
@@ -83,6 +90,7 @@ defmodule Ankusa.Edge.Ingest do
   }
 
   alias Ankusa.{Envelope, Routing, Source, Trace, Verification}
+  alias Ankusa.Tenant.Suspension
 
   @type result ::
           {:ok, Envelope.t()}
@@ -101,6 +109,7 @@ defmodule Ankusa.Edge.Ingest do
              | :intake_unavailable
              | :intake_pending
              | :quarantine_full
+             | :tenant_suspended
              | {:invalid_header, String.t() | nil}
              | {:rate_limited, pos_integer()}
              | {:quota_exceeded, pos_integer()}
@@ -351,12 +360,68 @@ defmodule Ankusa.Edge.Ingest do
     end
   end
 
+  # A suspension is read first (ADR 0007 §4, §6): after verification, so a
+  # forged request learns nothing and fills nothing, and before routing, rate
+  # and quota, so a suspended tenant's hooks spend no budget.
+  defp admit(instance, source, env) do
+    case Suspension.mode(instance, env.tenant_id) do
+      nil -> admit_active(instance, source, env)
+      :reject -> {{:error, :tenant_suspended}, 0}
+      :quarantine -> hold_suspended(instance, source, env)
+    end
+  end
+
+  # `mode: :quarantine`: a hook that verified cleanly and that a sink selects is
+  # held for its tenant, as a hook past its quota is (`hold_past_quota/4`), with
+  # the headers it would have been stored with. One accepted flagged did not
+  # verify, so it is never held, and `wal: :none` (a suspension stored before
+  # the node's `wal` changed) cannot release one: both are refused, as is a
+  # hook that cannot be held.
+  defp hold_suspended(instance, source, env) do
+    cond do
+      match?(%Verification{flagged: true}, env.verification) ->
+        {{:error, :tenant_suspended}, 0}
+
+      Ankusa.config(instance).wal == :none ->
+        {{:error, :tenant_suspended}, 0}
+
+      true ->
+        r = Routing.resolve(instance, source, env, dedupe: true)
+        env = %{env | dedupe_key: r.dedupe_key, event_type: r.event_type}
+
+        if r.selected == [],
+          do: {{:filtered, env}, 0},
+          else: hold(instance, source, env)
+    end
+  end
+
+  defp hold(instance, source, env) do
+    {env, dropped} = store_headers(instance, source, env)
+
+    case Hold.put(instance, env, :suspended, RateLimiter.hold_share(instance, env.tenant_id)) do
+      :ok ->
+        {{:quarantined, :suspended}, dropped}
+
+      refused when refused in [:hold_full, :full] ->
+        {{:error, :tenant_suspended}, 0}
+
+      {:rate_limited, _ms} ->
+        {{:error, :tenant_suspended}, 0}
+
+      {:error, :overload} ->
+        {{:error, :tenant_suspended}, 0}
+
+      {:error, reason} when reason in [:tenant_erasing, :store_unavailable] ->
+        {{:error, reason}, 0}
+    end
+  end
+
   # The charge comes after verification, and only for hooks verification
   # accepted cleanly: a forged flood never spends a tenant's budget, so it can
   # never lock a tenant out of it. A hook accepted *flagged* (`accept_flag`)
   # spends its source's quarantine bucket instead, so a forged flood is not
   # free either; quarantined hooks spend the same bucket in `Quarantine.put/3`.
-  defp admit(instance, source, env) do
+  defp admit_active(instance, source, env) do
     if match?(%Verification{flagged: true}, env.verification) do
       # A forged, flag-accepted request must not claim a provider event key and
       # suppress the real event, so no key is extracted when the hook was flagged.
@@ -713,6 +778,7 @@ defmodule Ankusa.Edge.Ingest do
       if outcome not in [
            :rate_limited,
            :quota_exceeded,
+           :tenant_suspended,
            :tenant_overload,
            :quarantine_rate_limited,
            :dedupe_pending

@@ -1948,6 +1948,15 @@ of one: every forged hook is `202` with a p99 within 2× of its p99 alone (or
 under 25 ms), the flooding tenant gets one `201` and then only `202` and
 `429 quota_exceeded`, its `202`s stay within its write bucket
 (`100 + 20 × (seconds + 1)`), and its share holds exactly its `202`s.
+`suspension` suspends a tenant through the admin router: under
+`mode: reject` its hooks are `403 tenant_suspended` while another tenant's are
+`201`, a forged one is still `401`, nothing reaches its quota, and
+`ankusa_ingest_requests_total{outcome="tenant_suspended"}` and
+`ankusa_tenants_suspended` count it; under `mode: quarantine` (the same
+`since`, a higher revision) a verified hook is `202` with reason `suspended`
+and held in its share, a flagged one `403`; after the `DELETE` (`204`, then
+`404 not_suspended`) its burst of two is whole, the `tenant.resume` row's
+revision is above the writes', and a suspension set again survives a restart.
 
 CI runs the gate as three jobs in `ci.yml` (a fourth, `bench-gateway`, has a scope
 output of its own: [below](#the-gateways-budgets-mise-run-benchgateway)), and
