@@ -44,16 +44,18 @@ defmodule Ankusa.Edge.RateLimiter do
       `%{period: :day | :month | :manual, hooks: pos_integer, bytes:
       pos_integer}`, at least one of `hooks` and `bytes`. Counted by
       `Ankusa.Edge.Quota` once the buckets admitted the hook (`Ankusa.Edge.Fleet`);
-      past it the hook is `429 quota_exceeded`. Only a limit the config holds
-      may carry one for now (an override answers `unknown field "quota"`), and
-      not under `rate_limits.scope: :fleet`.
+      past it the hook is `429 quota_exceeded`. A config limit and an override
+      may carry one (in JSON, `{"period": "day", "hooks": 3}`), but not under
+      `rate_limits.scope: :fleet`.
 
   Limits come from three places, in precedence order (the first one found
   applies *whole*; its keys do not merge with the next's):
 
     1. a runtime override set through the admin API (`PUT
        /v1/tenants/:tenant/rate-limit`), persisted to this node's `Ankusa.Store`
-       and node-local, exactly like `Ankusa.SourceStore.Persistent`'s sources;
+       and node-local, exactly like `Ankusa.SourceStore.Persistent`'s sources.
+       Its rate keys are `r:<tenant>` and its quota `p:<tenant>` (ADR 0007
+       §7), so a release that predates quotas still reads the rate keys;
     2. `rate_limits.tenants[tenant]`;
     3. `rate_limits.default`.
 
@@ -125,13 +127,18 @@ defmodule Ankusa.Edge.RateLimiter do
   @type lease :: {String.t(), non_neg_integer()} | nil
 
   @optional_keys [:bytes_per_second, :burst_bytes, :max_body_bytes, :max_queue, :max_queue_bytes]
-  @limit_keys [:rate, :burst | @optional_keys]
 
-  # A config limit may also carry a quota; an override cannot yet, so the
-  # JSON parser keeps to `@limit_keys`.
-  @config_limit_keys @limit_keys ++ [:quota]
+  # What an override stores beside its rate keys, in `p:<tenant>` (ADR 0007 §7):
+  # `r:<tenant>` keeps exactly the keys a release without quotas parses.
+  @policy_keys [:quota]
+  @limit_keys [:rate, :burst | @optional_keys] ++ @policy_keys
+
   @quota_keys [:period, :hooks, :bytes]
   @quota_periods [:day, :month, :manual]
+
+  # JSON's names for them: a quota from the admin API never mints an atom.
+  @quota_key_names Map.new(@quota_keys, &{Atom.to_string(&1), &1})
+  @quota_period_names Map.new(@quota_periods, &{Atom.to_string(&1), &1})
 
   # The per-IP table's ceiling: addresses hash into this many buckets.
   @ip_buckets 1_048_576
@@ -300,10 +307,11 @@ defmodule Ankusa.Edge.RateLimiter do
   defp validate_limit!(limit, name, config) when is_map(limit) do
     keys = Map.keys(limit)
 
-    if :rate in keys and :burst in keys and Enum.all?(keys, &(&1 in @config_limit_keys)) do
+    if :rate in keys and :burst in keys and Enum.all?(keys, &(&1 in @limit_keys)) do
       with :ok <- check_values(limit.rate, limit.burst),
            :ok <- check_optional(limit, config.max_body_bytes),
-           :ok <- check_quota(limit, config.rate_limits.scope) do
+           :ok <- check_quota(limit),
+           :ok <- check_scope(limit, config.rate_limits.scope) do
         :ok
       else
         {:error, message} -> raise ArgumentError, "#{name}.#{message}"
@@ -316,7 +324,7 @@ defmodule Ankusa.Edge.RateLimiter do
   defp validate_limit!(value, name, _config), do: raise(ArgumentError, bad_limit(name, value))
 
   defp bad_limit(name, value) do
-    optional = Enum.map_join(@optional_keys ++ [:quota], ", ", &inspect/1)
+    optional = Enum.map_join(@optional_keys ++ @policy_keys, ", ", &inspect/1)
 
     "#{name} must be a map with :rate and :burst and, optionally, #{optional}, " <>
       "got #{inspect(value)}"
@@ -452,19 +460,24 @@ defmodule Ankusa.Edge.RateLimiter do
       do: {:error, "#{key} must be an integer of at least 1, got #{inspect(value)}"}
   end
 
-  # A config limit's quota (ADR 0007 §1): atom keys, an atom `period`, and the
-  # messages the admin API will give once an override can carry one.
-  defp check_quota(%{quota: quota}, scope) do
+  # A limit's quota (ADR 0007 §1): atom keys and an atom `period`, which is what
+  # a config holds and what `parse_limit/2` makes of JSON's. One set of
+  # messages for the boot and the admin API.
+  defp check_quota(%{quota: quota}) do
     with :ok <- quota_shape(quota),
-         :ok <- quota_period(quota),
-         :ok <- quota_counts(quota) do
-      if scope == :fleet,
-        do: {:error, "quota is not supported with rate_limits.scope: fleet"},
-        else: :ok
+         :ok <- quota_period(quota) do
+      quota_counts(quota)
     end
   end
 
-  defp check_quota(_limit, _scope), do: :ok
+  defp check_quota(_limit), do: :ok
+
+  # Each node counts its own quota; a fleet has none until the fleet store
+  # counts it (FLT-2).
+  defp check_scope(%{quota: _}, :fleet),
+    do: {:error, "quota is not supported with rate_limits.scope: fleet"}
+
+  defp check_scope(_limit, _scope), do: :ok
 
   defp quota_shape(quota) when is_map(quota) do
     case quota |> Map.keys() |> Enum.reject(&(&1 in @quota_keys)) |> Enum.sort() do
@@ -507,9 +520,11 @@ defmodule Ankusa.Edge.RateLimiter do
 
   @doc """
   Parse a limit from JSON-shaped attrs (`%{"rate" => …, "burst" => …}` plus any
-  of the optional keys, atom keys accepted). `rate` and `burst` are required;
-  neither is inferred. `max_body_bytes` is the instance's, the ceiling a
-  tenant's `max_body_bytes` may not pass.
+  of the optional keys and `quota`, atom keys accepted). `rate` and `burst` are
+  required; neither is inferred. `max_body_bytes` is the instance's, the
+  ceiling a tenant's `max_body_bytes` may not pass. A JSON quota
+  (`%{"period" => "day", "hooks" => 3}`) becomes the config's shape
+  (`%{period: :day, hooks: 3}`), checked with ADR 0007 §1's messages.
   """
   @spec parse_limit(term(), pos_integer()) :: {:ok, limit()} | {:error, :invalid, String.t()}
   def parse_limit(attrs, max_body_bytes) when is_map(attrs) do
@@ -523,8 +538,9 @@ defmodule Ankusa.Edge.RateLimiter do
          {:ok, rate} <- fetch_key(attrs, "rate"),
          {:ok, burst} <- fetch_key(attrs, "burst"),
          :ok <- check_values(rate, burst),
-         limit = with_optional(%{rate: rate, burst: burst}, attrs),
-         :ok <- check_optional(limit, max_body_bytes) do
+         limit = %{rate: rate, burst: burst} |> with_optional(attrs) |> with_quota(attrs),
+         :ok <- check_optional(limit, max_body_bytes),
+         :ok <- check_quota(limit) do
       {:ok, limit}
     else
       {:error, message} -> {:error, :invalid, message}
@@ -541,6 +557,25 @@ defmodule Ankusa.Edge.RateLimiter do
       end
     end)
   end
+
+  defp with_quota(limit, %{"quota" => quota}), do: Map.put(limit, :quota, quota_from_json(quota))
+  defp with_quota(limit, _attrs), do: limit
+
+  # Atom keys and an atom period. A name this release does not know is left as
+  # it came, so `check_quota/1` names it in its message.
+  defp quota_from_json(quota) when is_map(quota) do
+    Map.new(quota, fn {key, value} ->
+      key = if is_binary(key), do: Map.get(@quota_key_names, key, key), else: key
+      {key, if(key == :period, do: period_from_json(value), else: value)}
+    end)
+  end
+
+  defp quota_from_json(quota), do: quota
+
+  defp period_from_json(period) when is_binary(period),
+    do: Map.get(@quota_period_names, period, period)
+
+  defp period_from_json(period), do: period
 
   defp check_known_keys(attrs) do
     known = Enum.map(@limit_keys, &Atom.to_string/1)
@@ -928,18 +963,24 @@ defmodule Ankusa.Edge.RateLimiter do
           {:ok, limit()} | {:error, :invalid, String.t()} | {:error, :store_unavailable}
   def put_override(instance, tenant_id, attrs, opts \\ []) do
     if Ankusa.ClaimCheck.Ref.valid_tenant?(tenant_id) do
-      case parse_limit(attrs, Ankusa.config(instance).max_body_bytes) do
-        {:ok, limit} ->
-          GenServer.call(
-            Ankusa.via(instance, :rate_limiter),
-            {:put, tenant_id, limit, Context.from_opts(opts)}
-          )
+      config = Ankusa.config(instance)
 
-        {:error, :invalid, message} ->
-          {:error, :invalid, message}
+      with {:ok, limit} <- parse_limit(attrs, config.max_body_bytes),
+           :ok <- scope_allows(limit, config.rate_limits.scope) do
+        GenServer.call(
+          Ankusa.via(instance, :rate_limiter),
+          {:put, tenant_id, limit, Context.from_opts(opts)}
+        )
       end
     else
       {:error, :invalid, "tenant #{inspect(tenant_id)} must match [A-Za-z0-9_-]{1,64}"}
+    end
+  end
+
+  defp scope_allows(limit, scope) do
+    case check_scope(limit, scope) do
+      :ok -> :ok
+      {:error, message} -> {:error, :invalid, message}
     end
   end
 
@@ -986,7 +1027,10 @@ defmodule Ankusa.Edge.RateLimiter do
         {:reply, {:error, :not_found}, state}
 
       [{^tenant_id, current}] ->
-        ops = [{:delete, :default, Keys.rate_limit(tenant_id)}]
+        ops = [
+          {:delete, :default, Keys.rate_limit(tenant_id)},
+          {:delete, :default, Keys.tenant_policy(tenant_id)}
+        ]
 
         attrs = %{
           action: "rate_limit.delete",
@@ -1011,10 +1055,13 @@ defmodule Ankusa.Edge.RateLimiter do
 
   # ── persistence ─────────────────────────────────────────────────────────────
 
-  # One key per override (`r:<tenant>`), in the same synced batch as its audit
-  # row: a `PUT` answers "stored".
+  # Two keys per override, in the same synced batch as its audit row, so a
+  # `PUT` answers "stored": the rate keys in `r:<tenant>`, the only keys a
+  # release that predates quotas reads (its parser refuses an unknown one and
+  # would drop the whole override), and the quota in `p:<tenant>`, deleted when
+  # the limit has none (ADR 0007 §7).
   defp persist_put(instance, context, tenant_id, before, limit) do
-    value = JSON.encode!(limit_detail(limit))
+    {policy, rate} = Map.split(limit, @policy_keys)
 
     attrs = %{
       action: "rate_limit.put",
@@ -1025,40 +1072,85 @@ defmodule Ankusa.Edge.RateLimiter do
       detail: limit_detail(limit)
     }
 
-    Audit.commit(instance, context, attrs, [{:put, :default, Keys.rate_limit(tenant_id), value}])
+    Audit.commit(instance, context, attrs, [
+      {:put, :default, Keys.rate_limit(tenant_id), JSON.encode!(limit_detail(rate))},
+      policy_op(tenant_id, policy)
+    ])
   end
 
-  # The limit as JSON-shaped attrs: what is stored, audited and re-read.
+  defp policy_op(tenant_id, policy) when policy == %{},
+    do: {:delete, :default, Keys.tenant_policy(tenant_id)}
+
+  defp policy_op(tenant_id, policy),
+    do: {:put, :default, Keys.tenant_policy(tenant_id), JSON.encode!(limit_detail(policy))}
+
+  # The limit as JSON-shaped attrs: what is stored, audited and re-read. A
+  # quota's keys and period are strings too.
   defp limit_detail(limit),
-    do: Map.new(limit, fn {key, value} -> {Atom.to_string(key), value} end)
+    do: Map.new(limit, fn {key, value} -> {Atom.to_string(key), detail_value(value)} end)
+
+  defp detail_value(map) when is_map(map),
+    do: Map.new(map, fn {key, value} -> {Atom.to_string(key), detail_value(value)} end)
+
+  defp detail_value(value) when is_atom(value) and value not in [nil, true, false],
+    do: Atom.to_string(value)
+
+  defp detail_value(value), do: value
 
   # A store this node cannot read must not boot with silently empty overrides:
   # a tenant's raised or lowered limit would quietly revert to the config's.
+  # The `p:` rows are read first and each is merged into its tenant's `r:` row;
+  # one with no `r:` row is left over and skipped.
   defp load_persisted(instance, table) do
-    %{lo: lo, hi: hi} = Keys.family(:rate_limits)
-    max_body_bytes = Ankusa.config(instance).max_body_bytes
+    config = Ankusa.config(instance)
 
-    result =
-      Store.fold(instance, :rate_limits, {lo, hi}, :ok, fn key, value, :ok ->
-        load_entry(Keys.decode_rate_limit(key), value, table, max_body_bytes)
-        {:cont, :ok}
+    with {:ok, policies} <- load_policies(instance),
+         {:ok, orphans} <- load_overrides(instance, table, policies, config) do
+      Enum.each(orphans, fn {tenant, _policy} ->
+        skip_policy(tenant, "it has no rate-limit override")
       end)
-
-    case result do
-      {:ok, :ok} -> :ok
-      {:error, reason} -> {:error, reason}
     end
   end
 
-  defp load_entry(tenant, value, table, max_body_bytes) do
+  # `p:<tenant>` rows by tenant: `{:ok, keys}` with the keys this release knows,
+  # or `:error` for a row that is not a JSON object. A row holding only keys a
+  # later release writes is nothing to this one, so it is left out.
+  defp load_policies(instance) do
+    %{lo: lo, hi: hi} = Keys.family(:tenant_policy)
+    known = Enum.map(@policy_keys, &Atom.to_string/1)
+
+    Store.fold(instance, :tenant_policy, {lo, hi}, %{}, fn key, value, acc ->
+      tenant = Keys.decode_tenant_policy(key)
+
+      case JSON.decode(value) do
+        {:ok, attrs} when is_map(attrs) ->
+          policy = Map.take(attrs, known)
+          {:cont, if(policy == %{}, do: acc, else: Map.put(acc, tenant, {:ok, policy}))}
+
+        _ ->
+          {:cont, Map.put(acc, tenant, :error)}
+      end
+    end)
+  end
+
+  # Folds the `r:` rows with the policies not yet claimed; answers what is left.
+  defp load_overrides(instance, table, policies, config) do
+    %{lo: lo, hi: hi} = Keys.family(:rate_limits)
+
+    Store.fold(instance, :rate_limits, {lo, hi}, policies, fn key, value, policies ->
+      tenant = Keys.decode_rate_limit(key)
+      {policy, policies} = Map.pop(policies, tenant, {:ok, %{}})
+      load_entry(tenant, value, policy, table, config)
+      {:cont, policies}
+    end)
+  end
+
+  defp load_entry(tenant, value, policy, table, config) do
     result =
-      if Ankusa.ClaimCheck.Ref.valid_tenant?(tenant) do
-        case JSON.decode(value) do
-          {:ok, attrs} -> parse_limit(attrs, max_body_bytes)
-          {:error, _} -> {:error, :invalid, "stored override is not valid JSON"}
-        end
-      else
-        {:error, :invalid, "tenant id #{inspect(tenant)} must match [A-Za-z0-9_-]{1,64}"}
+      with :ok <- stored_tenant(tenant),
+           {:ok, attrs} <- stored_attrs(value),
+           {:ok, limit} <- parse_limit(attrs, config.max_body_bytes) do
+        {:ok, with_policy(limit, attrs, policy, tenant, config)}
       end
 
     case result do
@@ -1070,6 +1162,46 @@ defmodule Ankusa.Edge.RateLimiter do
           "[ankusa] skipping persisted rate limit for tenant #{inspect(tenant)}: #{message}"
         )
     end
+  end
+
+  defp stored_tenant(tenant) do
+    if Ankusa.ClaimCheck.Ref.valid_tenant?(tenant),
+      do: :ok,
+      else: {:error, :invalid, "tenant id #{inspect(tenant)} must match [A-Za-z0-9_-]{1,64}"}
+  end
+
+  defp stored_attrs(value) do
+    case JSON.decode(value) do
+      {:ok, attrs} -> {:ok, attrs}
+      {:error, _} -> {:error, :invalid, "stored override is not valid JSON"}
+    end
+  end
+
+  # The `p:` row's keys over the `r:` row's. A quota this node cannot take (a
+  # row that is not a JSON object, a value this release does not know, a quota
+  # under `rate_limits.scope: :fleet`) is skipped with a warning and the rate
+  # keys still apply: they are a whole override on their own.
+  defp with_policy(limit, _attrs, {:ok, policy}, _tenant, _config) when policy == %{},
+    do: limit
+
+  defp with_policy(limit, attrs, {:ok, policy}, tenant, config) do
+    with {:ok, merged} <- parse_limit(Map.merge(attrs, policy), config.max_body_bytes),
+         :ok <- scope_allows(merged, config.rate_limits.scope) do
+      merged
+    else
+      {:error, :invalid, message} ->
+        skip_policy(tenant, message)
+        limit
+    end
+  end
+
+  defp with_policy(limit, _attrs, :error, tenant, _config) do
+    skip_policy(tenant, "the stored row is not a JSON object")
+    limit
+  end
+
+  defp skip_policy(tenant, reason) do
+    Logger.warning("[ankusa] skipping persisted quota for tenant #{inspect(tenant)}: #{reason}")
   end
 
   # ── ETS ─────────────────────────────────────────────────────────────────────

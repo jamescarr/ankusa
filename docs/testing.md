@@ -467,7 +467,14 @@ The always-on tests cover:
   refused by its queue share after the charge is given back; the count
   survives a restart; a `manual` quota asks for an hour; every malformed quota
   refuses the boot with ADR 0007's message, as does a quota under
-  `rate_limits.scope: fleet`; and an override cannot carry one yet.
+  `rate_limits.scope: fleet`. An override carries one too: it is enforced at
+  ingest and survives a restart with its count; its `r:` row holds only the
+  rate keys 0.8 parses (frozen in the test) and its quota is the `p:` row,
+  deleted by a later override without one and by a `DELETE`; a `p:` row with
+  no `r:` row is skipped at boot with a warning, and one this release cannot
+  take is skipped while the rate keys still apply; a bad JSON quota answers
+  ADR 0007's message; and an override with a quota is refused under
+  `rate_limits.scope: fleet`.
   `edge_fleet_test.exs` gives the charge back to a hook the fleet's dedupe
   claim refuses (a duplicate, or a key in flight on another node).
   The quota counter (`edge_quota_test.exs`): UTC day and month windows across a
@@ -1824,7 +1831,13 @@ configured quota: five hooks of a tenant on `hooks: 3` a day are
 `201, 201, 201, 429, 429` with `quota_exceeded` and three stored, another
 tenant is `201`, a byte quota admits one 6-byte body and refuses the next, a
 duplicate and a forged hook spend nothing, `ankusa_quota_exceeded_total`
-counts the two refusals, and the count survives a restart.
+counts the two refusals, and the count survives a restart. `quota_override`
+puts the same quota on an override through the admin router: the `PUT` is
+`200` and it, a later `GET` and the listing show the quota as the override's,
+five hooks are `201, 201, 201, 429, 429`, the stored `r:` row holds only
+`burst` and `rate` and the `p:` row only `quota`, a `week` period is `400`
+with ADR 0007's message, a restart keeps the limit and the count, and a
+`DELETE` removes both rows and lets the next hook in.
 
 CI runs the gate as three jobs in `ci.yml` (a fourth, `bench-gateway`, has a scope
 output of its own: [below](#the-gateways-budgets-mise-run-benchgateway)), and

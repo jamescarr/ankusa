@@ -21,7 +21,7 @@ defmodule Ankusa.Tenant do
   | --- | --- |
   | `sources` | the tenant's API-managed sources, through `Ankusa.SourceStore.delete/4`: each is an audited change with its own `source.deleted` lifecycle event |
   | `routes` | the tenant's routes (`Ankusa.Routes.delete/3`: one `route.deleted` event each) |
-  | `rate_limit` | the tenant's runtime rate-limit override |
+  | `rate_limit` | the tenant's runtime rate-limit override, with the quota it carries, and its quota count |
   | `queue` | waits for running attempts to settle (the tenant's `inflight` counter reaches 0), then every due, inflight and dead row (`Ankusa.Queue.purge_tenant/3`), reclaiming hooks nobody else holds, and the tenant's active markers |
   | `archive` | the tenant's archive obligations (`?a`), reclaiming their hooks |
   | `quarantine` | the tenant's held hooks |

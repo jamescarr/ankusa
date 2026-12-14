@@ -59,6 +59,19 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 
 ### Added
 
+- **A tenant's override can carry a quota: `PUT /v1/tenants/{tenant}/rate-limit`
+  takes `quota`** (ADR 0007 §1, §7). `{"rate": 500, "burst": 1000, "quota":
+  {"period": "month", "hooks": 100000}}` sets a tenant's whole plan; the
+  `PUT`, `GET /v1/tenants/{tenant}/rate-limit` and `GET /v1/rate-limits` show
+  it, and a bad quota is `400 invalid_rate_limit` with ADR 0007's message
+  (under `rate_limits.scope: fleet` any quota is). The override and its quota
+  survive a restart, and so does the count. The quota is stored in a new
+  additive key family, `p:<tenant>` (`tenant_policy`), beside the override's
+  `r:<tenant>` row, which keeps only the rate keys: a node rolled back to a
+  release without quotas still reads the override's rate and enforces no
+  quota. A `DELETE` and a tenant erase remove both rows; a `p:` row whose
+  tenant has no `r:` row, or whose quota this release cannot take, is skipped
+  at boot with a warning.
 - **A period quota on a configured tenant limit, enforced at ingest: `429
   quota_exceeded`** (ADR 0007 §1, §2, §4). `rate_limits.default` and
   `rate_limits.tenants.<t>` may carry `quota: %{period: :day | :month |
@@ -70,8 +83,7 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
   `manual`), and nothing is stored. A hook whose commit does not make it
   durable, and a duplicate, are given their charge back. New counter
   `ankusa_quota_exceeded_total{tenant_id, action}` (`[:ankusa, :quota,
-  :exceeded]`) and ingest outcome `quota_exceeded`. A runtime override cannot
-  carry a quota yet (`unknown field "quota"`).
+  :exceeded]`) and ingest outcome `quota_exceeded`.
   `Ankusa.Edge.Fleet.admit/3` answers `{:ok, claim, receipt}` (the quota's
   charge, for `Ankusa.Edge.Quota.settle/3`) and `{:error, {:quota_exceeded, ms,
   :reject}}`; `Ankusa.Edge.RateLimiter.hit_limit/4` charges a limit already

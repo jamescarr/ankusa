@@ -65,6 +65,11 @@ defmodule Ankusa.Store.Keys do
   # hooks::64, bytes::64, warned::8, refused::8>>`.
   def quota_usage(tenant) when is_binary(tenant), do: <<"q:", tenant::binary>>
 
+  # What a tenant's override carries beyond its rate keys (ADR 0007 §7): a JSON
+  # object, today `{"quota": …}`. Kept out of `r:<tenant>`, whose rate keys are
+  # all a release that predates quotas reads.
+  def tenant_policy(tenant) when is_binary(tenant), do: <<"p:", tenant::binary>>
+
   # A source's revision: a per-subject counter (decimal) that outlives the
   # source's deletion, so a re-created source continues the count.
   def source_revision(tenant, name) when is_binary(tenant) and is_binary(name),
@@ -254,6 +259,7 @@ defmodule Ankusa.Store.Keys do
 
   def decode_rate_limit(<<"r:", tenant::binary>>), do: tenant
   def decode_quota_usage(<<"q:", tenant::binary>>), do: tenant
+  def decode_tenant_policy(<<"p:", tenant::binary>>), do: tenant
 
   # ── scan families and sentinels ───────────────────────────────────────────
 
@@ -293,6 +299,7 @@ defmodule Ankusa.Store.Keys do
     sources: %{cf: :default, lo: "s:", hi: <<"s:", 0xFF>>},
     rate_limits: %{cf: :default, lo: "r:", hi: <<"r:", 0xFF>>},
     quota_usage: %{cf: :default, lo: "q:", hi: <<"q:", 0xFF>>},
+    tenant_policy: %{cf: :default, lo: "p:", hi: <<"p:", 0xFF>>},
     replays: %{cf: :default, lo: "j:", hi: <<"j:", 0xFF>>},
     source_revisions: %{cf: :default, lo: "v:", hi: <<"v:", 0xFF>>},
     audit: %{cf: :audit, lo: <<?a>>, hi: <<?a, @ff16::binary>>},

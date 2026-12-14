@@ -217,8 +217,29 @@ come back in the same second. Each refusal is counted on
 The count is kept per node, in memory, and written to the node's store every
 second and when the node stops: a restart keeps it, and a `kill -9` loses at
 most the last second's charges, in the tenant's favour. A fleet of N edge nodes
-counts N quotas; a quota under `rate_limits.scope: fleet` is refused at boot
-until the fleet store counts it too.
+counts N quotas; a quota under `rate_limits.scope: fleet` is refused at boot,
+and on an override, until the fleet store counts it too.
+
+### Setting a tenant's plan
+
+Ankusa has no plan or tier object. A control plane sets each tenant's plan by
+writing the tenant's whole limit, quota included, with
+`PUT /v1/tenants/{tenant}/rate-limit`:
+
+```json
+{"rate": 500, "burst": 1000, "quota": {"period": "month", "hooks": 100000}}
+```
+
+The override replaces the configured limit whole: one without a `quota` leaves
+the tenant with no quota, even when `rate_limits.default` has one. Changing a
+plan's numbers keeps the count the tenant has used in the window, so raising
+`hooks` lets a refused tenant in at once; changing its `period` starts a new
+count. `DELETE` hands the tenant back to the configured limit. The override and
+its quota are stored on the node that accepted them and survive a restart; a
+node rolled back to a release without quotas keeps the override's rate and
+enforces no quota until it is upgraded again. The keys, their checks and the
+`400` messages are in
+[`configuration.md#rate-limits`](configuration.md#rate-limits).
 
 ## Routes are owned by a tenant and bound to a source
 
@@ -265,7 +286,7 @@ stage waits (bounded, retried) until the tenant's `inflight` counter is 0, so
 an attempt that is running cannot write a delivery row back after its row was
 deleted. Then, in order and each recorded before the next: its sources and
 routes (audited, each a `deleted` lifecycle event), its rate-limit override
-and its quota count,
+with the quota it carries, and its quota count,
 its pending, in-flight and dead rows and archive obligations (reclaiming the
 hooks nobody else holds), its quarantine rows, every object under
 `claims/tenant=<tenant>/` in every claim store, its dedupe keys, and the
