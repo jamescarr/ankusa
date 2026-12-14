@@ -42,8 +42,10 @@ defmodule Ankusa.Edge.RateLimiter do
       filling its share cannot starve the rest.
     * `quota` — a period quota on top of the rate (ADR 0007 §1, §2):
       `%{period: :day | :month | :manual, hooks: pos_integer, bytes:
-      pos_integer, on_exceed: :reject | :quarantine}`, at least one of `hooks`
-      and `bytes`. Counted by `Ankusa.Edge.Quota` once the buckets admitted the
+      pos_integer, on_exceed: :reject | :quarantine, warn_percent: 1..99}`, at
+      least one of `hooks` and `bytes`; `warn_percent` (default 80) is where a
+      capped dimension's count is announced as a warning (ADR 0007 §9). Counted
+      by `Ankusa.Edge.Quota` once the buckets admitted the
       hook (`Ankusa.Edge.Fleet`); past it the hook is `429 quota_exceeded`
       under `on_exceed: :reject` (the default), and held in the tenant's `hold`
       share and answered `202` under `on_exceed: :quarantine`
@@ -116,6 +118,7 @@ defmodule Ankusa.Edge.RateLimiter do
   alias Ankusa.Audit
   alias Ankusa.Audit.Context
   alias Ankusa.Config
+  alias Ankusa.Lifecycle
   alias Ankusa.Net
   alias Ankusa.Net.ClientIP
   alias Ankusa.Store
@@ -164,7 +167,7 @@ defmodule Ankusa.Edge.RateLimiter do
   @policy_keys [:quota, :hold]
   @limit_keys [:rate, :burst | @optional_keys] ++ @policy_keys
 
-  @quota_keys [:period, :hooks, :bytes, :on_exceed]
+  @quota_keys [:period, :hooks, :bytes, :on_exceed, :warn_percent]
   @quota_periods [:day, :month, :manual]
   @quota_on_exceed [:reject, :quarantine]
   @hold_keys [:max_hooks, :max_bytes, :days, :rate, :burst]
@@ -517,8 +520,9 @@ defmodule Ankusa.Edge.RateLimiter do
   defp check_quota(%{quota: quota}) do
     with :ok <- quota_shape(quota),
          :ok <- quota_period(quota),
-         :ok <- quota_counts(quota) do
-      quota_on_exceed(quota)
+         :ok <- quota_counts(quota),
+         :ok <- quota_on_exceed(quota) do
+      quota_warn_percent(quota)
     end
   end
 
@@ -608,6 +612,13 @@ defmodule Ankusa.Edge.RateLimiter do
     do: {:error, "quota.on_exceed must be one of reject, quarantine, got #{inspect(on_exceed)}"}
 
   defp quota_on_exceed(_quota), do: :ok
+
+  # Absent is 80, applied by its readers (`Ankusa.Edge.Quota.warning?/3`).
+  defp quota_warn_percent(%{warn_percent: percent})
+       when not is_integer(percent) or percent < 1 or percent > 99,
+       do: {:error, "quota.warn_percent must be an integer from 1 to 99, got #{inspect(percent)}"}
+
+  defp quota_warn_percent(_quota), do: :ok
 
   # ── limits ──────────────────────────────────────────────────────────────────
 
@@ -1230,15 +1241,19 @@ defmodule Ankusa.Edge.RateLimiter do
       revision: revision
     }
 
-    attrs = %{
-      action: "tenant.suspend",
-      tenant: tenant_id,
-      resource: tenant_id,
-      before_hash: Audit.digest(instance, before),
-      after_hash: Audit.digest(instance, suspension),
-      revision: revision,
-      detail: %{"mode" => Atom.to_string(mode), "reason" => reason}
-    }
+    attrs =
+      Map.merge(
+        %{
+          action: "tenant.suspend",
+          tenant: tenant_id,
+          resource: tenant_id,
+          before_hash: Audit.digest(instance, before),
+          after_hash: Audit.digest(instance, suspension),
+          revision: revision,
+          detail: %{"mode" => Atom.to_string(mode), "reason" => reason}
+        },
+        Lifecycle.outbox(instance, fn -> Suspension.event(tenant_id, suspension) end)
+      )
 
     ops = [policy_op(tenant_id, override_policy(instance, tenant_id), suspension)]
 
@@ -1262,13 +1277,17 @@ defmodule Ankusa.Edge.RateLimiter do
       current ->
         revision = next_revision(state, current)
 
-        attrs = %{
-          action: "tenant.resume",
-          tenant: tenant_id,
-          resource: tenant_id,
-          before_hash: Audit.digest(instance, current),
-          revision: revision
-        }
+        attrs =
+          Map.merge(
+            %{
+              action: "tenant.resume",
+              tenant: tenant_id,
+              resource: tenant_id,
+              before_hash: Audit.digest(instance, current),
+              revision: revision
+            },
+            Lifecycle.outbox(instance, fn -> %{"tenant" => tenant_id} end)
+          )
 
         ops = [policy_op(tenant_id, override_policy(instance, tenant_id), nil)]
 

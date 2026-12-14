@@ -2386,6 +2386,23 @@ defmodule Ankusa.Admin.RouterTest do
       assert quota["state"] == "exceeded"
     end
 
+    test "a capped dimension at warn_percent reads warning, until one is at its cap",
+         %{inst: inst} do
+      for _ <- 1..7, do: assert({:ok, _} = Quota.charge(inst, "monthly", @usage_month, 1))
+      assert {200, %{"quota" => %{"state" => "ok"}}} = usage(inst, "monthly")
+
+      # 8 of 10 is the default 80 %.
+      assert {:ok, _} = Quota.charge(inst, "monthly", @usage_month, 1)
+      assert {200, %{"quota" => %{"state" => "warning"}}} = usage(inst, "monthly")
+
+      # The bytes reach 80 % of their cap while the hooks are at 1 of 3.
+      assert {:ok, _} = Quota.charge(inst, "acme", @usage_day, 80)
+      assert {200, %{"quota" => %{"state" => "warning"}}} = usage(inst, "acme")
+
+      for _ <- 1..2, do: assert({:ok, _} = Quota.charge(inst, "monthly", @usage_month, 1))
+      assert {200, %{"quota" => %{"state" => "exceeded"}}} = usage(inst, "monthly")
+    end
+
     test "a month quota's window starts on the first, a manual one has none, an uncapped dimension is null",
          %{inst: inst} do
       assert {200, %{"quota" => month}} = usage(inst, "monthly")

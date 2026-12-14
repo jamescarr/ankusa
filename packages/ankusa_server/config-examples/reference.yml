@@ -356,7 +356,8 @@ rate_limits:
   #                                  in this node's batchers at once; past either
   #                                  is 429 tenant_overload, never the global 503
   #   quota                          a period quota on top of the rate:
-  #                                  {period, hooks, bytes, on_exceed}. `period`
+  #                                  {period, hooks, bytes, on_exceed,
+  #                                  warn_percent}. `period`
   #                                  is day or month (UTC, calendar) or manual
   #                                  (until it is reset) and is required, with
   #                                  at least one of `hooks` and `bytes` (body
@@ -373,7 +374,11 @@ rate_limits:
   #                                  with `scope: fleet` (yet). A config reload
   #                                  that changes its numbers keeps the counts
   #                                  already made; a new `period` starts a new
-  #                                  count
+  #                                  count. `warn_percent` (1 to 99, default
+  #                                  80): the share of a capped dimension at
+  #                                  which the tenant reads `warning` in its
+  #                                  usage and, with lifecycle sinks, the
+  #                                  io.ankusa.tenant.quota_warning event fires
   #   hold                           the tenant's share of the quarantine pen's
   #                                  policy class, the hooks held for it:
   #                                  {max_hooks, max_bytes, days, rate, burst},

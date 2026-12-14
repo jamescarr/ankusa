@@ -3,8 +3,8 @@ defmodule Ankusa.Edge.Quota do
   Exact per-tenant counts of hooks and body bytes over a period (ADR 0007 §2,
   §3): a UTC day, a UTC month, or `manual` (until `reset/4`).
 
-  One process per edge instance owns three ETS tables and never sits on the
-  request path; request processes write the tables themselves:
+  One process per edge instance owns four ETS tables and never sits on the
+  request path; request processes write the first three themselves:
 
     * `counters`: `{{tenant, window}, hooks, bytes, warned, refused,
       counted_since}`. `window` is `{:day, div(now_ms, 86_400_000)}`,
@@ -16,14 +16,36 @@ defmodule Ankusa.Edge.Quota do
     * `states`: `{{:warning | :exceeded, window}, tenants}`, how many tenants
       crossed each threshold in each live window. The gauges read it; nothing
       scans `counters` for them.
+    * `settled`: `{{tenant, window}, bits}`, written by the process alone: the
+      crossings of a `counters` row that are settled (`1` the warning, `2` the
+      refusal). One row at most per `counters` row, dropped with it.
 
   `charge/4` adds the hook and its bytes and reads the two flags in one
   `:ets.update_counter/4`, compares, and undoes the charge when it passes a cap,
   so concurrent charges never pass the quota. The first refusal of a window (the
   request that takes `refused` from 0 to 1) counts the tenant as exceeded and
-  tells the process (`crossed/4`). The `warned` column and the `:warning` state
-  are counted by lifecycle events (EVT-1) and stay `0` until then; until then a
-  detected crossing is settled at once, as with lifecycle events off.
+  tells the process (`crossed/4`); so does the admitted charge that first
+  brings a capped dimension to `warn_percent` (default 80) of its cap, with
+  `warned` and the tenant counted as warned.
+
+  ## Detected and settled
+
+  In `counters` the `warned` and `refused` columns say a crossing was
+  *detected*; in the stored row they say it was *settled* (ADR 0007 §3): with
+  lifecycle events on, announced by its audit row (`tenant.quota_warning`,
+  `tenant.quota_exceeded`, ADR 0007 §9), which the process commits in one
+  synced batch with the tenant's `q:` row carrying the settled flag; with them
+  off, settled the moment the process hears of it. No checkpoint writes a flag
+  that is not settled, and the boot load takes a stored flag as detected and
+  settled. So a node killed between the detection and the commit announces
+  nothing twice and loses nothing: the next charge past the threshold detects
+  the crossing again. A commit that fails is undone a second later (the flag
+  and the state's count), for the same reason.
+
+  `crossed/4` also carries `:hold_full` from `Ankusa.Edge.Hold`: the first hook
+  a tenant's share refuses since it last had room. It is a level kept in the
+  pen's share table, not a count, so its `tenant.hold_full` row has no ops; a
+  commit that fails clears the share's flag again.
 
   ## Durability
 
@@ -42,8 +64,9 @@ defmodule Ankusa.Edge.Quota do
   ## Bounds
 
   One `counters` row per tenant per live window (a tenant has two only across a
-  change of `period`). Every 60 s a sweep deletes the rows of windows that have
-  ended, 1 000 a step, with their `q:` row when it still names that window.
+  change of `period`), and at most one `settled` row beside it. Every 60 s a
+  sweep deletes the rows of windows that have ended, 1 000 a step, with their
+  `q:` row when it still names that window.
   Gauges: `ankusa_quota_rows`, `ankusa_quota_tenants_warning`,
   `ankusa_quota_tenants_exceeded`. Refusal: none; a missing row is a count of
   zero.
@@ -51,12 +74,15 @@ defmodule Ankusa.Edge.Quota do
 
   use GenServer
 
+  import Bitwise
+
   require Logger
 
-  alias Ankusa.Audit
+  alias Ankusa.{Audit, Lifecycle, Store}
   alias Ankusa.Audit.Context
-  alias Ankusa.Store
+  alias Ankusa.Edge.Hold
   alias Ankusa.Store.Keys
+  alias Ankusa.Tenant.Gate
 
   @type period :: :day | :month | :manual
   @type window_id :: {:day, non_neg_integer()} | {:month, non_neg_integer()} | :manual
@@ -64,8 +90,16 @@ defmodule Ankusa.Edge.Quota do
           required(:period) => period(),
           optional(:hooks) => pos_integer(),
           optional(:bytes) => pos_integer(),
-          optional(:on_exceed) => :reject | :quarantine
+          optional(:on_exceed) => :reject | :quarantine,
+          optional(:warn_percent) => 1..99
         }
+
+  @typedoc """
+  What a request saw when it crossed a threshold (`crossed/4`): for a quota,
+  the count at the crossing and the quota it was charged against; for a full
+  hold share, what the tenant holds and its share.
+  """
+  @type snapshot :: map()
 
   @typedoc "What `charge/4` admitted: hand it to `settle/3` or `refund/2`."
   @opaque receipt :: {String.t(), window_id(), non_neg_integer()}
@@ -86,6 +120,10 @@ defmodule Ankusa.Edge.Quota do
   # tenant do not all come back in the second the window turns (ADR §2).
   @spread_seconds 900
   @manual_retry_ms 3_600_000
+  @warn_percent 80
+  # How long a crossing whose announcement could not be committed stays
+  # detected before it is undone, so the next charge past it raises it again.
+  @undo_ms 1_000
 
   @checkpoint_ms 1_000
   @sweep_ms 60_000
@@ -164,7 +202,7 @@ defmodule Ankusa.Edge.Quota do
     key = {tenant_id, window}
     counters = counters_table(instance)
 
-    [hooks, held, _warned, _refused] =
+    [hooks, held, warned, _refused] =
       :ets.update_counter(
         counters,
         key,
@@ -178,11 +216,28 @@ defmodule Ankusa.Edge.Quota do
       {:exceeded, retry_after_ms(current, tenant_id, now)}
     else
       :ets.insert(dirty_table(instance), {key})
+      if warned == 0 and warning?(quota, hooks, held), do: warned(instance, key, quota)
       {:ok, {tenant_id, window, bytes}}
     end
   rescue
     # No tables: the process is restarting. In the tenant's favour.
     ArgumentError -> {:ok, nil}
+  end
+
+  @doc """
+  Whether a count of `hooks` and `bytes` is at or past `quota.warn_percent`
+  (default 80) of a capped dimension.
+  """
+  @spec warning?(quota(), non_neg_integer(), non_neg_integer()) :: boolean()
+  def warning?(quota, hooks, bytes) do
+    percent = Map.get(quota, :warn_percent, @warn_percent)
+
+    Enum.any?([{:hooks, hooks}, {:bytes, bytes}], fn {dimension, used} ->
+      case Map.fetch(quota, dimension) do
+        {:ok, cap} -> used * 100 >= cap * percent
+        :error -> false
+      end
+    end)
   end
 
   # Counters never go below zero: a row that a reset, an erase or the sweep took
@@ -209,18 +264,45 @@ defmodule Ankusa.Edge.Quota do
         bump_state(instance, :exceeded, window, 1)
         :ets.insert(dirty_table(instance), {key})
 
-        crossed(instance, :exceeded, tenant_id, %{
-          period: quota.period,
-          window: window,
-          hooks: hooks,
-          bytes: bytes,
-          counted_since: counted_since
-        })
+        crossed(
+          instance,
+          :exceeded,
+          tenant_id,
+          snapshot(quota, window, hooks, bytes, counted_since)
+        )
 
       _already_or_gone ->
         :ok
     end
   end
+
+  # The admitted charge that first reaches `warn_percent` wins `warned` the
+  # same way, and reports the count it made.
+  defp warned(instance, {tenant_id, window} = key, quota) do
+    case safe_update(counters_table(instance), key, [{4, 1, 1, 2}, {2, 0}, {3, 0}, {6, 0}]) do
+      [1, hooks, bytes, counted_since] ->
+        bump_state(instance, :warning, window, 1)
+
+        crossed(
+          instance,
+          :warning,
+          tenant_id,
+          snapshot(quota, window, hooks, bytes, counted_since)
+        )
+
+      _already_or_gone ->
+        :ok
+    end
+  end
+
+  defp snapshot(quota, window, hooks, bytes, counted_since),
+    do: %{
+      quota: quota,
+      window: window,
+      hooks: hooks,
+      bytes: bytes,
+      counted_since: counted_since
+    }
 
   defp retry_after_ms(%{resets_at: nil}, _tenant_id, _now), do: @manual_retry_ms
 
@@ -260,14 +342,16 @@ defmodule Ankusa.Edge.Quota do
   def settle(instance, receipt, _result), do: refund(instance, receipt)
 
   @doc """
-  Tell the process that a request crossed a threshold (`:warning` or
-  `:exceeded`) of `tenant_id`'s quota; `snapshot` is the count it saw. A cast:
-  the request never waits. Lifecycle events (EVT-1) announce it; until then the
-  process ignores it.
+  Tell the process that a request crossed a threshold of `tenant_id`'s: its
+  quota's warning (`:warning`) or cap (`:exceeded`), or its hold share
+  (`:hold_full`); `snapshot` is what the request saw (see `t:snapshot/0`). A
+  cast: the request never waits. The process settles it, announcing it as a
+  lifecycle event when lifecycle events are on.
   """
-  @spec crossed(atom(), :warning | :exceeded, String.t(), map()) :: :ok
-  def crossed(instance, kind, tenant_id, snapshot) when kind in [:warning, :exceeded],
-    do: GenServer.cast(Ankusa.via(instance, :quota), {:crossed, kind, tenant_id, snapshot})
+  @spec crossed(atom(), :warning | :exceeded | :hold_full, String.t(), snapshot()) :: :ok
+  def crossed(instance, kind, tenant_id, snapshot)
+      when kind in [:warning, :exceeded, :hold_full],
+      do: GenServer.cast(Ankusa.via(instance, :quota), {:crossed, kind, tenant_id, snapshot})
 
   # ── reads ───────────────────────────────────────────────────────────────────
 
@@ -391,7 +475,10 @@ defmodule Ankusa.Edge.Quota do
     new_table(dirty_table(instance))
     states = new_table(states_table(instance))
 
-    case load(instance, counters, states) do
+    settled =
+      :ets.new(settled_table(instance), [:set, :protected, :named_table, read_concurrency: true])
+
+    case load(instance, counters, states, settled) do
       :ok ->
         Process.send_after(self(), :checkpoint, @checkpoint_ms)
 
@@ -425,6 +512,7 @@ defmodule Ankusa.Edge.Quota do
       {key, _hooks, _bytes, _warned, _refused, _since} = row
       :ets.delete(counters, key)
       :ets.delete(dirty, key)
+      :ets.delete(settled_table(instance), key)
       drop_states(instance, row)
     end
 
@@ -432,7 +520,34 @@ defmodule Ankusa.Edge.Quota do
   end
 
   @impl true
-  def handle_cast({:crossed, _kind, _tenant_id, _snapshot}, state), do: {:noreply, state}
+  def handle_cast({:crossed, :hold_full, tenant_id, snapshot}, state) do
+    instance = state.instance
+
+    if Lifecycle.enabled?(instance) and not Gate.closed?(instance, tenant_id) do
+      attrs = event_attrs("tenant.hold_full", tenant_id, hold_entity(tenant_id, snapshot))
+
+      with {:error, reason} <- Audit.commit(instance, Context.system(), attrs, []) do
+        undo_later(:hold_full, tenant_id, snapshot, reason)
+      end
+    end
+
+    {:noreply, state}
+  end
+
+  def handle_cast({:crossed, kind, tenant_id, snapshot}, state) do
+    instance = state.instance
+    key = {tenant_id, snapshot.window}
+
+    case unsettled(instance, key, kind, snapshot) do
+      {:ok, row, bits} ->
+        settle_crossing(instance, kind, row, bits ||| bit(kind), snapshot)
+
+      :skip ->
+        :ok
+    end
+
+    {:noreply, state}
+  end
 
   @impl true
   def handle_info(:checkpoint, state) do
@@ -452,12 +567,134 @@ defmodule Ankusa.Edge.Quota do
     {:noreply, sweep_step(state, :ets.select(continuation), now)}
   end
 
+  def handle_info({:undo, :hold_full, tenant_id, _snapshot}, state) do
+    Hold.unflag(state.instance, tenant_id)
+    {:noreply, state}
+  end
+
+  # Still the count that crossed, still detected and not settled: the flag and
+  # the state's count go, so the next charge past the threshold raises it again.
+  def handle_info({:undo, kind, tenant_id, %{window: window} = snapshot}, state) do
+    instance = state.instance
+    key = {tenant_id, window}
+
+    with {:ok, _row, _bits} <- unsettled(instance, key, kind, snapshot) do
+      :ets.update_element(counters_table(instance), key, {column(kind), 0})
+      bump_state(instance, kind, window, -1)
+    end
+
+    {:noreply, state}
+  end
+
   def handle_info(_message, state), do: {:noreply, state}
 
   @impl true
   def terminate(_reason, state) do
     _ = checkpoint(state.instance, true)
     :ok
+  end
+
+  # ── crossings ───────────────────────────────────────────────────────────────
+
+  defp bit(:warning), do: 1
+  defp bit(:exceeded), do: 2
+
+  defp column(:warning), do: 4
+  defp column(:exceeded), do: 5
+
+  # The row a crossing was detected on, as long as it is still that count (its
+  # `counted_since`), still detected and not yet settled, and the tenant is not
+  # being erased; with the row's settled bits.
+  defp unsettled(instance, key, kind, %{counted_since: since}) do
+    {tenant_id, _window} = key
+
+    with false <- Gate.closed?(instance, tenant_id),
+         [{^key, _, _, _, _, ^since} = row] <- lookup(counters_table(instance), key),
+         true <- elem(row, column(kind) - 1) > 0,
+         bits = settled_bits(instance, key),
+         0 <- bits &&& bit(kind) do
+      {:ok, row, bits}
+    else
+      _ -> :skip
+    end
+  end
+
+  # With lifecycle events off nothing is announced: the crossing is settled, and
+  # the next checkpoint writes its flag. With them on, the event's audit row and
+  # the `q:` row carrying the settled flag are one synced batch.
+  defp settle_crossing(instance, kind, {key, _, _, _, _, _} = row, bits, snapshot) do
+    {tenant_id, _window} = key
+
+    if Lifecycle.enabled?(instance) do
+      attrs =
+        event_attrs("tenant.quota_#{kind}", tenant_id, quota_entity(tenant_id, snapshot))
+
+      case Audit.commit(instance, Context.system(), attrs, [put_op(tenant_id, row, bits)]) do
+        :ok -> :ets.insert(settled_table(instance), {key, bits})
+        {:error, reason} -> undo_later(kind, tenant_id, snapshot, reason)
+      end
+    else
+      :ets.insert(settled_table(instance), {key, bits})
+      :ets.insert(dirty_table(instance), {key})
+    end
+  end
+
+  defp undo_later(kind, tenant_id, snapshot, reason) do
+    Logger.warning(
+      "[ankusa] could not announce tenant #{inspect(tenant_id)}'s #{kind}: #{inspect(reason)}; " <>
+        "the next hook past it raises it again"
+    )
+
+    Process.send_after(self(), {:undo, kind, tenant_id, snapshot}, @undo_ms)
+  end
+
+  defp event_attrs(action, tenant_id, entity),
+    do: %{action: action, tenant: tenant_id, resource: tenant_id, entity: entity}
+
+  # ADR 0007 §9: `data` of `quota_warning` and `quota_exceeded`. Defaults
+  # are applied: a receiver reads what the node enforced.
+  defp quota_entity(tenant_id, %{quota: quota, window: window} = snapshot) do
+    {started_at, resets_at} = bounds(window)
+
+    %{
+      "tenant" => tenant_id,
+      "period" => Atom.to_string(quota.period),
+      "window_start" => instant(started_at, :second),
+      "resets_at" => instant(resets_at, :second),
+      "counted_since" => instant(snapshot.counted_since, :millisecond),
+      "hooks" => used(Map.get(quota, :hooks), snapshot.hooks),
+      "bytes" => used(Map.get(quota, :bytes), snapshot.bytes),
+      "warn_percent" => Map.get(quota, :warn_percent, @warn_percent),
+      "on_exceed" => quota |> Map.get(:on_exceed, :reject) |> Atom.to_string()
+    }
+  end
+
+  defp hold_entity(tenant_id, %{held: held, max_hooks: max_hooks, max_bytes: max_bytes}),
+    do: %{
+      "tenant" => tenant_id,
+      "held" => %{"hooks" => held.hooks, "bytes" => held.bytes},
+      "max_hooks" => max_hooks,
+      "max_bytes" => max_bytes
+    }
+
+  defp used(nil, _used), do: nil
+  defp used(limit, used), do: %{"limit" => limit, "used" => used}
+
+  defp bounds({:day, day}), do: {day * @day_ms, (day + 1) * @day_ms}
+  defp bounds({:month, id}), do: {month_start(id), month_start(id + 1)}
+  defp bounds(:manual), do: {nil, nil}
+
+  defp instant(nil, _unit), do: nil
+
+  defp instant(ms, unit),
+    do:
+      ms |> DateTime.from_unix!(:millisecond) |> DateTime.truncate(unit) |> DateTime.to_iso8601()
+
+  defp settled_bits(instance, key) do
+    case :ets.lookup(settled_table(instance), key) do
+      [{^key, bits}] -> bits
+      [] -> 0
+    end
   end
 
   # ── reset ───────────────────────────────────────────────────────────────────
@@ -490,6 +727,7 @@ defmodule Ankusa.Edge.Quota do
         with {:ok, ops} <- reset_ops(instance, tenant_id, window),
              :ok <- Audit.commit(instance, context, attrs, ops) do
           drop_states(instance, row)
+          :ets.delete(settled_table(instance), key)
           {:ok, %{hooks: hooks, bytes: bytes}}
         else
           {:error, reason} ->
@@ -523,12 +761,13 @@ defmodule Ankusa.Edge.Quota do
 
   # A reset that could not commit gives the count back: as it was, or added
   # into the row a charge created meanwhile, whose own crossings are already in
-  # `states`, so the taken row's are taken out.
+  # `states`, so the taken row's are taken out, and with them what it settled.
   defp restore(instance, {key, hooks, bytes, _warned, _refused, _since} = row) do
     counters = counters_table(instance)
 
     unless :ets.insert_new(counters, row) do
       :ets.update_counter(counters, key, [{2, hooks}, {3, bytes}])
+      :ets.delete(settled_table(instance), key)
       drop_states(instance, row)
     end
   end
@@ -553,7 +792,8 @@ defmodule Ankusa.Edge.Quota do
   # after the read marks the key again for the next checkpoint. One row per
   # tenant: the window created last when a change of period left two. A key
   # whose row is gone (a refund emptied it) deletes the `q:` row only when that
-  # still names its window and the tenant has no other row to write.
+  # still names its window and the tenant has no other row to write. The flags
+  # written are the settled ones, never one only detected.
   defp checkpoint(instance, sync) do
     counters = counters_table(instance)
     dirty = dirty_table(instance)
@@ -570,7 +810,11 @@ defmodule Ankusa.Edge.Quota do
       end)
 
     with {:ok, deletes} <- gone_ops(instance, Map.drop(gone, Map.keys(rows))),
-         puts = for({tenant_id, row} <- rows, do: put_op(tenant_id, row)),
+         puts =
+           for(
+             {tenant_id, {key, _, _, _, _, _} = row} <- rows,
+             do: put_op(tenant_id, row, settled_bits(instance, key))
+           ),
          :ok <- Store.write(instance, puts ++ deletes, sync: sync) do
       :ok
     else
@@ -608,10 +852,10 @@ defmodule Ankusa.Edge.Quota do
     end
   end
 
-  defp put_op(tenant_id, {{_tenant, window}, hooks, bytes, warned, refused, counted_since}),
+  defp put_op(tenant_id, {{_tenant, window}, hooks, bytes, _warned, _refused, since}, bits),
     do:
       {:put, :default, Keys.quota_usage(tenant_id),
-       encode_row(window, hooks, bytes, warned, refused, counted_since)}
+       encode_row(window, hooks, bytes, bits &&& 1, (bits &&& 2) >>> 1, since)}
 
   # ── the stored row ──────────────────────────────────────────────────────────
 
@@ -654,8 +898,9 @@ defmodule Ankusa.Edge.Quota do
   # ── boot ────────────────────────────────────────────────────────────────────
 
   # A row that does not decode is skipped, not fatal: it counts nothing, and the
-  # tenant's next checkpoint overwrites it.
-  defp load(instance, counters, states) do
+  # tenant's next checkpoint overwrites it. A stored flag is settled: detected
+  # and announced (or in need of no announcement).
+  defp load(instance, counters, states, settled) do
     %{lo: lo, hi: hi} = Keys.family(:quota_usage)
 
     result =
@@ -667,6 +912,8 @@ defmodule Ankusa.Edge.Quota do
             :ets.insert(counters, {{tenant_id, window}, hooks, bytes, warned, refused, since})
             if warned == 1, do: count_state(states, :warning, window)
             if refused == 1, do: count_state(states, :exceeded, window)
+            bits = warned ||| refused <<< 1
+            if bits > 0, do: :ets.insert(settled, {{tenant_id, window}, bits})
 
           :error ->
             Logger.warning(
@@ -754,10 +1001,12 @@ defmodule Ankusa.Edge.Quota do
          :ok <- Store.write(instance, deletes) do
       counters = counters_table(instance)
       dirty = dirty_table(instance)
+      settled = settled_table(instance)
 
       for key <- keys do
         :ets.delete(counters, key)
         :ets.delete(dirty, key)
+        :ets.delete(settled, key)
       end
 
       :ok
@@ -796,4 +1045,8 @@ defmodule Ankusa.Edge.Quota do
   # The instance name is operator config: one atom per instance, never request input.
   # sobelow_skip ["DOS.BinToAtom"]
   defp states_table(instance), do: :"ankusa_quota_states_#{instance}"
+
+  # The instance name is operator config: one atom per instance, never request input.
+  # sobelow_skip ["DOS.BinToAtom"]
+  defp settled_table(instance), do: :"ankusa_quota_settled_#{instance}"
 end

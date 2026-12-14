@@ -101,13 +101,18 @@ lifecycle:
 (`config.lifecycle.sinks` in Elixir: the same `[{module, opts}]` a source takes.)
 Every change made through the admin API's source endpoints, the
 route-management API, or `Ankusa.SourceStore.put/5`, `delete/3` and
-`Ankusa.Routes` becomes one event:
+`Ankusa.Routes`, every tenant erase and suspension write, and every threshold a
+tenant's quota or hold share crosses becomes one event:
 
 | `type` | When | `subject` |
 | --- | --- | --- |
 | `io.ankusa.source.created` / `updated` / `deleted` | a webhook endpoint (source) changes | `<tenant>.<name>` |
 | `io.ankusa.route.created` / `updated` / `deleted` | a route changes (`PUT` on a new id is `created`) | the route id |
 | `io.ankusa.tenant.deleted` | a tenant was erased ([`multi-tenancy.md`](multi-tenancy.md#erasing-a-tenant)), after the `deleted` event of each of its sources and routes; `data` is `{"tenant": <id>}`, no entity | the tenant id |
+| `io.ankusa.tenant.suspended` / `resumed` | a tenant's suspension was set or changed, or lifted ([`multi-tenancy.md`](multi-tenancy.md#suspending-a-tenant)); `data` is `tenant`, `mode`, `reason` and `since` for `suspended`, `{"tenant": <id>}` for `resumed`; the event's `revision` is the write's | the tenant id |
+| `io.ankusa.tenant.quota_warning` | the hook that first brought a capped dimension of the tenant's quota to its `warn_percent` (default 80) in a count | the tenant id |
+| `io.ankusa.tenant.quota_exceeded` | the first hook past the tenant's quota in a count | the tenant id |
+| `io.ankusa.tenant.hold_full` | the first hook the tenant's hold share refused since it last had room | the tenant id |
 | `io.ankusa.instance.restored` | the store was restored from a backup, before any new change | the instance name |
 
 ![A source, route or tenant change commits with an audit row flagged for publication; the lifecycle publisher reads those rows in order, wraps each as a CloudEvents 1.0 event inside Sink.Message v1 and delivers it at least once to every lifecycle sink; replay re-emits a window and the AsyncAPI document describes the channel.](diagrams/lifecycle-events.png)
@@ -128,6 +133,34 @@ route's definition). These attributes say which change an event is:
 | `instance` | the instance name |
 | `sequence` | the instance's audit sequence number, a decimal string: events of one instance are totally ordered by it |
 | `replayid` | only on an event a replay job re-sent |
+
+The two quota events carry the count as the node saw it: `tenant`, `period`,
+`window_start` and `resets_at` (UTC, to the second; `null` for a `manual`
+quota), `counted_since` (when this count began, to the millisecond: the
+window's first charge, or the first after a reset), `hooks` and `bytes` (each
+`{"limit", "used"}`, or `null` when the quota does not cap it), `warn_percent`
+and `on_exceed`. `hold_full` carries `tenant`, `held` (`{"hooks", "bytes"}`),
+`max_hooks` and `max_bytes`. What a receiver of the five tenant events can
+rely on ([ADR 0007](https://github.com/jamescarr/ankusa/blob/main/docs/adr/0007-tenant-quotas-and-policy-quarantine.md)
+§9):
+
+- **How often.** A node announces each quota crossing exactly once per count:
+  the event's audit row and the stored count that records the crossing as
+  announced are one synced batch, so a node killed in between announces it
+  when the next hook crosses again, and never twice. Dedupe `quota_warning`
+  and `quota_exceeded` on `subject`, `type` and `data.counted_since`, not on
+  `data.window_start`: after a quota reset the same window has a new count, a
+  new `counted_since`, and a new announcement. `hold_full` is a level, not a
+  count: it is announced each time the tenant's share on a node goes from
+  having room to refusing, and again after a restart of a node whose share is
+  still full. Nothing is announced while lifecycle events are off, and turning
+  them on later does not announce a crossing the count already passed.
+- **In what order.** `suspended` and `resumed` carry the write's `revision`,
+  which rises with every suspension write of the tenant: keep the highest per
+  `subject` and ignore a lower one. The threshold events carry no `revision`;
+  they are facts about a count, not states.
+- A tenant's events are its own: a replay filtered by `tenant` re-emits them,
+  and its erase deletes their entities.
 
 `io.ankusa.instance.restored` carries `incarnation` (the fresh id later event
 ids are keyed with) and `restored_sequence` (the last `sequence` the restored

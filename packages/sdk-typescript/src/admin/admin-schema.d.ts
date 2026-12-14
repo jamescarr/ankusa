@@ -1205,6 +1205,15 @@ export interface components {
              * @enum {string}
              */
             on_exceed?: "reject" | "quarantine";
+            /**
+             * @description The share of a capped dimension, in percent, at which the tenant's
+             *     usage reads `warning` and, with lifecycle sinks configured, the
+             *     charge that first reaches it is announced as
+             *     `io.ankusa.tenant.quota_warning`; absent is 80 (and is not echoed
+             *     back).
+             * @example 80
+             */
+            warn_percent?: number;
         };
         /** @description A reset tenant quota count, and what it held. */
         QuotaReset: {
@@ -1301,8 +1310,11 @@ export interface components {
             hooks: components["schemas"]["UsageCount"] | null;
             /** @description `null` when the quota does not cap body bytes. */
             bytes: components["schemas"]["UsageCount"] | null;
-            /** @enum {string} */
-            state: "ok" | "exceeded";
+            /**
+             * @description `exceeded` once a capped dimension is at its cap; `warning` once one is at or past the quota's `warn_percent` (default 80) and none is at its cap; else `ok`.
+             * @enum {string}
+             */
+            state: "ok" | "warning" | "exceeded";
         };
         UsageCount: {
             limit: number;
@@ -1658,7 +1670,7 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description `400`. `invalid_rate_limit`: the body is not a JSON object, or not a limit — `rate` and `burst` are both required, `rate` is a number greater than 0, `burst` an integer of at least 1, the optional keys are in range (`burst_bytes` needs `bytes_per_second`; `max_body_bytes` is at most the instance's; `quota.on_exceed: quarantine` needs `wal.type` `disk` or `dual`), and unknown fields are refused. `message` says which. */
+        /** @description `400`. `invalid_rate_limit`: the body is not a JSON object, or not a limit — `rate` and `burst` are both required, `rate` is a number greater than 0, `burst` an integer of at least 1, the optional keys are in range (`burst_bytes` needs `bytes_per_second`; `max_body_bytes` is at most the instance's; `quota.on_exceed: quarantine` needs `wal.type` `disk` or `dual`; `quota.warn_percent` is an integer from 1 to 99), and unknown fields are refused. `message` says which. */
         InvalidRateLimit: {
             headers: {
                 [name: string]: unknown;

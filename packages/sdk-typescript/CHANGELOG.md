@@ -23,6 +23,9 @@ this project follows [Semantic Versioning](https://semver.org/).
   (`getTenantUsage`) and its `TenantUsage` result (`limit`, `quota` as
   `UsageQuota` with `UsageCount` per dimension, `queue`, `held` and
   `suspension`): one read of where a tenant stands on a node.
+- The generated admin types: `Quota` gains `warn_percent` (1 to 99, default
+  80), and `UsageQuota.state` gains `warning`: a capped dimension at or past
+  that share of its cap.
 - The generated admin types: `PUT` and `DELETE /v1/tenants/{tenant}/suspension`
   (`suspendTenant`, `resumeTenant`), with `SuspensionRequest` (`mode`:
   `reject` or `quarantine`, and an optional `reason`) and `Suspension` (the

@@ -233,6 +233,26 @@ most the last second's charges, in the tenant's favour. A fleet of N edge nodes
 counts N quotas; a quota under `rate_limits.scope: fleet` is refused at boot,
 and on an override, until the fleet store counts it too.
 
+### Telling the product: lifecycle events
+
+A control plane that tells a customer "you are at 80 % of your plan" need not
+poll. With [lifecycle sinks](asyncapi.md#lifecycle-events) configured, a node
+announces, with the tenant as the event's `subject`:
+
+- `io.ankusa.tenant.quota_warning`: the hook that first brings a capped
+  dimension to the quota's `warn_percent` (default 80) of its cap;
+- `io.ankusa.tenant.quota_exceeded`: the first hook past the quota;
+- `io.ankusa.tenant.hold_full`: the first hook the tenant's hold share
+  refuses since it last had room ([below](#how-much-is-held-and-for-how-long));
+- `io.ankusa.tenant.suspended` and `resumed` ([Suspending a
+  tenant](#suspending-a-tenant)).
+
+Each quota event is sent once per count and node, and carries the count's
+`counted_since`: dedupe on `subject`, `type` and `data.counted_since`, so the
+warning after a [reset](#billing-cycles-that-are-not-calendar-months) of the
+same window is a new one. The usage read says the same thing without the
+event: its `state` is `warning` from `warn_percent` on.
+
 ### Past the quota: refuse or hold
 
 One plan's hooks past the cap are refused; another's must not be lost. The
@@ -400,9 +420,10 @@ which can release a held hook (`400 invalid_suspension` otherwise).
 
 A `PUT` on a suspended tenant changes its mode or reason and keeps `since`.
 Every write, the lift included, carries a `revision` higher than the tenant's
-last (the write's time in milliseconds, or one more than the last when the
-clock has not moved past it), and is one synced batch with its audit row,
-`tenant.suspend` (with the mode and reason) or `tenant.resume`. Both routes
+last (the write's time in milliseconds, or one more than the last when the clock has not moved past it), and is one synced batch with its audit row,
+`tenant.suspend` (with the mode and reason) or `tenant.resume`, which with
+lifecycle sinks is the event `io.ankusa.tenant.suspended` or `resumed`
+carrying that `revision`. Both routes
 need `tenants:write` and `tenant:*`: a tenant's own token can neither suspend
 nor lift. `400 invalid_suspension` carries the reason in `message`
 (`mode must be one of reject, quarantine`, `reason must be a string of at most
@@ -443,7 +464,7 @@ curl http://127.0.0.1:4002/v1/tenants/acme/usage \
 | Key | What |
 | --- | --- |
 | `limit` | the limit in force, as `GET /v1/tenants/{tenant}/rate-limit` answers it without `tenant`; `{"rate":null,"burst":null,"source":"none"}` for an unlimited tenant |
-| `quota` | `null` when the limit has no quota. Otherwise the count in the current window: `window_start` and `resets_at` in UTC (`null` for `manual`), and for `hooks` and `bytes` each the `limit`, what is `used` and what is `remaining`, or `null` when the quota does not cap that dimension. `state` is `exceeded` once a capped dimension's `used` reaches its `limit`, else `ok`. `scope` is `node`: the count is this node's |
+| `quota` | `null` when the limit has no quota. Otherwise the count in the current window: `window_start` and `resets_at` in UTC (`null` for `manual`), and for `hooks` and `bytes` each the `limit`, what is `used` and what is `remaining`, or `null` when the quota does not cap that dimension. `state` is `exceeded` once a capped dimension's `used` reaches its `limit`, `warning` once one reaches the quota's `warn_percent` (default 80) of it, else `ok`. `scope` is `node`: the count is this node's |
 | `queue` | the hooks and bytes the tenant holds in the node's batchers now, counted when its limit sets `max_queue` or `max_queue_bytes` (zeros otherwise) |
 | `held` | what is held for the tenant in the pen's policy class, beside its share (`max_hooks`, `max_bytes`: the limit's `hold`, else the node's) |
 | `suspension` | `{"mode","reason","since"}`, or `null` when the tenant is not suspended |

@@ -3299,6 +3299,10 @@ defmodule AnkusaServer.ConfigTest do
            ~s(rate_limits.per_ip: unknown key "quota")},
           {"rate_limits: {default: {rate: 1, burst: 1, quota: {period: day, hooks: 1, on_exceed: hold}}}",
            ~s(rate_limits.default.quota.on_exceed: unknown value "hold"; expected one of reject, quarantine)},
+          {"rate_limits: {default: {rate: 1, burst: 1, quota: {period: day, hooks: 1, warn_percent: 0}}}",
+           "rate_limits.default.quota.warn_percent must be an integer from 1 to 99, got 0"},
+          {"rate_limits: {tenants: {acme: {rate: 1, burst: 1, quota: {period: day, hooks: 1, warn_percent: half}}}}",
+           ~s(rate_limits.tenants.acme.quota.warn_percent: expected an integer, got "half")},
           {"""
            wal: {type: none}
            rate_limits: {tenants: {acme: {rate: 1, burst: 1, quota: {period: day, hooks: 1, on_exceed: quarantine}}}}
@@ -3322,7 +3326,7 @@ defmodule AnkusaServer.ConfigTest do
         default: {rate: 5, burst: 5, quota: {period: day, hooks: 3, on_exceed: reject}}
         tenants:
           acme: {rate: 5, burst: 5, quota: {period: month, hooks: 100, on_exceed: quarantine}, hold: {max_hooks: 2}}
-          globex: {rate: 5, burst: 5, quota: {period: day, hooks: 3}}
+          globex: {rate: 5, burst: 5, quota: {period: day, hooks: 3, warn_percent: 90}}
       """)
 
     rate_limits = Config.load!(path: path, env: %{}).config.rate_limits
@@ -3335,7 +3339,7 @@ defmodule AnkusaServer.ConfigTest do
              on_exceed: :quarantine
            }
 
-    assert rate_limits.tenants["globex"].quota == %{period: :day, hooks: 3}
+    assert rate_limits.tenants["globex"].quota == %{period: :day, hooks: 3, warn_percent: 90}
   end
 
   test "a limit's hold maps to core's: integer keys and a number rate, on the default and a tenant" do

@@ -20,7 +20,8 @@ defmodule Ankusa.Audit do
   | `source.create`, `source.update`, `source.delete` | an API-managed source |
   | `rate_limit.put`, `rate_limit.delete` | a tenant's rate-limit override |
   | `quota.reset` | a tenant's quota count cleared (`POST /v1/tenants/{tenant}/quota/reset`; `Ankusa.Edge.Quota.reset/4`): `detail` has the `period` and the `hooks` and `bytes` it cleared; a count of nothing writes none |
-  | `tenant.suspend`, `tenant.resume` | a tenant's suspension set or changed, and lifted (`PUT`/`DELETE /v1/tenants/{tenant}/suspension`; `Ankusa.Tenant.Suspension`): `revision` is the write's (ADR 0007 §6), and `tenant.suspend`'s `detail` has the `mode` and `reason` |
+  | `tenant.suspend`, `tenant.resume` | a tenant's suspension set or changed, and lifted (`PUT`/`DELETE /v1/tenants/{tenant}/suspension`; `Ankusa.Tenant.Suspension`): `revision` is the write's (ADR 0007 §6), and `tenant.suspend`'s `detail` has the `mode` and `reason`; with lifecycle events on, the row is the event `io.ankusa.tenant.suspended` or `resumed` |
+  | `tenant.quota_warning`, `tenant.quota_exceeded`, `tenant.hold_full` | a tenant's quota reached its `warn_percent` or its cap, or its hold share refused a hook (`Ankusa.Edge.Quota`, ADR 0007 §9): written by the node itself (`system`), only with lifecycle events on, as the event of the same name; a quota row commits with the tenant's `q:` row, which records the crossing as announced |
   | `quarantine.purge` | held hooks deleted |
   | `replay.create`, `replay.update`, `replay.cancel` | a replay job |
   | `route.create`, `route.update`, `route.delete` | a route definition |

@@ -52,8 +52,19 @@ defmodule Ankusa.Edge.HoldTest do
     held
   end
 
+  # The share rows' counts; the `full` flag is a level kept in memory alone.
   defp shares(inst),
-    do: inst |> Quarantine.shares_table() |> :ets.tab2list() |> Enum.sort()
+    do:
+      inst
+      |> Quarantine.shares_table()
+      |> :ets.tab2list()
+      |> Enum.map(fn {t, h, b, _full} -> {t, h, b} end)
+      |> Enum.sort()
+
+  defp full_flag(inst, tenant) do
+    [{^tenant, _hooks, _bytes, full}] = :ets.lookup(Quarantine.shares_table(inst), tenant)
+    full
+  end
 
   # The share rows a fold of the `holds` family gives, and the summaries' sizes.
   defp folded(inst) do
@@ -66,7 +77,7 @@ defmodule Ankusa.Edge.HoldTest do
         {:cont, Map.update(acc, tenant, {1, size}, fn {h, b} -> {h + 1, b + size} end)}
       end)
 
-    by_tenant |> Enum.map(fn {t, {h, b}} -> {t, h, b, 0} end) |> Enum.sort()
+    by_tenant |> Enum.map(fn {t, {h, b}} -> {t, h, b} end) |> Enum.sort()
   end
 
   test "the keys put a tenant's holds in one range, oldest first, apart from its neighbours" do
@@ -340,6 +351,34 @@ defmodule Ankusa.Edge.HoldTest do
     :ok = Hold.released(inst, [{"acme", 5, acme_bytes * 2}, {"globex", 1, globex_bytes}])
     assert shares(inst) == []
     assert %{held_hooks: 0, held_bytes: 0, held_tenants: 0} = held!(inst)
+  end
+
+  test "the first refusal of a full share wins its flag, until a hold leaves the share" do
+    config = start_edge()
+    inst = config.instance
+    share = %{max_hooks: 1, max_bytes: 1_000_000}
+
+    assert :ok = Hold.put(inst, envelope("acme"), :quota_exceeded, share)
+    assert full_flag(inst, "acme") == 0
+
+    # The first refusal takes the flag from 0 to 1 (and announces); later ones see it taken.
+    assert :hold_full = Hold.put(inst, envelope("acme"), :quota_exceeded, share)
+    assert full_flag(inst, "acme") == 1
+    assert :hold_full = Hold.put(inst, envelope("acme"), :quota_exceeded, share)
+    assert full_flag(inst, "acme") == 1
+
+    # A hold that leaves gives the share room again: the next fill is a new one.
+    %{bytes: bytes} = Hold.held(inst, "acme")
+    :ok = Hold.released(inst, [{"acme", 1, bytes}])
+    assert :ok = Hold.put(inst, envelope("acme"), :quota_exceeded, share)
+    assert full_flag(inst, "acme") == 0
+    assert :hold_full = Hold.put(inst, envelope("acme"), :quota_exceeded, share)
+    assert full_flag(inst, "acme") == 1
+
+    # An announcement that could not be committed gives the flag back.
+    :ok = Hold.unflag(inst, "acme")
+    assert full_flag(inst, "acme") == 0
+    assert :ok = Hold.unflag(inst, "nobody")
   end
 
   test "a pen that is not running answers store_unavailable" do

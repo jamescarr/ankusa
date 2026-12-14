@@ -1139,11 +1139,21 @@ defmodule Ankusa.Admin.Router do
       resets_at: window_bound(usage.resets_at),
       hooks: hooks,
       bytes: bytes,
-      state: if(Enum.any?([hooks, bytes], &exhausted?/1), do: "exceeded", else: "ok")
+      state: usage_state(quota, usage, [hooks, bytes])
     }
   end
 
   defp usage_quota(_instance, _tenant, _no_quota), do: nil
+
+  # ADR 0007 §8: `exceeded` once a capped dimension is at its cap, `warning`
+  # once one is at or past `warn_percent`.
+  defp usage_state(quota, usage, counts) do
+    cond do
+      Enum.any?(counts, &exhausted?/1) -> "exceeded"
+      Quota.warning?(quota, usage.hooks, usage.bytes) -> "warning"
+      true -> "ok"
+    end
+  end
 
   defp usage_count(nil, _used), do: nil
   defp usage_count(limit, used), do: %{limit: limit, used: used, remaining: max(limit - used, 0)}

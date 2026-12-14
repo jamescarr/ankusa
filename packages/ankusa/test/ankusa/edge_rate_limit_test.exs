@@ -972,7 +972,11 @@ defmodule Ankusa.Edge.RateLimitTest do
           {%{default: limit.(%{period: :day, hooks: 0})},
            "rate_limits.default.quota.hooks must be an integer of at least 1, got 0"},
           {%{tenants: %{"acme" => limit.(%{period: :manual, bytes: 1.5})}},
-           "rate_limits.tenants.acme.quota.bytes must be an integer of at least 1, got 1.5"}
+           "rate_limits.tenants.acme.quota.bytes must be an integer of at least 1, got 1.5"},
+          {%{default: limit.(%{period: :day, hooks: 3, warn_percent: 0})},
+           "rate_limits.default.quota.warn_percent must be an integer from 1 to 99, got 0"},
+          {%{tenants: %{"acme" => limit.(%{period: :day, hooks: 3, warn_percent: 100})}},
+           "rate_limits.tenants.acme.quota.warn_percent must be an integer from 1 to 99, got 100"}
         ] do
       error =
         assert_raise ArgumentError, fn ->
@@ -989,8 +993,9 @@ defmodule Ankusa.Edge.RateLimitTest do
                    default:
                      limit.(%{period: :month, hooks: 100, bytes: 1_000, on_exceed: :reject}),
                    tenants: %{
-                     "acme" => limit.(%{period: :manual, bytes: 10}),
-                     "globex" => limit.(%{period: :day, hooks: 1, on_exceed: :quarantine})
+                     "acme" => limit.(%{period: :manual, bytes: 10, warn_percent: 1}),
+                     "globex" =>
+                       limit.(%{period: :day, hooks: 1, on_exceed: :quarantine, warn_percent: 99})
                    }
                  }
                )
@@ -1154,13 +1159,37 @@ defmodule Ankusa.Edge.RateLimitTest do
           {%{"period" => "day", "hooks" => 0},
            "quota.hooks must be an integer of at least 1, got 0"},
           {%{"period" => "month", "bytes" => 1.5},
-           "quota.bytes must be an integer of at least 1, got 1.5"}
+           "quota.bytes must be an integer of at least 1, got 1.5"},
+          {%{"period" => "day", "hooks" => 3, "warn_percent" => 100},
+           "quota.warn_percent must be an integer from 1 to 99, got 100"},
+          {%{"period" => "day", "hooks" => 3, "warn_percent" => "80"},
+           ~s(quota.warn_percent must be an integer from 1 to 99, got "80")}
         ] do
       assert {:error, :invalid, ^message} =
                RateLimiter.put_override(config.instance, "acme", Map.put(base, "quota", quota))
     end
 
     assert RateLimiter.effective(config.instance, "acme") == {@open, :default}
+  end
+
+  test "quota: an override's warn_percent is kept in the p: row and survives a restart" do
+    config = start_edge(%{})
+    quota = %{"period" => "day", "hooks" => 10, "warn_percent" => 50}
+
+    assert {:ok, %{quota: %{period: :day, hooks: 10, warn_percent: 50}}} =
+             RateLimiter.put_override(config.instance, "acme", %{
+               "rate" => 1,
+               "burst" => 1,
+               "quota" => quota
+             })
+
+    assert stored_json(config, Ankusa.Store.Keys.tenant_policy("acme")) == %{"quota" => quota}
+
+    stop_supervised!({Ankusa.Instance, config.instance})
+    start_supervised!({Ankusa.Instance, config})
+
+    assert {%{quota: %{period: :day, hooks: 10, warn_percent: 50}}, :override} =
+             RateLimiter.effective(config.instance, "acme")
   end
 
   test "quota: an override with a quota is refused under rate_limits.scope: fleet" do

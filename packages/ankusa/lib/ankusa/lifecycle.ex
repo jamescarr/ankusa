@@ -56,9 +56,14 @@ defmodule Ankusa.Lifecycle do
       `io.ankusa.route.{created,updated,deleted}`, `io.ankusa.tenant.deleted`
       (a tenant erase, `Ankusa.Tenant`, after the `deleted` event of each source and
       route it removed; its `data` is `{"tenant": <id>}` and its `subject` the tenant id),
-      or `io.ankusa.instance.restored` (below)
+      `io.ankusa.tenant.{suspended,resumed}` (`Ankusa.Tenant.Suspension`; the
+      event's `revision` is the write's), `io.ankusa.tenant.{quota_warning,
+      quota_exceeded,hold_full}` (a tenant's quota or hold share crossed a
+      threshold, `Ankusa.Edge.Quota`; ADR 0007 §9), or
+      `io.ankusa.instance.restored` (below)
     * `source` — `urn:ankusa:instance:<instance>`
-    * `subject` — the source id (`<tenant>.<name>`) or the route id
+    * `subject` — the source id (`<tenant>.<name>`), the route id, or the
+      tenant id (the `io.ankusa.tenant.*` events)
     * `time` — when the change committed (the row's time, not the publisher's)
     * `data` — the entity as the admin API shows it, redacted by
       `Ankusa.Admin.Redact`, as the change left it; for a deletion, as it was
@@ -193,6 +198,11 @@ defmodule Ankusa.Lifecycle do
   defp past("update"), do: "updated"
   defp past("delete"), do: "deleted"
   defp past("restore"), do: "restored"
+  defp past("suspend"), do: "suspended"
+  defp past("resume"), do: "resumed"
+
+  defp past(threshold) when threshold in ["quota_warning", "quota_exceeded", "hold_full"],
+    do: threshold
 
   @doc """
   The event of an audit row flagged for publication, as the `Ankusa.Envelope` a

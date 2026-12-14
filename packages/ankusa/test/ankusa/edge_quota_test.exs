@@ -39,6 +39,28 @@ defmodule Ankusa.Edge.QuotaTest do
     end
   end
 
+  defp eventually(fun, deadline \\ System.monotonic_time(:millisecond) + 5_000) do
+    cond do
+      fun.() ->
+        :ok
+
+      System.monotonic_time(:millisecond) > deadline ->
+        flunk("the condition was still false after the deadline")
+
+      true ->
+        Process.sleep(20)
+        eventually(fun, deadline)
+    end
+  end
+
+  # A window's bound as an event carries it: to the second.
+  defp iso(ms),
+    do:
+      ms
+      |> DateTime.from_unix!(:millisecond)
+      |> DateTime.truncate(:second)
+      |> DateTime.to_iso8601()
+
   defp audit_rows(inst, action) do
     {:ok, entries} = Audit.page(inst, 0, 10_000)
     for {_seq, {:ok, row}} <- entries, row.action == action, do: row
@@ -96,9 +118,10 @@ defmodule Ankusa.Edge.QuotaTest do
 
       assert %{hooks: 3, bytes: 30, period: :day} = Quota.usage(inst, "acme", @quota)
 
-      # Another tenant has a count of its own, and one refusal made one exceeded tenant.
+      # Another tenant has a count of its own; the third hook (80 % of 3 is 2.4)
+      # warned acme, and one refusal made one exceeded tenant.
       assert {:ok, _} = Quota.charge(inst, "globex", @quota, 10)
-      assert Quota.states(inst) == %{warning: 0, exceeded: 1, rows: 2}
+      assert Quota.states(inst) == %{warning: 1, exceeded: 1, rows: 2}
     end
 
     test "a bytes cap counts body bytes, and a manual quota asks for an hour", %{inst: inst} do
@@ -128,7 +151,47 @@ defmodule Ankusa.Edge.QuotaTest do
       assert Enum.count(results, &match?({:ok, _}, &1)) == 50
       assert Enum.count(results, &match?({:exceeded, _}, &1)) == 150
       assert %{hooks: 50, bytes: 50} = Quota.usage(inst, "acme", quota)
-      assert %{exceeded: 1} = Quota.states(inst)
+      # One charge of the 200 won each threshold.
+      assert %{warning: 1, exceeded: 1} = Quota.states(inst)
+    end
+
+    test "warn_percent sets where the warning is, on whichever dimension reaches it first",
+         %{inst: inst} do
+      hooks = %{period: :day, hooks: 10, warn_percent: 50}
+      for _ <- 1..4, do: {:ok, _} = Quota.charge(inst, "acme", hooks, 0)
+      assert %{warning: 0} = Quota.states(inst)
+      {:ok, _} = Quota.charge(inst, "acme", hooks, 0)
+      assert %{warning: 1} = Quota.states(inst)
+      for _ <- 1..3, do: {:ok, _} = Quota.charge(inst, "acme", hooks, 0)
+      assert %{warning: 1} = Quota.states(inst)
+
+      # A bytes cap at the default 80 %: the hooks are nowhere near theirs.
+      both = %{period: :month, hooks: 1_000, bytes: 100}
+      {:ok, _} = Quota.charge(inst, "globex", both, 79)
+      assert %{warning: 1} = Quota.states(inst)
+      {:ok, _} = Quota.charge(inst, "globex", both, 1)
+      assert %{warning: 2} = Quota.states(inst)
+
+      assert Quota.warning?(%{period: :day, hooks: 5}, 4, 0)
+      refute Quota.warning?(%{period: :day, hooks: 5}, 3, 1_000_000)
+      refute Quota.warning?(%{period: :day, bytes: 100, warn_percent: 99}, 1_000, 98)
+    end
+
+    test "with lifecycle events off a crossing is settled at once and stored", %{inst: inst} do
+      quota = %{period: :day, hooks: 2}
+      {:ok, _} = Quota.charge(inst, "acme", quota, 1)
+      {:ok, _} = Quota.charge(inst, "acme", quota, 1)
+      {:exceeded, _} = Quota.charge(inst, "acme", quota, 1)
+      :ok = Quota.flush(inst)
+
+      assert {{:day, _}, 2, 2, 1, 1, _since} = stored(inst, "acme")
+      assert audit_rows(inst, "tenant.quota_warning") == []
+      assert audit_rows(inst, "tenant.quota_exceeded") == []
+
+      restart_quota!(inst)
+      assert %{warning: 1, exceeded: 1} = Quota.states(inst)
+      {:exceeded, _} = Quota.charge(inst, "acme", quota, 1)
+      assert %{warning: 1, exceeded: 1} = Quota.states(inst)
     end
 
     test "a refund floors at zero, and the row it empties is gone", %{inst: inst} do
@@ -185,8 +248,8 @@ defmodule Ankusa.Edge.QuotaTest do
 
       assert Quota.usage(inst, "acme", quota) == before
       assert %{hooks: 2, bytes: 14, counted_since: ^since} = before
-      assert {{:day, _}, 2, 14, 0, 1, ^since} = stored(inst, "acme")
-      assert %{exceeded: 1, rows: 1} = Quota.states(inst)
+      assert {{:day, _}, 2, 14, 1, 1, ^since} = stored(inst, "acme")
+      assert %{warning: 1, exceeded: 1, rows: 1} = Quota.states(inst)
 
       # The loaded refusal is the window's first: a later one counts nobody again.
       {:exceeded, _} = Quota.charge(inst, "acme", quota, 7)
@@ -322,6 +385,98 @@ defmodule Ankusa.Edge.QuotaTest do
       :ok = Quota.flush(inst)
       assert stored(inst, "acme") == nil
       assert {{:day, _}, 1, 1, 0, 0, _} = stored(inst, "globex")
+    end
+  end
+
+  describe "with lifecycle events on" do
+    setup do
+      config = test_config(lifecycle: %{sinks: [{Ankusa.Sink.Log, []}]})
+      put_config(config)
+      start_store!(config.instance)
+      start_supervised!({Quota, instance: config.instance})
+      %{inst: config.instance}
+    end
+
+    test "a crossing is announced by its audit row, in the batch that stores its flag",
+         %{inst: inst} do
+      quota = %{period: :day, hooks: 5, on_exceed: :quarantine}
+      for _ <- 1..4, do: {:ok, _} = Quota.charge(inst, "acme", quota, 3)
+      since = Quota.usage(inst, "acme", quota).counted_since
+      :ok = eventually(fn -> audit_rows(inst, "tenant.quota_warning") != [] end)
+
+      # No checkpoint ran: the row the event's batch wrote is the stored one.
+      assert {{:day, _}, 4, 12, 1, 0, ^since} = stored(inst, "acme")
+      assert [row] = audit_rows(inst, "tenant.quota_warning")
+      assert %{tenant: "acme", resource: "acme", actor: "system", publish: true} = row
+      {:ok, entity} = Audit.entity(inst, row.seq)
+
+      assert entity == %{
+               "tenant" => "acme",
+               "period" => "day",
+               "window_start" => iso(Quota.window(:day, since).started_at),
+               "resets_at" => iso(Quota.window(:day, since).resets_at),
+               "counted_since" =>
+                 since |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601(),
+               "hooks" => %{"limit" => 5, "used" => 4},
+               "bytes" => nil,
+               "warn_percent" => 80,
+               "on_exceed" => "quarantine"
+             }
+
+      {:ok, _} = Quota.charge(inst, "acme", quota, 3)
+      {:exceeded, _} = Quota.charge(inst, "acme", quota, 3)
+      {:exceeded, _} = Quota.charge(inst, "acme", quota, 3)
+      :ok = eventually(fn -> audit_rows(inst, "tenant.quota_exceeded") != [] end)
+      :ok = Quota.flush(inst)
+
+      assert [_one] = audit_rows(inst, "tenant.quota_warning")
+      assert [exceeded] = audit_rows(inst, "tenant.quota_exceeded")
+      assert {:ok, %{"hooks" => %{"limit" => 5, "used" => 5}}} = Audit.entity(inst, exceeded.seq)
+      assert {{:day, _}, 5, 15, 1, 1, ^since} = stored(inst, "acme")
+    end
+
+    @tag :capture_log
+    test "a crossing whose announcement fails is not stored, and the next charge raises it again",
+         %{inst: inst} do
+      quota = %{period: :day, hooks: 5}
+      for _ <- 1..3, do: {:ok, _} = Quota.charge(inst, "acme", quota, 1)
+      :ok = stop_supervised({Audit, inst})
+
+      {:ok, _} = Quota.charge(inst, "acme", quota, 1)
+      assert %{warning: 1} = Quota.states(inst)
+      :ok = Quota.flush(inst)
+      assert {{:day, _}, 4, 4, 0, 0, _} = stored(inst, "acme")
+
+      # Undone a second later: the flag and the state's count.
+      :ok = eventually(fn -> Quota.states(inst).warning == 0 end)
+      start_supervised!({Audit, instance: inst})
+
+      {:ok, _} = Quota.charge(inst, "acme", quota, 1)
+      :ok = eventually(fn -> audit_rows(inst, "tenant.quota_warning") != [] end)
+      assert [%{tenant: "acme"}] = audit_rows(inst, "tenant.quota_warning")
+      assert {{:day, _}, 5, 5, 1, 0, _} = stored(inst, "acme")
+      assert %{warning: 1} = Quota.states(inst)
+    end
+
+    test "a crossing detected but not settled when the process is killed is raised again",
+         %{inst: inst} do
+      quota = %{period: :day, hooks: 5}
+      for _ <- 1..3, do: {:ok, _} = Quota.charge(inst, "acme", quota, 1)
+      :ok = Quota.flush(inst)
+
+      # The process cannot hear of the crossing before it dies.
+      pid = Ankusa.whereis(inst, :quota)
+      :ok = :sys.suspend(pid)
+      {:ok, _} = Quota.charge(inst, "acme", quota, 1)
+      Process.exit(pid, :kill)
+      restart_quota!(inst)
+
+      # The last checkpoint knew 3 hooks and no warning.
+      assert %{hooks: 3} = Quota.usage(inst, "acme", quota)
+      assert %{warning: 0} = Quota.states(inst)
+      {:ok, _} = Quota.charge(inst, "acme", quota, 1)
+      :ok = eventually(fn -> audit_rows(inst, "tenant.quota_warning") != [] end)
+      assert [_one] = audit_rows(inst, "tenant.quota_warning")
     end
   end
 
