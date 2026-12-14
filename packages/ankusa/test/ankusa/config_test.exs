@@ -298,7 +298,7 @@ defmodule Ankusa.ConfigTest do
             {%{tenants: %{"acme" => [rate: 1, burst: 1]}},
              "rate_limits.tenants.acme must be a map with :rate and :burst and, optionally, " <>
                ":bytes_per_second, :burst_bytes, :max_body_bytes, :max_queue, :max_queue_bytes, " <>
-               ":quota, got [rate: 1, burst: 1]"},
+               ":quota, :hold, got [rate: 1, burst: 1]"},
             {%{tenants: %{"bad.tenant" => %{rate: 1, burst: 1}}},
              "rate_limits.tenants: tenant id \"bad.tenant\" must match [A-Za-z0-9_-]{1,64}"},
             {%{tenants: []}, "rate_limits.tenants must be a map of tenant id to limit, got []"}

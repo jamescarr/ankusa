@@ -140,8 +140,9 @@ defmodule AnkusaServer.Config do
   @fleet_keys ~w(store timeout_ms pending_ttl_ms breaker_window_ms breaker_min_calls breaker_failure_rate breaker_open_ms)
   @fleet_store_keys ~w(type url namespace pool_size)
   @fleet_store_types ~w(redis)
-  @rate_limit_keys ~w(rate burst bytes_per_second burst_bytes max_body_bytes max_queue max_queue_bytes quota)
+  @rate_limit_keys ~w(rate burst bytes_per_second burst_bytes max_body_bytes max_queue max_queue_bytes quota hold)
   @quota_keys ~w(period hooks bytes)
+  @hold_keys ~w(max_hooks max_bytes days rate burst)
   @quota_periods ~w(day month manual)
   @hook_limit_keys ~w(rate burst)
   @rate_limit_sources_keys ~w(default)
@@ -1161,7 +1162,7 @@ defmodule AnkusaServer.Config do
   end
 
   # A tenant's (or the default) limit: `rate` and `burst`, plus any of the
-  # optional byte, body and queue keys, and a period quota.
+  # optional byte, body and queue keys, a period quota and a hold share.
   defp rate_limit!(value, path) do
     limit = section!(value, @rate_limit_keys, path)
 
@@ -1172,6 +1173,27 @@ defmodule AnkusaServer.Config do
     |> put_key(:max_queue, int_opt(limit, "max_queue", path))
     |> put_key(:max_queue_bytes, int_opt(limit, "max_queue_bytes", path))
     |> put_key(:quota, quota_opt(limit, path))
+    |> put_key(:hold, hold_opt(limit, path))
+  end
+
+  # `hold` (ADR 0007 §1): types only, every key optional. The ranges are
+  # core's, so `check-config` and an embedded boot print the same message.
+  defp hold_opt(limit, path) do
+    case limit["hold"] do
+      nil ->
+        nil
+
+      value ->
+        path = path ++ ["hold"]
+        hold = section!(value, @hold_keys, path)
+
+        %{}
+        |> put_key(:max_hooks, int_opt(hold, "max_hooks", path))
+        |> put_key(:max_bytes, int_opt(hold, "max_bytes", path))
+        |> put_key(:days, int_opt(hold, "days", path))
+        |> put_key(:rate, number_opt(hold, "rate", path))
+        |> put_key(:burst, int_opt(hold, "burst", path))
+    end
   end
 
   # `quota` (ADR 0007 §1): types only. A missing `period`, a quota with neither

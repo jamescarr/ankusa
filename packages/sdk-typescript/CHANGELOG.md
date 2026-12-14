@@ -16,6 +16,9 @@ this project follows [Semantic Versioning](https://semver.org/).
 - The generated admin types: `RateLimit` and `TenantRateLimit` gain `quota`
   (`Quota`: `period` of `day`, `month` or `manual`, and `hooks` and/or
   `bytes`), a tenant's period quota.
+- The generated admin types: `RateLimit` and `TenantRateLimit` gain `hold`
+  (`Hold`: `max_hooks`, `max_bytes`, `days`, `rate` and `burst`, each
+  optional), a tenant's share of the quarantine pen's policy class.
 - The generated admin types: `resetTenantQuota`
   (`POST /v1/tenants/{tenant}/quota/reset`) and its `QuotaReset` result
   (`tenant`, `reset`, and the `previous` count's `hooks` and `bytes`); `Error`

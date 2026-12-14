@@ -26,6 +26,11 @@ own ([`docs/releasing.md`](../../docs/releasing.md)).
   of `rate_limits`: a reload that changes its numbers applies with no restart
   and keeps the counts already made. `config-examples/reference.yml` documents
   it.
+- `hold` on a tenant limit (`rate_limits.default`, `rate_limits.tenants.<id>`):
+  `{max_hooks, max_bytes, days, rate, burst}`, each optional, the tenant's
+  share of the quarantine pen's policy class; a key left out is the node's
+  `quarantine.*` value (ADR 0007 §1). A bad one fails `check-config` naming
+  `rate_limits.<…>.hold`. `config-examples/reference.yml` documents it.
 
 ## [0.8.0] - 2026-12-04
 

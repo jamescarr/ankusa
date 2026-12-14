@@ -13,6 +13,17 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 
 ### Added
 
+- **`hold` on a tenant limit: the share, the write bucket and the hold period,
+  per tenant** (ADR 0007 §1, §7). `rate_limits.default`,
+  `rate_limits.tenants.<t>` and `PUT /v1/tenants/{tenant}/rate-limit` take
+  `hold: %{max_hooks, max_bytes, days, rate, burst}` (in JSON `{"hold":
+  {"max_hooks": 2, "days": 7}}`), each key optional and checked with ADR
+  0007's messages at boot and as `400 invalid_rate_limit`. New
+  `Ankusa.Edge.RateLimiter.hold_share/2` merges the effective limit's `hold`
+  over the node's `quarantine.hold_max_hooks`, `hold_max_bytes`,
+  `retention_days`, `hold_rate` and `hold_burst`: the share a hold of the
+  tenant is given. An override's `hold` is stored with its quota in the
+  `p:<tenant>` row, never in its `r:` row. Nothing at ingest holds a hook yet.
 - **`POST /v1/tenants/{tenant}/quota/reset`: reset a tenant's quota count**
   (ADR 0007 §3, §8). Clears the count in the current window of the quota the
   tenant's effective limit carries and answers

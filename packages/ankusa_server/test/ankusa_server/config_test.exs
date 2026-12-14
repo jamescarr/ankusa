@@ -3308,6 +3308,66 @@ defmodule AnkusaServer.ConfigTest do
     end
   end
 
+  test "a limit's hold maps to core's: integer keys and a number rate, on the default and a tenant" do
+    path =
+      tmp_config("""
+      rate_limits:
+        default: {rate: 5, burst: 5, hold: {max_hooks: 5}}
+        tenants:
+          acme: {rate: 100, burst: 200, hold: {max_hooks: "1000", max_bytes: 1000000, days: 30, rate: 2.5, burst: 7}}
+          globex: {rate: 10, burst: 10, hold: {days: "${GLOBEX_DAYS}"}, quota: {period: day, hooks: 3}}
+          initech: {rate: 10, burst: 10, hold: null}
+          umbrella: {rate: 10, burst: 10, hold: {}}
+      """)
+
+    rate_limits = Config.load!(path: path, env: %{"GLOBEX_DAYS" => "7"}).config.rate_limits
+
+    assert rate_limits.default == %{rate: 5, burst: 5, hold: %{max_hooks: 5}}
+
+    assert rate_limits.tenants == %{
+             "acme" => %{
+               rate: 100,
+               burst: 200,
+               hold: %{max_hooks: 1000, max_bytes: 1_000_000, days: 30, rate: 2.5, burst: 7}
+             },
+             "globex" => %{
+               rate: 10,
+               burst: 10,
+               hold: %{days: 7},
+               quota: %{period: :day, hooks: 3}
+             },
+             "initech" => %{rate: 10, burst: 10},
+             "umbrella" => %{rate: 10, burst: 10, hold: %{}}
+           }
+  end
+
+  test "a bad hold names rate_limits.<…>.hold, and core's ranges come back as core's message" do
+    for {yaml, message} <- [
+          {"rate_limits: {default: {rate: 1, burst: 1, hold: 5}}",
+           "rate_limits.default.hold: expected a mapping, got 5"},
+          {"rate_limits: {default: {rate: 1, burst: 1, hold: {max: 3}}}",
+           ~s(rate_limits.default.hold: unknown key "max")},
+          {"rate_limits: {tenants: {acme: {rate: 1, burst: 1, hold: {days: week}}}}",
+           ~s(rate_limits.tenants.acme.hold.days: expected an integer, got "week")},
+          {"rate_limits: {tenants: {acme: {rate: 1, burst: 1, hold: {max_bytes: 1.5}}}}",
+           "rate_limits.tenants.acme.hold.max_bytes: expected an integer, got 1.5"},
+          {"rate_limits: {default: {rate: 1, burst: 1, hold: {rate: fast}}}",
+           ~s(rate_limits.default.hold.rate: expected a number, got "fast")},
+          {"rate_limits: {per_ip: {rate: 1, burst: 1, hold: {max_hooks: 1}}}",
+           ~s(rate_limits.per_ip: unknown key "hold")},
+          {"rate_limits: {default: {rate: 1, burst: 1, hold: {days: 0}}}",
+           "rate_limits.default.hold.days must be an integer from 1 to 365, got 0"},
+          {"rate_limits: {tenants: {acme: {rate: 1, burst: 1, hold: {rate: 0}}}}",
+           "rate_limits.tenants.acme.hold.rate must be a positive number, got 0"},
+          {"rate_limits: {default: {rate: 1, burst: 1, hold: {burst: 0}}}",
+           "rate_limits.default.hold.burst must be an integer of at least 1, got 0"}
+        ] do
+      path = tmp_config(yaml <> "\n")
+      error = assert_raise ConfigError, fn -> Config.load!(path: path, env: %{}) end
+      assert error.message == message
+    end
+  end
+
   test "sources.default: absent keeps core's 100 MB/s, null switches the ceiling off" do
     absent = tmp_config("rate_limits: {per_ip: {rate: 1, burst: 1}}\n")
 

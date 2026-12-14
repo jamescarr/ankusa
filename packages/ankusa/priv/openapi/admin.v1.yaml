@@ -2183,8 +2183,10 @@ components:
         either). `quota` is a period quota on top of the rate (ADR 0007): past
         it a verified hook is `429 quota_exceeded`; under
         `rate_limits.scope: fleet` a limit with a quota is
-        `400 invalid_rate_limit`. A limit replaces the one below it whole: keys
-        left out are unset, not inherited.
+        `400 invalid_rate_limit`. `hold` is the tenant's share of the quarantine
+        pen's policy class, the hooks held for it; a key it leaves out is the
+        node's `quarantine.*` value. A limit replaces the one below it whole:
+        keys left out are unset, not inherited.
       required: [rate, burst]
       additionalProperties: false
       properties:
@@ -2218,6 +2220,44 @@ components:
           example: 67108864
         quota:
           $ref: '#/components/schemas/Quota'
+        hold:
+          $ref: '#/components/schemas/Hold'
+    Hold:
+      type: object
+      description: |
+        The tenant's share of the quarantine pen's policy class (ADR 0007 §1,
+        §5): verified hooks held for it on this node. Every key is optional; one
+        left out is the node's (`quarantine.hold_max_hooks`,
+        `quarantine.hold_max_bytes`, `quarantine.retention_days`,
+        `quarantine.hold_rate`, `quarantine.hold_burst`).
+      additionalProperties: false
+      properties:
+        max_hooks:
+          type: integer
+          minimum: 1
+          description: The most hooks held for the tenant at once.
+          example: 1000
+        max_bytes:
+          type: integer
+          minimum: 1
+          description: The most bytes held for the tenant at once.
+          example: 67108864
+        days:
+          type: integer
+          minimum: 1
+          maximum: 365
+          description: How long a held hook is kept before it expires.
+          example: 30
+        rate:
+          type: number
+          exclusiveMinimum: 0
+          description: Holds the tenant may write per second, after its burst.
+          example: 20
+        burst:
+          type: integer
+          minimum: 1
+          description: Holds the tenant may write back to back.
+          example: 100
     Quota:
       type: object
       description: |
@@ -2319,6 +2359,8 @@ components:
           minimum: 1
         quota:
           $ref: '#/components/schemas/Quota'
+        hold:
+          $ref: '#/components/schemas/Hold'
         source:
           type: string
           enum: [override, config, default, none]

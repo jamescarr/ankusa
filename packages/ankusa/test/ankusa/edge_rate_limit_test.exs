@@ -1154,6 +1154,240 @@ defmodule Ankusa.Edge.RateLimitTest do
              RateLimiter.put_override(config.instance, "acme", %{"rate" => 1, "burst" => 1})
   end
 
+  # ── HLD-3: a hold share on a tenant limit (ADR 0007 §1, §7) ─────────────────
+
+  @node_share %{max_hooks: 10_000, max_bytes: 67_108_864, days: 14, rate: 20, burst: 100}
+
+  @full_hold %{max_hooks: 5, max_bytes: 1_000, days: 30, rate: 2.5, burst: 7}
+  @json_full_hold %{
+    "max_hooks" => 5,
+    "max_bytes" => 1_000,
+    "days" => 30,
+    "rate" => 2.5,
+    "burst" => 7
+  }
+
+  # Each bad hold, and the message ADR 0007 §1 gives it after the limit's name.
+  @bad_holds [
+    {[1], "hold must be a map, got [1]"},
+    {%{"max_hooks" => 1, "per" => 1}, ~s(hold: unknown field "per")},
+    {%{"max_hooks" => 0}, "hold.max_hooks must be an integer of at least 1, got 0"},
+    {%{"max_bytes" => 1.5}, "hold.max_bytes must be an integer of at least 1, got 1.5"},
+    {%{"days" => 0}, "hold.days must be an integer from 1 to 365, got 0"},
+    {%{"days" => 366}, "hold.days must be an integer from 1 to 365, got 366"},
+    {%{"days" => 1.5}, "hold.days must be an integer from 1 to 365, got 1.5"},
+    {%{"rate" => 0}, "hold.rate must be a positive number, got 0"},
+    {%{"rate" => "fast"}, ~s(hold.rate must be a positive number, got "fast")},
+    {%{"burst" => 0}, "hold.burst must be an integer of at least 1, got 0"}
+  ]
+
+  defp atom_hold(hold) when is_map(hold),
+    do: Map.new(hold, fn {key, value} -> {String.to_atom(key), value} end)
+
+  defp atom_hold(hold), do: hold
+
+  test "hold: every key, on a config limit and an override, and hold_share merges it over the node's values" do
+    config =
+      start_edge(
+        %{
+          tenants: %{
+            "acme" => %{rate: 1, burst: 1, hold: @full_hold},
+            "partial-co" => %{rate: 1, burst: 1, hold: %{days: 3}},
+            "empty-co" => %{rate: 1, burst: 1, hold: %{}},
+            "plain-co" => %{rate: 1, burst: 1}
+          }
+        },
+        @demo,
+        quarantine: %{
+          retention_days: 9,
+          hold_max_hooks: 40,
+          hold_max_bytes: 4_000,
+          hold_rate: 4,
+          hold_burst: 8
+        }
+      )
+
+    inst = config.instance
+    node = %{max_hooks: 40, max_bytes: 4_000, days: 9, rate: 4, burst: 8}
+
+    assert RateLimiter.hold_share(inst, "acme") == @full_hold
+    assert RateLimiter.hold_share(inst, "partial-co") == %{node | days: 3}
+    assert RateLimiter.hold_share(inst, "empty-co") == node
+    assert RateLimiter.hold_share(inst, "plain-co") == node
+    assert RateLimiter.hold_share(inst, "nobody") == node
+
+    assert {:ok, %{rate: 1, burst: 1, hold: @full_hold}} =
+             RateLimiter.put_override(inst, "globex", %{
+               "rate" => 1,
+               "burst" => 1,
+               "hold" => @json_full_hold
+             })
+
+    assert RateLimiter.hold_share(inst, "globex") == @full_hold
+
+    # An override replaces the limit whole: one without a hold is the node's.
+    assert {:ok, _} = RateLimiter.put_override(inst, "acme", %{"rate" => 1, "burst" => 1})
+    assert RateLimiter.hold_share(inst, "acme") == node
+  end
+
+  test "hold: a tenant with no limit at all gets the node's defaults" do
+    config = test_config()
+    put_config(config)
+    start_store!(config)
+    start_limiter(config)
+
+    assert RateLimiter.effective(config.instance, "acme") == {nil, :none}
+    assert RateLimiter.hold_share(config.instance, "acme") == @node_share
+  end
+
+  test "hold: a config limit's hold is checked at boot with ADR 0007's messages" do
+    for {hold, message} <- @bad_holds,
+        {rate_limits, name} <- [
+          {%{default: %{rate: 1, burst: 1, hold: atom_hold(hold)}}, "rate_limits.default"},
+          {%{tenants: %{"acme" => %{rate: 1, burst: 1, hold: atom_hold(hold)}}},
+           "rate_limits.tenants.acme"}
+        ] do
+      error =
+        assert_raise ArgumentError, fn ->
+          RateLimiter.validate_config!(Ankusa.Config.new(rate_limits: rate_limits))
+        end
+
+      assert error.message == "#{name}.#{message}"
+    end
+
+    assert :ok =
+             RateLimiter.validate_config!(
+               Ankusa.Config.new(
+                 rate_limits: %{
+                   default: %{rate: 1, burst: 1, hold: @full_hold},
+                   tenants: %{"acme" => %{rate: 1, burst: 1, hold: %{days: 365, rate: 0.5}}}
+                 }
+               )
+             )
+  end
+
+  test "hold: a bad hold in an override is refused with ADR 0007's messages and changes nothing" do
+    config = start_edge(%{})
+    base = %{"rate" => 1, "burst" => 1}
+
+    for {hold, message} <- @bad_holds do
+      assert {:error, :invalid, ^message} =
+               RateLimiter.put_override(config.instance, "acme", Map.put(base, "hold", hold))
+    end
+
+    assert RateLimiter.effective(config.instance, "acme") == {@open, :default}
+    assert RateLimiter.hold_share(config.instance, "acme") == @node_share
+  end
+
+  test "hold: it joins the quota in the p: row, the r: row keeps 0.8's rate keys, and a delete removes both" do
+    config = start_edge(%{})
+    inst = config.instance
+    rate = %{"rate" => 5, "burst" => 5, "max_queue" => 3}
+    hold = %{"max_hooks" => 2, "days" => 7}
+
+    assert {:ok, _} = RateLimiter.put_override(inst, "acme", Map.put(rate, "hold", hold))
+    assert stored_json(config, Ankusa.Store.Keys.rate_limit("acme")) == rate
+    assert stored_json(config, Ankusa.Store.Keys.tenant_policy("acme")) == %{"hold" => hold}
+
+    with_quota = Map.merge(rate, %{"hold" => hold, "quota" => @json_quota})
+    assert {:ok, _} = RateLimiter.put_override(inst, "acme", with_quota)
+
+    rate_row = stored_json(config, Ankusa.Store.Keys.rate_limit("acme"))
+    assert rate_row == rate
+    assert Enum.all?(Map.keys(rate_row), &(&1 in @rate_keys_0_8))
+
+    assert stored_json(config, Ankusa.Store.Keys.tenant_policy("acme")) == %{
+             "hold" => hold,
+             "quota" => @json_quota
+           }
+
+    # Neither: no p: row.
+    assert {:ok, _} = RateLimiter.put_override(inst, "acme", rate)
+    assert stored_json(config, Ankusa.Store.Keys.tenant_policy("acme")) == :not_found
+
+    assert {:ok, _} = RateLimiter.put_override(inst, "acme", Map.put(rate, "hold", hold))
+    assert RateLimiter.delete_override(inst, "acme") == :ok
+    assert stored_json(config, Ankusa.Store.Keys.rate_limit("acme")) == :not_found
+    assert stored_json(config, Ankusa.Store.Keys.tenant_policy("acme")) == :not_found
+  end
+
+  test "hold: an override's hold, and so its share, survive a restart" do
+    config = start_edge(%{})
+    inst = config.instance
+
+    assert {:ok, limit} =
+             RateLimiter.put_override(inst, "acme", %{
+               "rate" => 10,
+               "burst" => 10,
+               "hold" => %{"max_hooks" => 2, "days" => 7}
+             })
+
+    assert limit == %{rate: 10, burst: 10, hold: %{max_hooks: 2, days: 7}}
+
+    stop_supervised!({Ankusa.Instance, inst})
+    start_supervised!({Ankusa.Instance, config})
+
+    assert RateLimiter.effective(inst, "acme") == {limit, :override}
+    assert RateLimiter.hold_share(inst, "acme") == %{@node_share | max_hooks: 2, days: 7}
+  end
+
+  test "hold: a stored hold this release cannot take is skipped, and the rate keys still apply" do
+    config = test_config()
+    put_config(config)
+    inst = config.instance
+    start_store!(config)
+
+    :ok =
+      Ankusa.Store.write(
+        inst,
+        [
+          {:put, :default, Ankusa.Store.Keys.rate_limit("acme"),
+           JSON.encode!(%{"rate" => 5, "burst" => 5})},
+          {:put, :default, Ankusa.Store.Keys.tenant_policy("acme"),
+           JSON.encode!(%{"hold" => %{"days" => 0}})}
+        ],
+        sync: true
+      )
+
+    log = ExUnit.CaptureLog.capture_log(fn -> start_limiter(config) end)
+
+    assert log =~
+             ~s(skipping persisted quota for tenant "acme": ) <>
+               "hold.days must be an integer from 1 to 365, got 0"
+
+    assert RateLimiter.effective(inst, "acme") == {%{rate: 5, burst: 5}, :override}
+    assert RateLimiter.hold_share(inst, "acme") == @node_share
+  end
+
+  test "hold: a hold is allowed under rate_limits.scope: fleet" do
+    hold = %{max_hooks: 2}
+
+    assert :ok =
+             RateLimiter.validate_config!(
+               Ankusa.Config.new(
+                 fleet: %{store: {Ankusa.Edge.RateLimitTest, []}},
+                 rate_limits: %{scope: :fleet, default: %{rate: 1, burst: 1, hold: hold}}
+               )
+             )
+
+    config =
+      test_config(
+        fleet: %{store: {Ankusa.Edge.RateLimitTest, []}},
+        rate_limits: %{scope: :fleet}
+      )
+
+    put_config(config)
+    start_store!(config)
+    start_limiter(config)
+
+    assert {:ok, %{hold: ^hold}} =
+             RateLimiter.put_override(config.instance, "acme", %{
+               "rate" => 1,
+               "burst" => 1,
+               "hold" => %{"max_hooks" => 2}
+             })
+  end
+
   describe "the bucket sweep (PERF-1)" do
     # Expired rows (a TAT in the past is a full bucket) in the shard each key
     # hashes to, as the limiter itself would have left them.

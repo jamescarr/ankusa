@@ -47,6 +47,12 @@ defmodule Ankusa.Edge.RateLimiter do
       past it the hook is `429 quota_exceeded`. A config limit and an override
       may carry one (in JSON, `{"period": "day", "hooks": 3}`), but not under
       `rate_limits.scope: :fleet`.
+    * `hold` — the tenant's share of the quarantine pen's policy class (ADR
+      0007 §1, §5): `%{max_hooks: pos_integer, max_bytes: pos_integer, days:
+      1..365, rate: number, burst: pos_integer}`, each optional. A key left out
+      is the node's (`quarantine.hold_max_hooks`, `hold_max_bytes`,
+      `retention_days`, `hold_rate`, `hold_burst`); `hold_share/2` merges the
+      two, and is what a hold of the tenant is given (`Ankusa.Edge.Hold`).
 
   Limits come from three places, in precedence order (the first one found
   applies *whole*; its keys do not merge with the next's):
@@ -54,8 +60,8 @@ defmodule Ankusa.Edge.RateLimiter do
     1. a runtime override set through the admin API (`PUT
        /v1/tenants/:tenant/rate-limit`), persisted to this node's `Ankusa.Store`
        and node-local, exactly like `Ankusa.SourceStore.Persistent`'s sources.
-       Its rate keys are `r:<tenant>` and its quota `p:<tenant>` (ADR 0007
-       §7), so a release that predates quotas still reads the rate keys;
+       Its rate keys are `r:<tenant>` and its quota and hold `p:<tenant>` (ADR
+       0007 §7), so a release that predates quotas still reads the rate keys;
     2. `rate_limits.tenants[tenant]`;
     3. `rate_limits.default`.
 
@@ -118,7 +124,26 @@ defmodule Ankusa.Edge.RateLimiter do
           optional(:max_body_bytes) => pos_integer(),
           optional(:max_queue) => pos_integer(),
           optional(:max_queue_bytes) => pos_integer(),
-          optional(:quota) => Ankusa.Edge.Quota.quota()
+          optional(:quota) => Ankusa.Edge.Quota.quota(),
+          optional(:hold) => hold()
+        }
+
+  @typedoc "A limit's `hold` (ADR 0007 §1): each key optional, the node's when absent."
+  @type hold :: %{
+          optional(:max_hooks) => pos_integer(),
+          optional(:max_bytes) => pos_integer(),
+          optional(:days) => 1..365,
+          optional(:rate) => number(),
+          optional(:burst) => pos_integer()
+        }
+
+  @typedoc "What `hold_share/2` answers: a `hold` with every key filled in."
+  @type hold_share :: %{
+          max_hooks: pos_integer(),
+          max_bytes: pos_integer(),
+          days: 1..365,
+          rate: number(),
+          burst: pos_integer()
         }
   @type source :: :override | :config | :default
   @type denied :: {:error, {:rate_limited, pos_integer()}}
@@ -130,15 +155,17 @@ defmodule Ankusa.Edge.RateLimiter do
 
   # What an override stores beside its rate keys, in `p:<tenant>` (ADR 0007 §7):
   # `r:<tenant>` keeps exactly the keys a release without quotas parses.
-  @policy_keys [:quota]
+  @policy_keys [:quota, :hold]
   @limit_keys [:rate, :burst | @optional_keys] ++ @policy_keys
 
   @quota_keys [:period, :hooks, :bytes]
   @quota_periods [:day, :month, :manual]
+  @hold_keys [:max_hooks, :max_bytes, :days, :rate, :burst]
 
-  # JSON's names for them: a quota from the admin API never mints an atom.
+  # JSON's names for them: a quota or hold from the admin API never mints an atom.
   @quota_key_names Map.new(@quota_keys, &{Atom.to_string(&1), &1})
   @quota_period_names Map.new(@quota_periods, &{Atom.to_string(&1), &1})
+  @hold_key_names Map.new(@hold_keys, &{Atom.to_string(&1), &1})
 
   # The per-IP table's ceiling: addresses hash into this many buckets.
   @ip_buckets 1_048_576
@@ -311,6 +338,7 @@ defmodule Ankusa.Edge.RateLimiter do
       with :ok <- check_values(limit.rate, limit.burst),
            :ok <- check_optional(limit, config.max_body_bytes),
            :ok <- check_quota(limit),
+           :ok <- check_hold(limit),
            :ok <- check_scope(limit, config.rate_limits.scope) do
         :ok
       else
@@ -472,6 +500,37 @@ defmodule Ankusa.Edge.RateLimiter do
 
   defp check_quota(_limit), do: :ok
 
+  # A limit's hold (ADR 0007 §1): atom keys, each optional, so `%{}` is a hold
+  # of the node's values. One set of messages for the boot and the admin API.
+  defp check_hold(%{hold: hold}) when is_map(hold) do
+    case hold |> Map.keys() |> Enum.reject(&(&1 in @hold_keys)) |> Enum.sort() do
+      [] -> Enum.find_value(@hold_keys, :ok, &hold_error(&1, hold))
+      [key | _] -> {:error, "hold: unknown field #{field_name(key)}"}
+    end
+  end
+
+  defp check_hold(%{hold: hold}), do: {:error, "hold must be a map, got #{inspect(hold)}"}
+  defp check_hold(_limit), do: :ok
+
+  defp hold_error(key, hold) do
+    case Map.fetch(hold, key) do
+      {:ok, value} ->
+        unless hold_value?(key, value),
+          do: {:error, "hold.#{key} #{hold_rule(key)}, got #{inspect(value)}"}
+
+      :error ->
+        nil
+    end
+  end
+
+  defp hold_value?(:days, value), do: is_integer(value) and value >= 1 and value <= 365
+  defp hold_value?(:rate, value), do: is_number(value) and value > 0
+  defp hold_value?(_key, value), do: is_integer(value) and value >= 1
+
+  defp hold_rule(:days), do: "must be an integer from 1 to 365"
+  defp hold_rule(:rate), do: "must be a positive number"
+  defp hold_rule(_key), do: "must be an integer of at least 1"
+
   # Each node counts its own quota; a fleet has none until the fleet store
   # counts it (FLT-2).
   defp check_scope(%{quota: _}, :fleet),
@@ -520,11 +579,12 @@ defmodule Ankusa.Edge.RateLimiter do
 
   @doc """
   Parse a limit from JSON-shaped attrs (`%{"rate" => …, "burst" => …}` plus any
-  of the optional keys and `quota`, atom keys accepted). `rate` and `burst` are
-  required; neither is inferred. `max_body_bytes` is the instance's, the
-  ceiling a tenant's `max_body_bytes` may not pass. A JSON quota
-  (`%{"period" => "day", "hooks" => 3}`) becomes the config's shape
-  (`%{period: :day, hooks: 3}`), checked with ADR 0007 §1's messages.
+  of the optional keys, `quota` and `hold`, atom keys accepted). `rate` and
+  `burst` are required; neither is inferred. `max_body_bytes` is the
+  instance's, the ceiling a tenant's `max_body_bytes` may not pass. A JSON
+  quota (`%{"period" => "day", "hooks" => 3}`) and hold (`%{"max_hooks" =>
+  2}`) become the config's shape (`%{period: :day, hooks: 3}`, `%{max_hooks:
+  2}`), checked with ADR 0007 §1's messages.
   """
   @spec parse_limit(term(), pos_integer()) :: {:ok, limit()} | {:error, :invalid, String.t()}
   def parse_limit(attrs, max_body_bytes) when is_map(attrs) do
@@ -538,9 +598,14 @@ defmodule Ankusa.Edge.RateLimiter do
          {:ok, rate} <- fetch_key(attrs, "rate"),
          {:ok, burst} <- fetch_key(attrs, "burst"),
          :ok <- check_values(rate, burst),
-         limit = %{rate: rate, burst: burst} |> with_optional(attrs) |> with_quota(attrs),
+         limit =
+           %{rate: rate, burst: burst}
+           |> with_optional(attrs)
+           |> with_quota(attrs)
+           |> with_hold(attrs),
          :ok <- check_optional(limit, max_body_bytes),
-         :ok <- check_quota(limit) do
+         :ok <- check_quota(limit),
+         :ok <- check_hold(limit) do
       {:ok, limit}
     else
       {:error, message} -> {:error, :invalid, message}
@@ -565,12 +630,24 @@ defmodule Ankusa.Edge.RateLimiter do
   # it came, so `check_quota/1` names it in its message.
   defp quota_from_json(quota) when is_map(quota) do
     Map.new(quota, fn {key, value} ->
-      key = if is_binary(key), do: Map.get(@quota_key_names, key, key), else: key
+      key = json_key(key, @quota_key_names)
       {key, if(key == :period, do: period_from_json(value), else: value)}
     end)
   end
 
   defp quota_from_json(quota), do: quota
+
+  defp with_hold(limit, %{"hold" => hold}), do: Map.put(limit, :hold, hold_from_json(hold))
+  defp with_hold(limit, _attrs), do: limit
+
+  # Atom keys; an unknown name is left for `check_hold/1` to name.
+  defp hold_from_json(hold) when is_map(hold),
+    do: Map.new(hold, fn {key, value} -> {json_key(key, @hold_key_names), value} end)
+
+  defp hold_from_json(hold), do: hold
+
+  defp json_key(key, names) when is_binary(key), do: Map.get(names, key, key)
+  defp json_key(key, _names), do: key
 
   defp period_from_json(period) when is_binary(period),
     do: Map.get(@quota_period_names, period, period)
@@ -611,6 +688,32 @@ defmodule Ankusa.Edge.RateLimiter do
           :error when default == nil -> {nil, :none}
           :error -> {default, :default}
         end
+    end
+  end
+
+  @doc """
+  The share a hold of `tenant_id` is given on this node (ADR 0007 §1, §5): the
+  effective limit's `hold` over the node's `quarantine.hold_max_hooks`,
+  `quarantine.hold_max_bytes`, `quarantine.retention_days` (as `days`),
+  `quarantine.hold_rate` and `quarantine.hold_burst`. A tenant with no limit,
+  or a limit with no `hold`, gets the node's five. Reads this node's tables
+  and config only; what `Ankusa.Edge.Hold.put/4` takes as its `share`.
+  """
+  @spec hold_share(atom(), String.t()) :: hold_share()
+  def hold_share(instance, tenant_id) do
+    %{quarantine: quarantine} = Ankusa.config(instance)
+
+    node = %{
+      max_hooks: quarantine.hold_max_hooks,
+      max_bytes: quarantine.hold_max_bytes,
+      days: quarantine.retention_days,
+      rate: quarantine.hold_rate,
+      burst: quarantine.hold_burst
+    }
+
+    case effective(instance, tenant_id) do
+      {%{hold: hold}, _source} -> Map.merge(node, hold)
+      _no_hold -> node
     end
   end
 
@@ -1058,8 +1161,8 @@ defmodule Ankusa.Edge.RateLimiter do
   # Two keys per override, in the same synced batch as its audit row, so a
   # `PUT` answers "stored": the rate keys in `r:<tenant>`, the only keys a
   # release that predates quotas reads (its parser refuses an unknown one and
-  # would drop the whole override), and the quota in `p:<tenant>`, deleted when
-  # the limit has none (ADR 0007 §7).
+  # would drop the whole override), and the quota and hold in `p:<tenant>`,
+  # deleted when the limit has neither (ADR 0007 §7).
   defp persist_put(instance, context, tenant_id, before, limit) do
     {policy, rate} = Map.split(limit, @policy_keys)
 
@@ -1085,7 +1188,7 @@ defmodule Ankusa.Edge.RateLimiter do
     do: {:put, :default, Keys.tenant_policy(tenant_id), JSON.encode!(limit_detail(policy))}
 
   # The limit as JSON-shaped attrs: what is stored, audited and re-read. A
-  # quota's keys and period are strings too.
+  # quota's and a hold's keys, and a quota's period, are strings too.
   defp limit_detail(limit),
     do: Map.new(limit, fn {key, value} -> {Atom.to_string(key), detail_value(value)} end)
 
@@ -1177,10 +1280,10 @@ defmodule Ankusa.Edge.RateLimiter do
     end
   end
 
-  # The `p:` row's keys over the `r:` row's. A quota this node cannot take (a
-  # row that is not a JSON object, a value this release does not know, a quota
-  # under `rate_limits.scope: :fleet`) is skipped with a warning and the rate
-  # keys still apply: they are a whole override on their own.
+  # The `p:` row's keys over the `r:` row's. A quota or hold this node cannot
+  # take (a row that is not a JSON object, a value this release does not know, a
+  # quota under `rate_limits.scope: :fleet`) is skipped with a warning and the
+  # rate keys still apply: they are a whole override on their own.
   defp with_policy(limit, _attrs, {:ok, policy}, _tenant, _config) when policy == %{},
     do: limit
 

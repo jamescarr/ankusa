@@ -501,7 +501,15 @@ The always-on tests cover:
   no `r:` row is skipped at boot with a warning, and one this release cannot
   take is skipped while the rate keys still apply; a bad JSON quota answers
   ADR 0007's message; and an override with a quota is refused under
-  `rate_limits.scope: fleet`.
+  `rate_limits.scope: fleet`. Its `hold: …` cases: every key of a `hold` on a
+  configured limit and on an override, and `RateLimiter.hold_share/2` merging
+  it over the node's `quarantine.*` values (the node's alone for a tenant with
+  no limit or no `hold`); every malformed hold refusing the boot and the
+  override with ADR 0007's message; the `p:` row holding the hold beside the
+  quota while the `r:` row keeps 0.8's rate keys; the hold and its share
+  surviving a restart; a stored hold this release cannot take skipped while
+  the rate keys still apply; and a hold allowed under `rate_limits.scope:
+  fleet`.
   `edge_fleet_test.exs` gives the charge back to a hook the fleet's dedupe
   claim refuses (a duplicate, or a key in flight on another node).
   The quota counter (`edge_quota_test.exs`): UTC day and month windows across a
@@ -1893,7 +1901,13 @@ the pen's policy class directly: a share of two hooks answers
 `ok, ok, hold_full`, the class's counts equal a fold of its keys while the
 verification class's stay at 0, a restart keeps them, another tenant's hold is
 admitted, and each class's ceiling, set below one hook, refuses its own and
-admits the other's.
+admits the other's. `hold_limit` puts a `hold` on an override through the
+admin router: the `PUT` is `200` and a later `GET` shows it,
+`RateLimiter.hold_share/2` merges it over the node's values (and is the
+node's five for a tenant without an override), the pen takes that share (two
+holds, then `hold_full`), a hold of 0 days is `400` with ADR 0007's message,
+the `r:` row holds only `burst` and `rate` and the `p:` row only `hold`, and a
+restart keeps the hold and the share.
 
 CI runs the gate as three jobs in `ci.yml` (a fourth, `bench-gateway`, has a scope
 output of its own: [below](#the-gateways-budgets-mise-run-benchgateway)), and
