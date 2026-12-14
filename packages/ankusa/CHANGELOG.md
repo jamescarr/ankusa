@@ -13,6 +13,25 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 
 ### Added
 
+- **Release held hooks with a replay job; expire them after the tenant's hold
+  period** (ADR 0007 §5, ADR 0008 §2). `POST /v1/replays` with `kind:
+  quarantine` takes `class` (`verification`, the default, whose job filter is
+  unchanged, or `policy`) and, for `policy`, `reason` (`quota_exceeded` or
+  `suspended`); a `reason` without `class: policy`, or an unknown `class`, is
+  `400 invalid_filter`. A policy-class job releases the hooks held for tenants
+  without verifying them again: it claims each page, commits each hold as a
+  hook routed by its current source, with its original `id`, `dedupe_key` and
+  `event_type` and the job's id as `replay_id`, and gives it back to its
+  tenant's share. A hold whose source is gone stays held and counts as
+  skipped; one no sink selects, and a duplicate, leave the pen as skipped.
+  New `Ankusa.Edge.Hold.envelope/2` and `Ankusa.Edge.Hold.expire/1`: the pen's
+  hourly retention now also deletes each tenant's holds older than its
+  `hold.days` (the node's `quarantine.retention_days` where its limit sets
+  none), except what a live policy-class job can reach, in synced batches of
+  1 000 with a `quarantine.retention` audit row naming the class and the
+  tenant. `Ankusa.Replay.live_floor/4` takes the class, so a policy-class job
+  no longer holds back the verification class's retention, nor the other way
+  round. `[:ankusa, :quarantine, :pruned]` carries `:class`.
 - **List and purge held hooks; a tenant erase removes them** (ADR 0007 §5,
   ADR 0008 §1). `GET` and `DELETE /v1/quarantine` take `class`
   (`verification`, the default, so every existing caller sees what it saw, or

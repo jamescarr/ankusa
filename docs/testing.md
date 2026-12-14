@@ -1915,7 +1915,15 @@ takes the older one, gives its bytes back to the share and the class, and
 writes one `quarantine.purge` row naming the class; a purge whose caller is
 killed while the pen holds its request leaves the shares and the class's
 counts equal to a fold of the holds; and after the tenant is erased its holds
-range is empty and its neighbour's hold is intact.
+range is empty and its neighbour's hold is intact. `hold_release` releases
+holds through the admin router: a tenant on `hooks: 3` a day with three hooks
+delivered and two held is released by `POST /v1/replays` with
+`"class": "policy"` (`202`, then `done` with `moved: 2`), the sink has five
+deliveries, the two released ones with their own ids and the job's id as
+`replay_id`, the tenant's share is empty, its usage is still 3, and a
+verification-class entry beside them is untouched; a hold older than its
+tenant's `hold.days` goes with one `quarantine.retention` row from
+`Hold.expire/1`, and one a live policy-class job can still reach stays.
 
 CI runs the gate as three jobs in `ci.yml` (a fourth, `bench-gateway`, has a scope
 output of its own: [below](#the-gateways-budgets-mise-run-benchgateway)), and

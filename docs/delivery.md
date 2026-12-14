@@ -1661,10 +1661,14 @@ command again with the same `--job-id` to reach it. Started again with the same
 exits `0` when every node is `done`, `1` otherwise, and prints the totals
 either way. `--filter` takes `tenant`,
 `source_id`, `id`, `error_class`, `sink`, `since`, `until` (and `from`, `to`,
-`sinks=0+2` for an `archive` job); `--kind`, `--rate`, `--max-lag-ms`, `--token`
+`sinks=0+2` for an `archive` job; `class` and `reason` for a `quarantine` job);
+`--kind`, `--rate`, `--max-lag-ms`, `--token`
 (default `ANKUSA_ADMIN_TOKEN`) and `--cacertfile` as in the admin API. The
-token needs `replays:write`, `dlq:write` and the tenants of the filter (or
-`tenant:*`). The fleet drill is `examples/fleet-e2e/run.sh --replay-drill`
+token needs `replays:write`, `dlq:write` (`quarantine:write` for a
+`quarantine` job) and the tenants of the filter (or `tenant:*`). A tenant's
+held hooks are per node too, so their release is one job per node:
+`--kind quarantine --filter class=policy,tenant=<t>`
+([Quarantine](#quarantine)). The fleet drill is `examples/fleet-e2e/run.sh --replay-drill`
 ([testing](testing.md#fleet-end-to-end-compose-nightly)).
 
 ### Retention and the DLQ ceilings
@@ -1803,7 +1807,7 @@ suspension with `mode: quarantine` are what will.
 | | Policy class |
 | --- | --- |
 | Cap | per tenant its limit's `hold.max_hooks` and `hold.max_bytes`, and the write bucket (`hold.burst`, `hold.rate`), each the node's `quarantine.hold_*` where the limit sets none ([Rate limits](configuration.md#rate-limits)); for the node `quarantine.hold_total_bytes` and 500 of the pen's 1 000 waiting writes. The share table has one row per tenant that holds something, rebuilt at boot by one fold of the class's keys; a bucket row is one per tenant that held something lately |
-| Sweep | a share row goes when its tenant holds nothing; a tenant's bucket row is deleted once it is full again (every 60 s, with the sources'); a hold leaves the waiting count when the pen has answered it, so a caller that gave up or died leaves nothing counted |
+| Sweep | hourly, with the verification class's retention: a tenant's holds older than its limit's `hold.days` (the node's `quarantine.retention_days` where the limit sets none), except what a live `class: policy` release can still reach; a share row goes when its tenant holds nothing; a tenant's bucket row is deleted once it is full again (every 60 s, with the sources'); a hold leaves the waiting count when the pen has answered it, so a caller that gave up or died leaves nothing counted |
 | Metric | `ankusa_quarantine_held_hooks`, `ankusa_quarantine_held_bytes`, `ankusa_quarantine_held_tenants`, read from the pen's counters and the share table's size, never a scan; `ankusa_quarantine_hold_total_bytes` is the ceiling they are compared with; `ankusa_quarantine_pending` counts both classes' waiting writes |
 | Refusal | a full share, an empty bucket, a full class or 500 waiting holds refuses the hold and spends nothing; the hook gets its reason's answer (`429 quota_exceeded` or `403 tenant_suspended`) |
 
@@ -1864,6 +1868,39 @@ claimed. Filters (`source_id`, `id`, `since`/`until` on
 touches hooks quarantined at or before its creation. The job runs in the
 Replayer, so it needs the `:dispatch` and `:edge` roles on the node that holds
 the pen.
+
+**Release held hooks** with the same job and `"class": "policy"`, once the
+tenant's plan allows them:
+
+```sh
+curl -XPOST localhost:4002/v1/replays -d '{"kind":"quarantine","class":"policy","tenant":"acme"}'
+```
+
+A held hook verified when it arrived, so nothing is verified again, and a
+secret rotated since does not strand it. The hook's current source decides its
+sinks, filters and lanes; the hook keeps its `id`, `dedupe_key` and
+`event_type`; it is committed with its pen deletes and the job's cursor in one
+synced batch, and every delivery carries the job's id as `replay_id`. The
+tenant's share and the class's count get the hook back, and a release charges
+nothing against the tenant's quota. A hook whose source is gone stays held and
+counts as `skipped`; one no sink selects, and a duplicate of a hook already
+accepted, leave the pen and count as `skipped`, and so does a hold another
+release has claimed. The job takes `tenant`, `reason` (`quota_exceeded` or
+`suspended`), `source_id`, `id` and `since`/`until`, and like every
+`quarantine` job touches only what was held at or before its creation. A
+`reason` without `"class": "policy"` is `400 invalid_filter`.
+
+**Expiry.** Every hour, after the verification class's retention sweep, the
+pen deletes the holds older than their tenant's hold period: its limit's
+`hold.days` as the limit is now, or `quarantine.retention_days` where it sets
+none. A hold a live `class: policy` job can still reach (received at or after
+the earliest `since` of one; a job with no `since` reaches everything) stays,
+and so does everything while the Replayer cannot say. The deletes go in synced
+batches of at most 1 000 holds of one tenant, each with a
+`quarantine.retention` audit row whose detail says `"class": "policy"` and
+names the tenant, and each gives its holds back to the tenant's share before
+the pen answers. A claimed hold is left for its release. From Elixir:
+`Ankusa.Edge.Hold.expire/1`.
 
 **Purge** what will never verify with `DELETE /v1/quarantine` — the same
 filters plus `limit` (default 1000, at most 10 000 per call), oldest first.

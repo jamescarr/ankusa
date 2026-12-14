@@ -4,7 +4,9 @@ defmodule Ankusa.Dispatch.Replayer do
 
   A job (`Ankusa.Replay`) re-sends either dead rows (`kind: :dlq`) or archived
   hooks (`kind: :archive`), or releases hooks held in the quarantine pen that
-  now pass verification (`kind: :quarantine`), or re-emits lifecycle events from
+  now pass verification (`kind: :quarantine`) or that were held for their tenant
+  (`kind: :quarantine`, `class: :policy`, released without verifying them
+  again), or re-emits lifecycle events from
   the audit trail (`kind: :lifecycle`; those go to the lifecycle sinks through
   `Ankusa.Lifecycle.Publisher`, and the job moves its cursor when the publisher
   reports a page delivered). It never bulk-flips rows: once
@@ -42,7 +44,7 @@ defmodule Ankusa.Dispatch.Replayer do
     Verifier
   }
 
-  alias Ankusa.Edge.Quarantine
+  alias Ankusa.Edge.{Hold, Quarantine}
   alias Ankusa.Lifecycle.Publisher
   alias Ankusa.Queue
   alias Ankusa.Queue.{Archive, Deliveries}
@@ -584,6 +586,52 @@ defmodule Ankusa.Dispatch.Replayer do
   # back), given up for the rest, or, when the writer exited under the batch
   # and nobody saw its outcome, handed to the pen to reconcile. A step that
   # crashes leaves them to the pen too: it reconciles a claimant that exited.
+  #
+  # The first clause is the policy class (ADR 0007 §5): hooks that verified and
+  # were held for their tenant. They are paged tenant by tenant up to the job's
+  # `upto`, claimed as above, and committed without verifying them again: the
+  # hook's current source decides its sinks, filters and lanes, and the hook
+  # keeps its id, dedupe key and event type. Settling a moved hold gives it
+  # back to its tenant's share and to the class's counts.
+  defp step(state, %{kind: :quarantine, filter: %{class: :policy}} = job, n) do
+    instance = state.instance
+
+    filter =
+      job.filter
+      |> Map.take([:reason, :source_id, :id, :since])
+      |> Map.put(:until, job.upto)
+
+    with {:ok, hits, last, exhausted?, scanned} <-
+           Hold.page(
+             instance,
+             Map.get(job.filter, :tenants),
+             filter,
+             job.cursor,
+             n,
+             @max_scan_per_tick
+           ),
+         {:ok, claimed} <- claim_page(instance, :policy, hits) do
+      page = %{
+        class: :policy,
+        last: last,
+        exhausted?: exhausted?,
+        scanned: scanned,
+        unclaimed: length(hits) - length(claimed)
+      }
+
+      case hold_page(instance, claimed, job.id) do
+        {:ok, entries, ops, moved_keys, kept_keys, skipped} ->
+          release_claimed(state, job, page, {entries, ops, moved_keys, kept_keys, skipped})
+
+        {:error, reason} ->
+          Quarantine.unclaim(instance, Enum.map(claimed, &elem(&1, 0)))
+          {:error, state, job, reason}
+      end
+    else
+      {:error, reason} -> {:error, state, job, reason}
+    end
+  end
+
   defp step(state, %{kind: :quarantine} = job, n) do
     instance = state.instance
     {first, upper} = Quarantine.range(Map.get(job.filter, :since), job.upto)
@@ -591,8 +639,9 @@ defmodule Ankusa.Dispatch.Replayer do
 
     with {:ok, hits, last, exhausted?, scanned} <-
            Quarantine.page(instance, {lower, upper}, job.filter, n, @max_scan_per_tick),
-         {:ok, claimed} <- claim_page(instance, hits) do
+         {:ok, claimed} <- claim_page(instance, :verification, hits) do
       page = %{
+        class: :verification,
         last: last,
         exhausted?: exhausted?,
         scanned: scanned,
@@ -982,10 +1031,10 @@ defmodule Ankusa.Dispatch.Replayer do
   # The page's hits this step won a claim on (`Quarantine.claim/3`), in page
   # order. A page that would pass the pen's claim cap fails, and the tick
   # retries it.
-  defp claim_page(instance, hits) do
+  defp claim_page(instance, class, hits) do
     sized = for {key, summary} <- hits, do: {key, Map.get(summary, :size, 0)}
 
-    with {:ok, won} <- Quarantine.claim(instance, :verification, sized) do
+    with {:ok, won} <- Quarantine.claim(instance, class, sized) do
       won = MapSet.new(won, &elem(&1, 0))
       {:ok, Enum.filter(hits, fn {key, _summary} -> MapSet.member?(won, key) end)}
     end
@@ -1012,7 +1061,7 @@ defmodule Ankusa.Dispatch.Replayer do
 
     case commit_release(instance, job, entries, ops, page.exhausted?) do
       {:ok, moved, duplicates} ->
-        Quarantine.settle(instance, :verification, moved_keys)
+        Quarantine.settle(instance, page.class, moved_keys)
         Quarantine.unclaim(instance, kept_keys)
         job = %{job | moved: job.moved + moved, skipped: job.skipped + duplicates}
 
@@ -1078,6 +1127,62 @@ defmodule Ankusa.Dispatch.Replayer do
                  {:error, :unsupported_envelope_version}
                ] ->
             {:cont, {entries, ops, moved, [key | kept], skipped + 1}}
+
+          {:error, reason} ->
+            {:halt, {:error, reason}}
+        end
+      end)
+
+    case result do
+      {:error, reason} ->
+        {:error, reason}
+
+      {entries, ops, moved, kept, skipped} ->
+        {:ok, Enum.reverse(entries), ops, moved, kept, skipped}
+    end
+  end
+
+  # Each claimed hold's envelope, as `release_page/3` builds a verification
+  # entry's but with no verifier: the hold verified when it arrived. A hold
+  # whose source is gone, or whose envelope is gone or unreadable, stays held
+  # and is skipped; one no sink of its source selects leaves the pen, skipped.
+  # A store error, or a source store that cannot answer, fails the page.
+  defp hold_page(instance, hits, replay_id) do
+    result =
+      Enum.reduce_while(hits, {[], [], [], [], 0}, fn {key, _summary} = hit,
+                                                      {entries, ops, moved, kept, skipped} ->
+        with {:ok, env} <- Hold.envelope(instance, hit),
+             {:ok, source} <- SourceStore.fetch(instance, env.source_id) do
+          r = Routing.resolve(instance, source, env, dedupe: false, telemetry: false)
+
+          if r.selected == [] do
+            {:cont,
+             {entries, Quarantine.delete_ops(key) ++ ops, [key | moved], kept, skipped + 1}}
+          else
+            entry = %{
+              envelope: %{env | seq: nil},
+              sinks: source.sinks,
+              lanes: r.lanes,
+              selected: r.selected,
+              dedupe_ttl_ms: source.dedupe && source.dedupe.ttl_ms,
+              replay_id: replay_id
+            }
+
+            {:cont,
+             {[entry | entries], Quarantine.delete_ops(key) ++ ops, [key | moved], kept, skipped}}
+          end
+        else
+          held
+          when held in [
+                 :error,
+                 {:error, :not_found},
+                 {:error, :undecodable},
+                 {:error, :unsupported_envelope_version}
+               ] ->
+            {:cont, {entries, ops, moved, [key | kept], skipped + 1}}
+
+          {:error, :unavailable} ->
+            {:halt, {:error, :source_store_unavailable}}
 
           {:error, reason} ->
             {:halt, {:error, reason}}

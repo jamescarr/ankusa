@@ -596,6 +596,106 @@ defmodule Ankusa.Edge.HoldTest do
 
       assert {:ok, %{holds: 0, hold_bytes: 0}} = Hold.purge_tenant(inst, "acme")
     end
+
+    test "envelope/2 reads a hold's envelope back, and one that is gone is :not_found" do
+      config = start_edge()
+      inst = config.instance
+      [env] = hold_all(inst, [{"acme", :quota_exceeded}])
+      {:ok, [hit], _, true, 1} = Hold.page(inst, ["acme"], %{}, nil, 10, 100)
+
+      assert {:ok, read} = Hold.envelope(inst, hit)
+
+      assert {read.id, read.tenant_id, read.source_id, read.received_at, read.body} ==
+               {env.id, "acme", "demo", env.received_at, env.body}
+
+      assert {:ok, %{deleted: 1}} = Hold.purge(inst, %{}, 10)
+      assert {:error, :not_found} = Hold.envelope(inst, hit)
+    end
+
+    test "expire/1 deletes each tenant's holds past its own hold period, audited" do
+      config =
+        start_edge(
+          rate_limits: %{
+            default: %{rate: 1_000, burst: 1_000},
+            tenants: %{"week" => %{rate: 1_000, burst: 1_000, hold: %{days: 7}}}
+          }
+        )
+
+      inst = config.instance
+      now = System.system_time(:millisecond)
+      day = 86_400_000
+
+      # `week` keeps its holds 7 days, `globex` the node's 14.
+      [_week_old] = hold_all(inst, [{"week", :quota_exceeded}], now - 8 * day)
+      [week_new] = hold_all(inst, [{"week", :quota_exceeded}], now - 6 * day)
+      [_globex_old] = hold_all(inst, [{"globex", :suspended}], now - 15 * day)
+      [globex_new] = hold_all(inst, [{"globex", :suspended}], now - 8 * day)
+
+      ref = make_ref()
+      me = self()
+
+      :telemetry.attach(
+        "hold-expiry-#{inspect(ref)}",
+        [:ankusa, :quarantine, :pruned],
+        fn _event, measurements, meta, _ -> send(me, {:pruned, measurements, meta.class}) end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach("hold-expiry-#{inspect(ref)}") end)
+
+      assert {:ok, %{deleted: 2, bytes: bytes}} = Hold.expire(inst)
+      assert {:ok, left} = Hold.recent(inst, 10)
+      assert Enum.sort(ids(left)) == Enum.sort([week_new.id, globex_new.id])
+      assert shares(inst) == folded(inst)
+      assert %{held_hooks: 2} = held!(inst)
+
+      assert {:ok, %{entries: rows}} = Ankusa.Audit.list(inst, action: "quarantine.retention")
+
+      assert rows
+             |> Enum.map(&{&1.tenant, &1.detail["tenant"], &1.detail["class"]})
+             |> Enum.sort() ==
+               [{"globex", "globex", "policy"}, {"week", "week", "policy"}]
+
+      assert rows |> Enum.map(& &1.detail["bytes"]) |> Enum.sum() == bytes
+      assert_receive {:pruned, %{count: 1}, :policy}
+      assert_receive {:pruned, %{count: 1}, :policy}
+
+      # Nothing more is past its period.
+      assert {:ok, %{deleted: 0, bytes: 0}} = Hold.expire(inst)
+    end
+
+    test "expire/1 deletes at most 1 000 holds a batch, and leaves one a release has claimed" do
+      config = start_edge()
+      inst = config.instance
+      hold_all(inst, List.duplicate({"acme", :quota_exceeded}, 1_001))
+      {:ok, [{key, summary}], _, _, _} = Hold.page(inst, ["acme"], %{}, nil, 1, 10)
+      parent = self()
+
+      claimant =
+        spawn(fn ->
+          send(parent, {:claimed, Quarantine.claim(inst, :policy, [{key, summary.size}])})
+
+          receive do
+            :unclaim ->
+              :ok = Quarantine.unclaim(inst, [key])
+              send(parent, :unclaimed)
+          end
+        end)
+
+      assert_receive {:claimed, {:ok, [_]}}
+
+      assert {:ok, %{deleted: 1_000}} = Hold.expire(inst)
+      assert {:ok, %{entries: rows}} = Ankusa.Audit.list(inst, action: "quarantine.retention")
+      assert rows |> Enum.map(& &1.detail["deleted"]) |> Enum.sort() == [1, 999]
+      assert {:ok, [{^key, _}], _, true, 1} = Hold.page(inst, ["acme"], %{}, nil, 10, 100)
+      assert %{hooks: 1} = Hold.held(inst, "acme")
+
+      send(claimant, :unclaim)
+      assert_receive :unclaimed
+      assert {:ok, %{deleted: 1}} = Hold.expire(inst)
+      assert shares(inst) == []
+      assert %{held_hooks: 0, held_bytes: 0, claims: 0} = held!(inst)
+    end
   end
 
   defp counter(inst, key),

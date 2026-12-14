@@ -301,6 +301,29 @@ share. The share is per node, like the pen. Holding itself arrives with the
 quota's `on_exceed: quarantine`; the keys, their checks and the `400` messages
 are in [`configuration.md#rate-limits`](configuration.md#rate-limits).
 
+### Releasing what was held
+
+When the tenant upgrades, or its quota resets, the control plane releases what
+was held for it with one replay job per edge node:
+
+```sh
+curl -XPOST localhost:4002/v1/replays \
+  -d '{"kind":"quarantine","class":"policy","tenant":"acme"}'
+# in a fleet: docker-entrypoint replay --nodes … --kind quarantine --filter class=policy,tenant=acme
+```
+
+The hooks are delivered with their original ids and the job's id as
+`replay_id`, paced like every replay so live traffic keeps its capacity. They
+verified when they arrived, so they are not verified again (a secret rotated
+since cannot strand them), and a release charges nothing against the quota:
+the tenant's usage is what it was. The tenant's share of the pen is free again
+once they leave. `reason` (`quota_exceeded` or `suspended`) releases only one
+kind of hold. A hook whose source was deleted meanwhile stays held, and what
+nobody releases is deleted once it is older than the tenant's `hold.days`
+(audited as `quarantine.retention`), except what a running release can still
+reach. The job's API and its counters are in
+[`delivery.md#quarantine`](delivery.md#quarantine).
+
 ## Routes are owned by a tenant and bound to a source
 
 With route management on (`routes.enabled`), the route that admitted a request

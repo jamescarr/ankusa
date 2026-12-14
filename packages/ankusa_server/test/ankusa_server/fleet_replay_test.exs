@@ -431,6 +431,25 @@ defmodule AnkusaServer.FleetReplayTest do
       assert job_id == options.job_id
     end
 
+    test "a release of held hooks carries the class and the reason" do
+      assert {:ok, options} =
+               FleetReplay.parse_args([
+                 "--nodes",
+                 "a",
+                 "--kind",
+                 "quarantine",
+                 "--filter",
+                 "class=policy,tenant=acme,reason=quota_exceeded"
+               ])
+
+      assert %{
+               "kind" => "quarantine",
+               "class" => "policy",
+               "tenant" => "acme",
+               "reason" => "quota_exceeded"
+             } = options.body
+    end
+
     test "a bad command line is a message, never a job" do
       for {args, message} <- [
             {[], "--nodes is required"},

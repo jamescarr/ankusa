@@ -1672,7 +1672,9 @@ of at most 1 000 entries and a `next_cursor`; filters `tenant`, `source_id`,
 the replay jobs API
 — `POST /v1/replays`, `GET /v1/replays`, `GET|PATCH /v1/replays/{id}`; `kind`
 is `dlq`, `archive`, `quarantine` or `lifecycle`; a `dlq` job also takes `sink`
-and `error_class`, and every body a `job_id` — and `GET|DELETE /v1/quarantine` (`:edge`
+and `error_class`, a `quarantine` job `class` (`verification`, the default, or
+`policy`: the hooks held for tenants, released without verifying them again)
+and, with `policy`, `reason`, and every body a `job_id` — and `GET|DELETE /v1/quarantine` (`:edge`
 role: list the pen, or purge entries by `source_id`, `id`, `since`/`until`,
 `limit`; `class=policy` lists and purges the hooks held for tenants instead,
 and takes `reason`, `quota_exceeded` or `suspended`, too; [Quarantine](delivery.md#quarantine))

@@ -201,7 +201,11 @@ export interface paths {
          *     quarantine pen against each source's current verifier (the timestamp
          *     window judged at the hook's receive time) and commits the ones that now
          *     pass as new hooks, with the hook's original `id`. Held hooks that still
-         *     fail stay in the pen. Rows are dripped in at `rate` items per second,
+         *     fail stay in the pen. `kind: quarantine` with `class: policy` releases
+         *     the hooks held for tenants instead (ADR 0007 §5): nothing is verified
+         *     again, the hook's current source decides its sinks, filters and lanes,
+         *     and the hook keeps its `id`, `dedupe_key` and `event_type`; one whose
+         *     source is gone stays held. Rows are dripped in at `rate` items per second,
          *     only while the dispatch pipeline's oldest-due lag is at most
          *     `max_lag_ms` and its in-flight window is not full, so a replay only
          *     uses capacity live traffic leaves free. A `dlq` or `quarantine` job
@@ -890,6 +894,21 @@ export interface components {
              * @enum {string}
              */
             kind: "dlq" | "archive" | "quarantine";
+            /**
+             * @description The quarantine pen's class to release (`quarantine` only):
+             *     `verification`, hooks that failed verification, re-verified; or
+             *     `policy`, hooks that verified and were held for their tenant (past
+             *     its quota, or while it was suspended), released without verifying
+             *     them again. A `verification` job's `filter` names no class.
+             * @default verification
+             * @enum {string}
+             */
+            class: "verification" | "policy";
+            /**
+             * @description Only the holds with this reason (`class: policy` only; otherwise `400 invalid_filter`).
+             * @enum {string}
+             */
+            reason?: "quota_exceeded" | "suspended";
             /** @description Exact source id to filter on. */
             source_id?: string;
             /** @description Exact envelope id to filter on (`dlq` and `quarantine` only). */
@@ -982,16 +1001,17 @@ export interface components {
             updated_at: number;
             /** @description Unix milliseconds, `null` until the job finishes. */
             finished_at: number | null;
-            /** @description Rows revived (`dlq`), hooks re-enqueued (`archive`), or held hooks committed after passing verification again (`quarantine`). */
+            /** @description Rows revived (`dlq`), hooks re-enqueued (`archive`), or held hooks committed after passing verification again (`quarantine`), or committed without it (`quarantine` with `class: policy`). */
             moved: number;
             /** @description Keys or records examined. */
             scanned: number;
             /**
              * @description Archive records with no source, no bound sink, or an undecodable
              *     frame (`archive`); held hooks that still fail verification, whose
-             *     source is gone, or that were a duplicate of a hook already
-             *     accepted (`quarantine` — the duplicates leave the pen, the rest
-             *     stay in it).
+             *     source is gone, that no sink of their source selects, that another
+             *     release had claimed, or that were a duplicate of a hook already
+             *     accepted (`quarantine` — the duplicates and the ones no sink
+             *     selects leave the pen, the rest stay in it).
              */
             skipped: number;
             /** @description Deliveries this job's rows got through, per pipeline outcome reports. */
@@ -1413,7 +1433,7 @@ export interface components {
         };
     };
     responses: {
-        /** @description `400`. `invalid_filter`: a non-integer `since`, `until` or `limit`, a negative `since`/`until` or an `until` before `since` on a quarantine purge, a non-string `source_id` or `id`, an unknown quarantine `class` or `reason`, or a `reason` without `class=policy`, a replay spec with an unknown key or a bad field (`kind`, `since`/`until`, `from`/`to`, `sinks`, `rate`, `max_lag_ms`, `state`), or a replay body that is not a JSON object or is over 64 KiB. `field` names the offending parameter or key. */
+        /** @description `400`. `invalid_filter`: a non-integer `since`, `until` or `limit`, a negative `since`/`until` or an `until` before `since` on a quarantine purge, a non-string `source_id` or `id`, an unknown quarantine `class` or `reason`, or a `reason` without `class=policy`, a replay spec with an unknown key or a bad field (`kind`, `class`, `reason` (or one without `class: policy`), `since`/`until`, `from`/`to`, `sinks`, `rate`, `max_lag_ms`, `state`), or a replay body that is not a JSON object or is over 64 KiB. `field` names the offending parameter or key. */
         InvalidFilter: {
             headers: {
                 [name: string]: unknown;
@@ -1863,7 +1883,8 @@ export interface operations {
         /**
          * @description `kind` is required. Unknown keys are refused with `invalid_filter`.
          *     `since`/`until` are inclusive bounds (unix ms) on the dead-letter time
-         *     for `dlq` and on `received_at` for `quarantine`; `from`/`to` are
+         *     for `dlq` and on `received_at` for `quarantine`; `class` and `reason`
+         *     are `quarantine`'s only; `from`/`to` are
          *     inclusive `received_at` bounds (unix ms) for `archive`, and `to` must
          *     be old enough that the compactor has archived the whole window.
          *     `sinks` indexes into the source's current sinks; omitted means every

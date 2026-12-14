@@ -20,15 +20,18 @@ defmodule AnkusaServer.FleetReplay do
     * `--kind` — `dlq` (default), `archive`, `quarantine` or `lifecycle`.
     * `--filter` — `key=value` pairs, comma-separated or repeated; the keys of the
       `POST /v1/replays` body: `tenant`, `source_id`, `id`, `error_class`
-      (`permanent`, `throttled`, `transient`) as text; `sink`, `since`, `until`,
-      `from`, `to` as integers; `sinks` as integers joined by `+` (`0+2`).
+      (`permanent`, `throttled`, `transient`), `class` (`verification` or
+      `policy`: `--kind quarantine --filter class=policy,tenant=<t>` releases
+      the hooks held for a tenant) and `reason` (`quota_exceeded`, `suspended`)
+      as text; `sink`, `since`, `until`, `from`, `to` as integers; `sinks` as
+      integers joined by `+` (`0+2`).
     * `--job-id` — the job's id on every node (default: a new UUIDv7, printed
       first). Every node gets the same `POST /v1/replays` with that id, and a node
       that already has the job answers with it (`200`), so this command can be
       started again with the same `--job-id` after it, or a node, was killed.
     * `--token` — the admin bearer token (default: `ANKUSA_ADMIN_TOKEN`); needs
-      `replays:write`, `dlq:write` for a `dlq` job, and `tenant:*` (or the tenants
-      the filter names).
+      `replays:write`, `dlq:write` for a `dlq` job (`quarantine:write` for a
+      `quarantine` one), and `tenant:*` (or the tenants the filter names).
     * `--timeout` — seconds to wait for every node to finish (default `3600`);
       `--interval` — seconds between polls (default `1`).
 
@@ -51,7 +54,7 @@ defmodule AnkusaServer.FleetReplay do
   @request_timeout_ms 10_000
   @progress_every_ms 10_000
   @kinds ~w(dlq archive quarantine lifecycle)
-  @string_keys ~w(tenant source_id id error_class)
+  @string_keys ~w(tenant source_id id error_class class reason)
   @int_keys ~w(sink since until from to)
   @switches [
     nodes: :string,
