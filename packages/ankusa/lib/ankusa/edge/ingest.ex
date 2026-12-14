@@ -42,7 +42,13 @@ defmodule Ankusa.Edge.Ingest do
   `{:error, {:quota_exceeded, ms}}`; the charge is given back when the commit
   does not make the hook durable, ADR 0007 §2), and its share of the batchers,
   charged by `Ankusa.Edge.Batcher.commit/4` (`{:error, {:tenant_overload, ms}}`).
-  All three are `429`s, and none is the node's `503 overload`. With
+  All three are `429`s, and none is the node's `503 overload`. A quota whose
+  `on_exceed` is `:quarantine` holds the hook past it instead, in the tenant's
+  share of the pen's policy class (`Ankusa.Edge.Hold`, with
+  `Ankusa.Edge.RateLimiter.hold_share/2`): `{:quarantined, :quota_exceeded}`,
+  a `202`, once it is on disk. A hook that cannot be held (a full share or
+  class, an empty write bucket, too many holds waiting) is the same
+  `{:error, {:quota_exceeded, ms}}` as a rejected one (ADR 0007 §5). With
   `rate_limits.scope: :fleet` / `dedupe.scope: :fleet`
   the quota and the provider event key are counted fleet-wide
   (`Ankusa.Edge.Fleet`): an event key another node has claimed but not yet made
@@ -68,9 +74,11 @@ defmodule Ankusa.Edge.Ingest do
     Batcher,
     BatcherSupervisor,
     Fleet,
+    Hold,
     Publish,
     Quarantine,
     Quota,
+    RateLimiter,
     StoredHeaders
   }
 
@@ -396,6 +404,9 @@ defmodule Ankusa.Edge.Ingest do
             quota_exceeded(instance, env, :rejected)
             {{:error, {:quota_exceeded, ms}}, 0}
 
+          {:error, {:quota_exceeded, ms, :quarantine}} ->
+            hold_past_quota(instance, source, env, ms)
+
           {:error, {:dedupe_pending, _}} = pending ->
             {pending, 0}
         end
@@ -409,6 +420,37 @@ defmodule Ankusa.Edge.Ingest do
       tenant_id: env.tenant_id,
       source_id: env.source_id
     })
+  end
+
+  # `on_exceed: :quarantine` (ADR 0007 §5): the hook verified and a sink selects
+  # it, so it is held for its tenant with the headers it would have been stored
+  # with. What cannot be held gets the quota's `429`: `Retry-After` is the
+  # quota's own when there is no room (the share or the class is full), the
+  # bucket's when the tenant writes holds too fast, and a second when too many
+  # holds wait for the pen.
+  defp hold_past_quota(instance, source, env, ms) do
+    {env, dropped} = store_headers(instance, source, env)
+
+    case Hold.put(instance, env, :quota_exceeded, RateLimiter.hold_share(instance, env.tenant_id)) do
+      :ok ->
+        quota_exceeded(instance, env, :quarantined)
+        {{:quarantined, :quota_exceeded}, dropped}
+
+      full when full in [:hold_full, :full] ->
+        quota_exceeded(instance, env, :hold_full)
+        {{:error, {:quota_exceeded, ms}}, 0}
+
+      {:rate_limited, bucket_ms} ->
+        quota_exceeded(instance, env, :hold_limited)
+        {{:error, {:quota_exceeded, bucket_ms}}, 0}
+
+      {:error, :overload} ->
+        quota_exceeded(instance, env, :hold_limited)
+        {{:error, {:quota_exceeded, 1_000}}, 0}
+
+      {:error, reason} when reason in [:tenant_erasing, :store_unavailable] ->
+        {{:error, reason}, 0}
+    end
   end
 
   defp quota_exceeded(instance, env, action) do

@@ -3297,6 +3297,13 @@ defmodule AnkusaServer.ConfigTest do
            "rate_limits.default.quota.bytes must be an integer of at least 1, got 0"},
           {"rate_limits: {per_ip: {rate: 1, burst: 1, quota: {period: day, hooks: 1}}}",
            ~s(rate_limits.per_ip: unknown key "quota")},
+          {"rate_limits: {default: {rate: 1, burst: 1, quota: {period: day, hooks: 1, on_exceed: hold}}}",
+           ~s(rate_limits.default.quota.on_exceed: unknown value "hold"; expected one of reject, quarantine)},
+          {"""
+           wal: {type: none}
+           rate_limits: {tenants: {acme: {rate: 1, burst: 1, quota: {period: day, hooks: 1, on_exceed: quarantine}}}}
+           """,
+           "rate_limits.tenants.acme.quota.on_exceed: quarantine needs wal.type disk or dual"},
           {"""
            rate_limits: {scope: fleet, default: {rate: 1, burst: 1, quota: {period: day, hooks: 1}}}
            fleet: {store: {url: "redis://redis:6379"}}
@@ -3306,6 +3313,29 @@ defmodule AnkusaServer.ConfigTest do
       error = assert_raise ConfigError, fn -> Config.load!(path: path, env: %{}) end
       assert error.message == message
     end
+  end
+
+  test "a quota's on_exceed maps to core's atom, and is left out when unset" do
+    path =
+      tmp_config("""
+      rate_limits:
+        default: {rate: 5, burst: 5, quota: {period: day, hooks: 3, on_exceed: reject}}
+        tenants:
+          acme: {rate: 5, burst: 5, quota: {period: month, hooks: 100, on_exceed: quarantine}, hold: {max_hooks: 2}}
+          globex: {rate: 5, burst: 5, quota: {period: day, hooks: 3}}
+      """)
+
+    rate_limits = Config.load!(path: path, env: %{}).config.rate_limits
+
+    assert rate_limits.default.quota == %{period: :day, hooks: 3, on_exceed: :reject}
+
+    assert rate_limits.tenants["acme"].quota == %{
+             period: :month,
+             hooks: 100,
+             on_exceed: :quarantine
+           }
+
+    assert rate_limits.tenants["globex"].quota == %{period: :day, hooks: 3}
   end
 
   test "a limit's hold maps to core's: integer keys and a number rate, on the default and a tenant" do

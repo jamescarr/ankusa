@@ -501,7 +501,16 @@ The always-on tests cover:
   no `r:` row is skipped at boot with a warning, and one this release cannot
   take is skipped while the rate keys still apply; a bad JSON quota answers
   ADR 0007's message; and an override with a quota is refused under
-  `rate_limits.scope: fleet`. Its `hold: …` cases: every key of a `hold` on a
+  `rate_limits.scope: fleet`. Past the quota under `on_exceed: quarantine`,
+  six hooks against `hooks: 3` and a share of two are `201, 201, 201, 202,
+  202, 429` (the `202`s say `quarantined` and `quota_exceeded`, the `429` has
+  the quota's `Retry-After`), the share holds two, the store three, the
+  telemetry says `quarantined`, `quarantined`, `hold_full`, and a tenant on
+  `reject` beside it holds nothing; a hold its write bucket refuses is `429`
+  with the bucket's `Retry-After` and `hold_limited`; `Ingest.ingest/2`
+  answers `{:quarantined, :quota_exceeded}`; `on_exceed` in an override is
+  stored in the `p:` row and survives a restart; and `on_exceed: quarantine`
+  is refused at boot and at `PUT` on a `wal: :none` node. Its `hold: …` cases: every key of a `hold` on a
   configured limit and on an override, and `RateLimiter.hold_share/2` merging
   it over the node's `quarantine.*` values (the node's alone for a tenant with
   no limit or no `hold`); every malformed hold refusing the boot and the
@@ -1924,6 +1933,21 @@ deliveries, the two released ones with their own ids and the job's id as
 verification-class entry beside them is untouched; a hold older than its
 tenant's `hold.days` goes with one `quarantine.retention` row from
 `Hold.expire/1`, and one a live policy-class job can still reach stays.
+`quota_quarantine` posts past a quota with `on_exceed: quarantine` through
+the router: six hooks of a tenant on `hooks: 3` with a share of two are
+`201, 201, 201, 202, 202, 429`, the `202`s say
+`{"status":"quarantined","reason":"quota_exceeded"}`, the store holds three
+and the share two, `GET /v1/quarantine?class=policy` lists the two,
+`ankusa_quota_exceeded_total` counts two `quarantined` and one `hold_full`, a
+tenant on `reject` beside it gets `429`s and holds nothing, a policy-class
+release delivers the two (five at the sink), and a `wal: :none` node with
+that limit does not boot. `hold_isolation` repeats `hold_isolation_bench`
+through the routers: 50 forged hooks a second over five quarantining sources
+for 3 s alone, then beside a tenant posting 5 000 hooks a second past a quota
+of one: every forged hook is `202` with a p99 within 2× of its p99 alone (or
+under 25 ms), the flooding tenant gets one `201` and then only `202` and
+`429 quota_exceeded`, its `202`s stay within its write bucket
+(`100 + 20 × (seconds + 1)`), and its share holds exactly its `202`s.
 
 CI runs the gate as three jobs in `ci.yml` (a fourth, `bench-gateway`, has a scope
 output of its own: [below](#the-gateways-budgets-mise-run-benchgateway)), and

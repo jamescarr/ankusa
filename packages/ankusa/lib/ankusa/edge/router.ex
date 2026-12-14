@@ -284,6 +284,11 @@ defmodule Ankusa.Edge.Router do
   defp respond(conn, {:filtered, env}),
     do: send_json(conn, 201, %{status: "accepted", id: env.id, filtered: true})
 
+  # Held for the tenant (ADR 0007 §4, §5): a verified hook past its quota, or of
+  # a suspended tenant. The reason is its plain name, as the admin API lists it.
+  defp respond(conn, {:quarantined, reason}) when reason in [:quota_exceeded, :suspended],
+    do: send_json(conn, 202, %{status: "quarantined", reason: Atom.to_string(reason)})
+
   defp respond(conn, {:quarantined, reason}),
     do: send_json(conn, 202, %{status: "quarantined", reason: inspect(reason)})
 

@@ -356,17 +356,24 @@ rate_limits:
   #                                  in this node's batchers at once; past either
   #                                  is 429 tenant_overload, never the global 503
   #   quota                          a period quota on top of the rate:
-  #                                  {period, hooks, bytes}. `period` is day or
-  #                                  month (UTC, calendar) or manual (until it
-  #                                  is reset) and is required, with at least
-  #                                  one of `hooks` and `bytes` (body bytes).
-  #                                  Counted per node for hooks that verified
-  #                                  and that a sink selects, kept across a
-  #                                  restart; past it is 429 quota_exceeded and
-  #                                  nothing is stored. Not with `scope: fleet`
-  #                                  (yet). A config reload that changes its
-  #                                  numbers keeps the counts already made; a
-  #                                  new `period` starts a new count
+  #                                  {period, hooks, bytes, on_exceed}. `period`
+  #                                  is day or month (UTC, calendar) or manual
+  #                                  (until it is reset) and is required, with
+  #                                  at least one of `hooks` and `bytes` (body
+  #                                  bytes). Counted per node for hooks that
+  #                                  verified and that a sink selects, kept
+  #                                  across a restart. Past it, `on_exceed`
+  #                                  says what happens: `reject` (the default)
+  #                                  is 429 quota_exceeded with nothing stored;
+  #                                  `quarantine` holds the hook in the
+  #                                  tenant's `hold` share of the quarantine
+  #                                  pen and answers 202, until a release or a
+  #                                  purge (429 quota_exceeded when it cannot be
+  #                                  held; needs wal.type disk or dual). Not
+  #                                  with `scope: fleet` (yet). A config reload
+  #                                  that changes its numbers keeps the counts
+  #                                  already made; a new `period` starts a new
+  #                                  count
   #   hold                           the tenant's share of the quarantine pen's
   #                                  policy class, the hooks held for it:
   #                                  {max_hooks, max_bytes, days, rate, burst},
@@ -381,7 +388,7 @@ rate_limits:
   # default: {rate: 50, burst: 100}
   tenants: {}
   #   acme: {rate: 500, burst: 1000, bytes_per_second: 5000000, max_queue: 2000,
-  #          quota: {period: month, hooks: 100000},
+  #          quota: {period: month, hooks: 100000, on_exceed: quarantine},
   #          hold: {max_hooks: 1000, days: 30}}
   #
   # Where the tenant quota above is counted. `node` (the default): in this

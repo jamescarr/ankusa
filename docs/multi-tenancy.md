@@ -221,7 +221,8 @@ a duplicate of one already stored, is given back. Windows are fixed, in UTC: a
 `day` quota starts again at midnight UTC and a `month` quota on the first.
 
 Past the quota the sender gets `429 {"error":"quota_exceeded"}` and nothing is
-stored. `Retry-After` points at the window's end plus up to 899 seconds that
+stored, unless the quota says to hold it ([below](#past-the-quota-refuse-or-hold)).
+`Retry-After` points at the window's end plus up to 899 seconds that
 depend on the tenant, so the senders of a thousand capped tenants do not all
 come back in the same second. Each refusal is counted on
 `ankusa_quota_exceeded_total{tenant_id, action="rejected"}`.
@@ -231,6 +232,44 @@ second and when the node stops: a restart keeps it, and a `kill -9` loses at
 most the last second's charges, in the tenant's favour. A fleet of N edge nodes
 counts N quotas; a quota under `rate_limits.scope: fleet` is refused at boot,
 and on an override, until the fleet store counts it too.
+
+### Past the quota: refuse or hold
+
+One plan's hooks past the cap are refused; another's must not be lost. The
+quota's `on_exceed` chooses:
+
+```json
+{"rate": 500, "burst": 1000,
+ "quota": {"period": "month", "hooks": 100000, "on_exceed": "quarantine"}}
+```
+
+- `reject`, the default: `429 quota_exceeded`, nothing stored, and the
+  sender retries after `Retry-After`.
+- `quarantine`: the hook is verified, held for the tenant in its own share of
+  the quarantine pen ([below](#how-much-is-held-and-for-how-long)) and
+  answered `202 {"status":"quarantined","reason":"quota_exceeded"}` once it
+  is on disk. A `2xx` tells the provider not to retry: the hook is kept until
+  the control plane releases it ([Releasing what was
+  held](#releasing-what-was-held)) or purges it, or until it is older than
+  the tenant's `hold.days`. A held hook does not count against the quota, and
+  neither does its release, so the tenant's usage stays what its plan
+  allowed.
+
+Holding is a promise with a ceiling. When the tenant's share is full, or the
+node's ceiling for every tenant's holds (`quarantine.hold_total_bytes`), the
+hook is refused with the same `429 quota_exceeded` and the quota's
+`Retry-After`; when the tenant sends faster past its quota than its
+`hold.rate` lets it write, or too many holds wait for the disk, the `429`'s
+`Retry-After` is the seconds until the next hold may be written. The sender's
+retry is what brings those back. `ankusa_quota_exceeded_total{tenant_id,
+action}` counts each outcome: `rejected`, `quarantined`, `hold_full` (no room)
+and `hold_limited` (room, not now). Another tenant's hooks never wait for
+this: a tenant flooding past its quota writes to the pen at its `hold.rate`
+and no faster, and the hooks that failed verification keep half of the pen's
+waiting writes for themselves.
+
+A hold needs a queue writer to release it through, so `on_exceed: quarantine`
+is refused at boot and through the admin API on a node with `wal.type: none`.
 
 ### Setting a tenant's plan
 
@@ -278,7 +317,7 @@ node's: in a fleet, reset it on every edge node.
 
 ### How much is held, and for how long
 
-A plan that must not lose hooks past its quota will have them held for the
+A plan that must not lose hooks past its quota has them held for the
 tenant instead of refused, in its own share of the quarantine pen, until the
 control plane releases or purges them, or until they are older than the
 plan's hold period. Plans differ in how much they hold and for how long, so
@@ -297,8 +336,8 @@ from the others. Each key is optional, and one left out is the node's
 (`quarantine.hold_max_hooks`, `hold_max_bytes`, `retention_days`, `hold_rate`
 and `hold_burst`: 10 000 hooks, 64 MiB, 14 days, 20 a second after a burst of
 100), so `rate_limits.default` with no `hold` gives every tenant the node's
-share. The share is per node, like the pen. Holding itself arrives with the
-quota's `on_exceed: quarantine`; the keys, their checks and the `400` messages
+share. The share is per node, like the pen. The quota's `on_exceed:
+quarantine` is what fills it; the keys, their checks and the `400` messages
 are in [`configuration.md#rate-limits`](configuration.md#rate-limits).
 
 ### Releasing what was held

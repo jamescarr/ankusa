@@ -58,7 +58,7 @@ defmodule Ankusa.Edge.Fleet do
           | {:error,
              {:rate_limited, pos_integer()}
              | {:dedupe_pending, pos_integer()}
-             | {:quota_exceeded, pos_integer(), :reject}}
+             | {:quota_exceeded, pos_integer(), :reject | :quarantine}}
 
   @settle_max 50_000
   @flush_ms 5
@@ -82,9 +82,11 @@ defmodule Ankusa.Edge.Fleet do
   (`claim` is `nil` when nothing was claimed: pass it to `settle/3` either way;
   `receipt` is the quota's charge, `nil` without a quota: pass it to
   `Ankusa.Edge.Quota.settle/3` with the commit's result); `{:duplicate, hook_id}`
-  is a hook another node already stored; `{:error, {:rate_limited, ms}}`,
-  `{:error, {:dedupe_pending, ms}}` and `{:error, {:quota_exceeded, ms,
-  :reject}}` are refusals the sender retries. Nothing is left charged to the
+  is a hook another node already stored; `{:error, {:rate_limited, ms}}` and
+  `{:error, {:dedupe_pending, ms}}` are refusals the sender retries, and
+  `{:error, {:quota_exceeded, ms, on_exceed}}` is a hook past its tenant's
+  quota, with what the quota says to do with it (`:reject`, the default, or
+  `:quarantine`: hold it, `Ankusa.Edge.Hold`). Nothing is left charged to the
   quota by a hook this does not admit.
   """
   @spec admit(atom(), Source.t(), Envelope.t()) :: admitted()
@@ -116,7 +118,7 @@ defmodule Ankusa.Edge.Fleet do
   defp charge_quota(instance, env, %{quota: quota}) do
     case Quota.charge(instance, env.tenant_id, quota, env.size) do
       {:ok, receipt} -> {:ok, nil, receipt}
-      {:exceeded, ms} -> {:error, {:quota_exceeded, ms, :reject}}
+      {:exceeded, ms} -> {:error, {:quota_exceeded, ms, Map.get(quota, :on_exceed, :reject)}}
     end
   end
 

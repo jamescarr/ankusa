@@ -1801,8 +1801,23 @@ order, by:
 
 Each is charged, compared and undone in the request's own process, and a
 refusal gives back what the steps before it took (the share, and the bucket's
-token). Nothing holds a hook yet: the quota's `on_exceed: quarantine` and a
-suspension with `mode: quarantine` are what will.
+token).
+
+**What puts a hook in the policy class** is its tenant's quota: a limit whose
+`quota.on_exceed` is `quarantine` ([Rate limits](configuration.md#rate-limits))
+holds each verified hook past the quota, one a sink selects, with the headers
+the stored-header policy leaves, and answers
+`202 {"status":"quarantined","reason":"quota_exceeded"}` once the hold is on
+disk. A hook the steps above refuse gets the quota's `429 quota_exceeded`
+instead, with the quota's `Retry-After` after steps 1 and 3
+(`ankusa_quota_exceeded_total{action="hold_full"}`), the bucket's after step
+2, and one second after steps 4 and 5 (`action="hold_limited"`); a hold is
+`action="quarantined"`. A held hook spends its tenant's rate token but none of
+its quota. Nothing unverified is ever held here: a forged hook never reaches
+the quota, and one accepted flagged is never held. The drill case
+`hold_isolation` repeats the bench below through the real routers: a tenant
+posting 5 000 hooks a second past its quota beside 50 forged hooks a second on
+other sources costs those no refusal and at most 2× their p99.
 
 | | Policy class |
 | --- | --- |

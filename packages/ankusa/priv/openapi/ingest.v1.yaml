@@ -11,8 +11,10 @@ info:
     The core invariant is visible in the status codes: a `2xx` is never
     returned until the hook is durably accepted — by this node's log
     (`wal.type: disk`) or by the source's sinks (`wal.type: none`). `201
-    accepted` means durably accepted; `202 quarantined` means the source's
-    policy kept a failed-verification hook instead of rejecting it.
+    accepted` means durably accepted; `202 quarantined` means the hook was
+    durably held instead: the source's policy kept a failed-verification hook
+    instead of rejecting it, or a verified hook past its tenant's period quota
+    was held for the tenant (`quota.on_exceed: quarantine`).
 
     There is no request authentication here beyond provider signature
     verification, which is webhook semantics rather than access control: the
@@ -210,10 +212,15 @@ components:
         reason:
           type: string
           description: |
-            `inspect/1` of the verifier's failure reason, e.g. `:no_match`.
+            For a failed verification, `inspect/1` of the verifier's failure
+            reason, e.g. `:no_match`. For a verified hook held for its tenant,
+            the plain name of why: `quota_exceeded`.
       description: |
         Verification failed and the source's `on_verify_failure` is
-        `quarantine`.
+        `quarantine`; or the hook verified, its tenant has used its period
+        quota, and the quota's `on_exceed` is `quarantine`, so it is held in
+        the tenant's share of the pen until the operator releases or purges
+        it. Do not retry it: it is kept.
     Error:
       type: object
       required: [error]
@@ -330,7 +337,7 @@ components:
           schema:
             $ref: '#/components/schemas/Accepted'
     Quarantined:
-      description: '`202`. Held for an operator; see the source''s `on_verify_failure`.'
+      description: '`202`. Held for an operator; see the source''s `on_verify_failure`, or the tenant quota''s `on_exceed`.'
       content:
         application/json:
           schema:
@@ -381,7 +388,12 @@ components:
           stored. `Retry-After` is the seconds to the window's end, a day at
           most, plus up to 899 seconds that depend on the tenant (so capped
           tenants do not all retry in the same second); `3600` for a quota
-          with no window.
+          with no window. Under `on_exceed: quarantine` this is a hook that
+          could not be held: with no room left (the tenant's hold share, or
+          the node's ceiling for holds) `Retry-After` is the quota's as
+          above; with room but not now (the tenant writes holds faster than
+          its hold rate, or too many holds wait for the disk) it is the
+          seconds until the next hold may be written, at least `1`.
         - `ip_rate_limited`, `node_rate_limited`: the client address, or the
           node as a whole, is over `rate_limits.per_ip` / `rate_limits.node`.
           Answered before the request body is read.

@@ -1035,10 +1035,12 @@ export interface components {
          *     `max_queue` / `max_queue_bytes` are the hooks and body bytes the tenant
          *     may hold in this node's batchers at once (`429 tenant_overload` past
          *     either). `quota` is a period quota on top of the rate (ADR 0007): past
-         *     it a verified hook is `429 quota_exceeded`; under
-         *     `rate_limits.scope: fleet` a limit with a quota is
-         *     `400 invalid_rate_limit`. `hold` is the tenant's share of the quarantine
-         *     pen's policy class, the hooks held for it; a key it leaves out is the
+         *     it a verified hook is `429 quota_exceeded`, or held and answered `202`
+         *     when its `on_exceed` is `quarantine`; under `rate_limits.scope: fleet`
+         *     a limit with a quota, and on a `wal.type: none` node one with
+         *     `on_exceed: quarantine`, is `400 invalid_rate_limit`. `hold` is the
+         *     tenant's share of the quarantine pen's policy class, the hooks held
+         *     for it; a key it leaves out is the
          *     node's `quarantine.*` value. A limit replaces the one below it whole:
          *     keys left out are unset, not inherited.
          */
@@ -1113,6 +1115,21 @@ export interface components {
             hooks?: number;
             /** @example 5000000000 */
             bytes?: number;
+            /**
+             * @description What happens to a verified hook past the quota; absent is `reject`
+             *     (and is not echoed back). `reject`: `429 quota_exceeded`, nothing
+             *     stored. `quarantine`: the hook is held in
+             *     the tenant's share of the quarantine pen's policy class (`hold`)
+             *     and answered `202`, until a release (`POST /v1/replays` with
+             *     `kind: quarantine`, `class: policy`), a purge or its hold period
+             *     ends it; one that cannot be held (a full share or class, the
+             *     tenant's write bucket empty) is `429 quota_exceeded`. A held hook
+             *     is not counted against the quota, and neither is its release.
+             *     `quarantine` needs `wal.type` `disk` or `dual`.
+             * @example quarantine
+             * @enum {string}
+             */
+            on_exceed?: "reject" | "quarantine";
         };
         /** @description A reset tenant quota count, and what it held. */
         QuotaReset: {
@@ -1451,7 +1468,7 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description `400`. `invalid_rate_limit`: the body is not a JSON object, or not a limit — `rate` and `burst` are both required, `rate` is a number greater than 0, `burst` an integer of at least 1, the optional keys are in range (`burst_bytes` needs `bytes_per_second`; `max_body_bytes` is at most the instance's), and unknown fields are refused. `message` says which. */
+        /** @description `400`. `invalid_rate_limit`: the body is not a JSON object, or not a limit — `rate` and `burst` are both required, `rate` is a number greater than 0, `burst` an integer of at least 1, the optional keys are in range (`burst_bytes` needs `bytes_per_second`; `max_body_bytes` is at most the instance's; `quota.on_exceed: quarantine` needs `wal.type` `disk` or `dual`), and unknown fields are refused. `message` says which. */
         InvalidRateLimit: {
             headers: {
                 [name: string]: unknown;

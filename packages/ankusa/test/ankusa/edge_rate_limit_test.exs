@@ -935,8 +935,13 @@ defmodule Ankusa.Edge.RateLimitTest do
            "rate_limits.default.quota.period must be one of day, month, manual, got :week"},
           {%{tenants: %{"acme" => limit.(period: :day)}},
            "rate_limits.tenants.acme.quota must be a map, got [period: :day]"},
-          {%{default: limit.(%{period: :day, hooks: 3, on_exceed: :reject})},
-           "rate_limits.default.quota: unknown field \"on_exceed\""},
+          {%{default: limit.(%{period: :day, hooks: 3, per: :day})},
+           "rate_limits.default.quota: unknown field \"per\""},
+          {%{default: limit.(%{period: :day, hooks: 3, on_exceed: :hold})},
+           "rate_limits.default.quota.on_exceed must be one of reject, quarantine, got :hold"},
+          {%{tenants: %{"acme" => limit.(%{period: :day, hooks: 3, on_exceed: "quarantine"})}},
+           "rate_limits.tenants.acme.quota.on_exceed must be one of reject, quarantine, " <>
+             "got \"quarantine\""},
           {%{default: limit.(%{hooks: 3})},
            "rate_limits.default.quota.period must be one of day, month, manual, got nil"},
           {%{default: limit.(%{period: "day", hooks: 3})},
@@ -960,8 +965,12 @@ defmodule Ankusa.Edge.RateLimitTest do
              RateLimiter.validate_config!(
                Ankusa.Config.new(
                  rate_limits: %{
-                   default: limit.(%{period: :month, hooks: 100, bytes: 1_000}),
-                   tenants: %{"acme" => limit.(%{period: :manual, bytes: 10})}
+                   default:
+                     limit.(%{period: :month, hooks: 100, bytes: 1_000, on_exceed: :reject}),
+                   tenants: %{
+                     "acme" => limit.(%{period: :manual, bytes: 10}),
+                     "globex" => limit.(%{period: :day, hooks: 1, on_exceed: :quarantine})
+                   }
                  }
                )
              )
@@ -1114,8 +1123,11 @@ defmodule Ankusa.Edge.RateLimitTest do
           {%{"period" => "week", "hooks" => 3},
            ~s(quota.period must be one of day, month, manual, got "week")},
           {[1], "quota must be a map, got [1]"},
-          {%{"period" => "day", "hooks" => 3, "on_exceed" => "reject"},
-           ~s(quota: unknown field "on_exceed")},
+          {%{"period" => "day", "hooks" => 3, "per" => "day"}, ~s(quota: unknown field "per")},
+          {%{"period" => "day", "hooks" => 3, "on_exceed" => "hold"},
+           ~s(quota.on_exceed must be one of reject, quarantine, got "hold")},
+          {%{"period" => "day", "hooks" => 3, "on_exceed" => 1},
+           "quota.on_exceed must be one of reject, quarantine, got 1"},
           {%{"hooks" => 3}, "quota.period must be one of day, month, manual, got nil"},
           {%{"period" => "day"}, "quota needs at least one of hooks and bytes"},
           {%{"period" => "day", "hooks" => 0},
@@ -1152,6 +1164,164 @@ defmodule Ankusa.Edge.RateLimitTest do
 
     assert {:ok, %{rate: 1, burst: 1}} =
              RateLimiter.put_override(config.instance, "acme", %{"rate" => 1, "burst" => 1})
+  end
+
+  # ── HLD-6: past the quota, refuse or hold (ADR 0007 §1, §4, §5) ─────────────
+
+  @hold_quota %{period: :day, hooks: 3, on_exceed: :quarantine}
+
+  defp quota_actions do
+    receive do
+      {:quota_exceeded, %{}, %{action: action}} -> [action | quota_actions()]
+    after
+      0 -> []
+    end
+  end
+
+  defp attach_quota_exceeded do
+    :telemetry.attach(
+      "quota-exceeded",
+      [:ankusa, :quota, :exceeded],
+      fn _event, measurements, meta, pid -> send(pid, {:quota_exceeded, measurements, meta}) end,
+      self()
+    )
+
+    on_exit(fn -> :telemetry.detach("quota-exceeded") end)
+  end
+
+  test "quota: on_exceed: quarantine holds a hook past the quota in the tenant's share and answers 202" do
+    config =
+      start_edge(%{
+        tenants: %{
+          "acme" => %{
+            rate: 1_000_000,
+            burst: 1_000_000,
+            quota: @hold_quota,
+            hold: %{max_hooks: 2}
+          },
+          "globex" => @day_quota
+        }
+      })
+
+    inst = config.instance
+    attach_quota_exceeded()
+
+    conns = for _ <- 1..6, do: post(config, "/webhooks/acme/demo", "{}")
+    assert Enum.map(conns, & &1.status) == [201, 201, 201, 202, 202, 429]
+
+    for conn <- conns |> Enum.drop(3) |> Enum.take(2) do
+      assert JSON.decode!(conn.resp_body) == %{
+               "status" => "quarantined",
+               "reason" => "quota_exceeded"
+             }
+    end
+
+    # The share is full: the quota's own wait, as a rejected hook gets.
+    refused = List.last(conns)
+    assert JSON.decode!(refused.resp_body) == %{"error" => "quota_exceeded"}
+    assert retry_after_seconds(refused) in 1..87_299
+
+    assert quota_actions() == [:quarantined, :quarantined, :hold_full]
+    assert length(stored_ids(inst)) == 3
+    assert %{hooks: 2} = Ankusa.Edge.Hold.held(inst, "acme")
+    # A held hook is not counted: a release charges nothing either.
+    assert usage(config, "acme").hooks == 3
+
+    # A tenant on `reject` beside it still gets 429s and holds nothing.
+    assert statuses(config, "globex", "demo", 5) == [201, 201, 201, 429, 429]
+    assert Ankusa.Edge.Hold.held(inst, "globex") == %{hooks: 0, bytes: 0}
+  end
+
+  test "quota: a hold its tenant's write bucket refuses is 429 quota_exceeded with the bucket's Retry-After" do
+    hold_limit = %{
+      rate: 1_000_000,
+      burst: 1_000_000,
+      quota: %{@hold_quota | hooks: 1},
+      hold: %{rate: 0.001, burst: 1}
+    }
+
+    config = start_edge(%{tenants: %{"acme" => hold_limit}})
+    attach_quota_exceeded()
+
+    conns = for _ <- 1..3, do: post(config, "/webhooks/acme/demo", "{}")
+    assert Enum.map(conns, & &1.status) == [201, 202, 429]
+
+    limited = List.last(conns)
+    assert JSON.decode!(limited.resp_body) == %{"error" => "quota_exceeded"}
+    # One hold every 1 000 s: the bucket's wait, not the day's.
+    assert retry_after_seconds(limited) in 999..1_000
+    assert quota_actions() == [:quarantined, :hold_limited]
+    assert %{hooks: 1} = Ankusa.Edge.Hold.held(config.instance, "acme")
+  end
+
+  test "quota: Ingest.ingest/2 itself returns {:quarantined, :quota_exceeded} for a held hook" do
+    config =
+      start_edge(%{
+        tenants: %{
+          "acme" => %{rate: 1, burst: 1_000, quota: %{@hold_quota | period: :manual, hooks: 1}}
+        }
+      })
+
+    req = Map.put(request("demo", "{}"), :tenant_id, "acme")
+
+    assert {:ok, _env} = Ingest.ingest(config.instance, req)
+    assert {:quarantined, :quota_exceeded} = Ingest.ingest(config.instance, req)
+  end
+
+  test "quota: on_exceed in an override is stored in the p: row and survives a restart" do
+    config = start_edge(%{})
+    inst = config.instance
+    quota = %{"period" => "day", "hooks" => 1, "on_exceed" => "quarantine"}
+
+    assert {:ok, %{quota: %{period: :day, hooks: 1, on_exceed: :quarantine}} = limit} =
+             RateLimiter.put_override(inst, "acme", %{"rate" => 5, "burst" => 5, "quota" => quota})
+
+    assert stored_json(config, Ankusa.Store.Keys.tenant_policy("acme")) == %{"quota" => quota}
+
+    assert stored_json(config, Ankusa.Store.Keys.rate_limit("acme")) == %{
+             "rate" => 5,
+             "burst" => 5
+           }
+
+    stop_supervised!({Ankusa.Instance, inst})
+    start_supervised!({Ankusa.Instance, config})
+
+    assert RateLimiter.effective(inst, "acme") == {limit, :override}
+    assert statuses(config, "acme", "demo", 2) == [201, 202]
+  end
+
+  test "quota: on_exceed: quarantine needs wal.type disk or dual, at boot and at PUT" do
+    limit = %{rate: 1, burst: 1, quota: %{period: :day, hooks: 1, on_exceed: :quarantine}}
+
+    error =
+      assert_raise ArgumentError, fn ->
+        RateLimiter.validate_config!(
+          Ankusa.Config.new(wal: :none, rate_limits: %{tenants: %{"acme" => limit}})
+        )
+      end
+
+    assert error.message ==
+             "rate_limits.tenants.acme.quota.on_exceed: quarantine needs wal.type disk or dual"
+
+    # `reject`, the default, needs nothing a `wal: :none` node lacks.
+    assert :ok =
+             RateLimiter.validate_config!(
+               Ankusa.Config.new(
+                 wal: :none,
+                 rate_limits: %{default: %{limit | quota: %{period: :day, hooks: 1}}}
+               )
+             )
+
+    # Refused before it reaches the limiter's process.
+    config = test_config(wal: :none, roles: [:edge])
+    put_config(config)
+
+    assert {:error, :invalid, "quota.on_exceed: quarantine needs wal.type disk or dual"} =
+             RateLimiter.put_override(config.instance, "acme", %{
+               "rate" => 1,
+               "burst" => 1,
+               "quota" => %{"period" => "day", "hooks" => 1, "on_exceed" => "quarantine"}
+             })
   end
 
   # ── HLD-3: a hold share on a tenant limit (ADR 0007 §1, §7) ─────────────────
