@@ -229,7 +229,12 @@ defmodule Ankusa.AsyncApi.LifecycleEvent do
       "description" =>
         "A webhook endpoint (source) or route was created, updated, or deleted, or a " <>
           "whole tenant was erased (`io.ankusa.tenant.deleted`, after the `deleted` event of each " <>
-          "of its sources and routes). `data` is the entity as the admin API shows it, secrets " <>
+          "of its sources and routes), or a tenant was suspended or resumed " <>
+          "(`io.ankusa.tenant.suspended`, `io.ankusa.tenant.resumed`, ordered by `revision`) or " <>
+          "crossed a threshold of its quota or hold share (`io.ankusa.tenant.quota_warning`, " <>
+          "`io.ankusa.tenant.quota_exceeded`, `io.ankusa.tenant.hold_full`; a receiver dedupes " <>
+          "the two quota events on `subject`, `type` and `data.counted_since`). " <>
+          "`data` is the entity as the admin API shows it, secrets " <>
           "redacted, as the change left it; for a deletion, as it was the moment before; for " <>
           "a tenant erase, just `{\"tenant\": <id>}`. Delivery is at least once and " <>
           "in commit order: `id` is derived from the change, so the same event always has " <>
@@ -261,13 +266,19 @@ defmodule Ankusa.AsyncApi.LifecycleEvent do
             "io.ankusa.route.updated",
             "io.ankusa.route.deleted",
             "io.ankusa.tenant.deleted",
+            "io.ankusa.tenant.suspended",
+            "io.ankusa.tenant.resumed",
+            "io.ankusa.tenant.quota_warning",
+            "io.ankusa.tenant.quota_exceeded",
+            "io.ankusa.tenant.hold_full",
             "io.ankusa.instance.restored"
           ]
         },
         "subject" => %{
           "type" => "string",
           "description" =>
-            "The source id (`<tenant>.<name>`), the route id, or the erased tenant id."
+            "The source id (`<tenant>.<name>`), the route id, or the tenant id of an " <>
+              "`io.ankusa.tenant.*` event."
         },
         "time" => %{"type" => "string", "format" => "date-time"},
         "datacontenttype" => %{"const" => "application/json"},

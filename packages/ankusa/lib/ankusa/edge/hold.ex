@@ -55,7 +55,7 @@ defmodule Ankusa.Edge.Hold do
   require Logger
 
   alias Ankusa.Audit.Context
-  alias Ankusa.Edge.{Quarantine, RateLimiter}
+  alias Ankusa.Edge.{Quarantine, Quota, RateLimiter}
   alias Ankusa.{Envelope, Store}
   alias Ankusa.Queue.Tenants
   alias Ankusa.Store.Keys
@@ -156,11 +156,12 @@ defmodule Ankusa.Edge.Hold do
 
     # Charge, compare, undo: two racers at the edge of a share see different
     # counts, so a tenant never holds more than its share.
-    [hooks, bytes] =
-      :ets.update_counter(shares, tenant, [{2, 1}, {3, size}], {tenant, 0, 0, 0})
+    [hooks, bytes, full] =
+      :ets.update_counter(shares, tenant, [{2, 1}, {3, size}, {4, 0}], {tenant, 0, 0, 0})
 
     if hooks > max_hooks or (bytes > max_bytes and hooks > 1) do
       uncharge(shares, tenant, 1, size, false)
+      if full == 0, do: flag_full(instance, shares, tenant, share)
       :hold_full
     else
       ops = [
@@ -177,6 +178,37 @@ defmodule Ankusa.Edge.Hold do
           refused
       end
     end
+  end
+
+  # The first refusal since the share last had room wins its `full` flag (0 to
+  # 1; every later racer sees 2) and tells `Ankusa.Edge.Quota`, which announces
+  # `tenant.hold_full` (ADR 0007 §9). A row a release deleted meanwhile has room
+  # again: nothing to announce.
+  defp flag_full(instance, shares, tenant, %{max_hooks: max_hooks, max_bytes: max_bytes}) do
+    case :ets.update_counter(shares, tenant, [{4, 1, 1, 2}, {2, 0}, {3, 0}]) do
+      [1, hooks, bytes] ->
+        Quota.crossed(instance, :hold_full, tenant, %{
+          held: %{hooks: hooks, bytes: bytes},
+          max_hooks: max_hooks,
+          max_bytes: max_bytes
+        })
+
+      _already ->
+        :ok
+    end
+  rescue
+    ArgumentError -> :ok
+  end
+
+  @doc false
+  # The announcement of a full share could not be committed: the flag goes, so
+  # the next refusal announces it again.
+  @spec unflag(atom(), String.t()) :: :ok
+  def unflag(instance, tenant) do
+    :ets.update_element(Quarantine.shares_table(instance), tenant, {4, 0})
+    :ok
+  rescue
+    ArgumentError -> :ok
   end
 
   # The tenant's write bucket, then the pen (the class's ceiling and waiting

@@ -2538,6 +2538,17 @@ components:
             is not counted against the quota, and neither is its release.
             `quarantine` needs `wal.type` `disk` or `dual`.
           example: quarantine
+        warn_percent:
+          type: integer
+          minimum: 1
+          maximum: 99
+          description: |
+            The share of a capped dimension, in percent, at which the tenant's
+            usage reads `warning` and, with lifecycle sinks configured, the
+            charge that first reaches it is announced as
+            `io.ankusa.tenant.quota_warning`; absent is 80 (and is not echoed
+            back).
+          example: 80
     QuotaReset:
       type: object
       description: A reset tenant quota count, and what it held.
@@ -2700,7 +2711,8 @@ components:
           description: '`null` when the quota does not cap body bytes.'
         state:
           type: string
-          enum: [ok, exceeded]
+          enum: [ok, warning, exceeded]
+          description: '`exceeded` once a capped dimension is at its cap; `warning` once one is at or past the quota''s `warn_percent` (default 80) and none is at its cap; else `ok`.'
     UsageCount:
       type: object
       required: [limit, used, remaining]
@@ -3158,7 +3170,7 @@ components:
             badTenant:
               value: {error: invalid_tenant}
     InvalidRateLimit:
-      description: '`400`. `invalid_rate_limit`: the body is not a JSON object, or not a limit — `rate` and `burst` are both required, `rate` is a number greater than 0, `burst` an integer of at least 1, the optional keys are in range (`burst_bytes` needs `bytes_per_second`; `max_body_bytes` is at most the instance''s; `quota.on_exceed: quarantine` needs `wal.type` `disk` or `dual`), and unknown fields are refused. `message` says which.'
+      description: '`400`. `invalid_rate_limit`: the body is not a JSON object, or not a limit — `rate` and `burst` are both required, `rate` is a number greater than 0, `burst` an integer of at least 1, the optional keys are in range (`burst_bytes` needs `bytes_per_second`; `max_body_bytes` is at most the instance''s; `quota.on_exceed: quarantine` needs `wal.type` `disk` or `dual`; `quota.warn_percent` is an integer from 1 to 99), and unknown fields are refused. `message` says which.'
       content:
         application/json:
           schema:

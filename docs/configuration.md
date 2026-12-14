@@ -2081,7 +2081,12 @@ rate_limits:
 
 `period` is `day`, `month` or `manual` and is required, with at least one of
 `hooks` and `bytes` (integers of at least 1). `on_exceed` says what happens
-past the quota: `reject` (the default) or `quarantine` (below). A bad value
+past the quota: `reject` (the default) or `quarantine` (below).
+`warn_percent` (an integer from 1 to 99, default 80) is the share of a capped
+dimension at which the tenant's usage reads `warning` and, with lifecycle
+sinks, the hook that reaches it is announced as
+`io.ankusa.tenant.quota_warning` ([`asyncapi.md`](asyncapi.md#lifecycle-events));
+the first hook past the quota is announced as `quota_exceeded`. A bad value
 fails the load,
 `check-config` included (exit `78`), naming the key:
 `rate_limits.default.quota.period: unknown value "week"; expected one of day,
@@ -2089,7 +2094,8 @@ month, manual`, `rate_limits.default.quota: unknown key "per"`,
 `rate_limits.default.quota needs at least one of hooks and bytes`,
 `rate_limits.tenants.acme.quota.hooks must be an integer of at least 1, got
 0`, `rate_limits.default.quota.on_exceed: unknown value "hold"; expected one
-of reject, quarantine`. An application that embeds the library writes the same thing with atoms,
+of reject, quarantine`, `rate_limits.default.quota.warn_percent must be an
+integer from 1 to 99, got 100`. An application that embeds the library writes the same thing with atoms,
 `quota: %{period: :month, hooks: 100_000}`, and gets the same messages for
 the rules the image leaves to core (`rate_limits.default.quota.period must be
 one of day, month, manual, got :week`).

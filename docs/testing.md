@@ -1987,6 +1987,19 @@ reads `{"limit":3,"used":3,"remaining":0}` and `exceeded`, two hooks held and
 one, `403` for another tenant's token and `400` for a bad tenant; the reads
 write no audit row and answer the same while the rate limiter, the quota
 process and the pen are suspended.
+`lifecycle_quota` records every lifecycle event of a node whose tenant has
+`quota: {period: day, hooks: 5, warn_percent: 80, on_exceed: quarantine}` and
+`hold: {max_hooks: 1}`: of nine hooks the fourth is announced as
+`quota_warning`, the sixth (held) as `quota_exceeded`, the seventh (its share
+full) as `hold_full`, and none after; the quota process killed right after the
+warning comes back with it settled, and the fifth hook announces nothing
+again; both quota events carry the first hook's `counted_since`; a suspension
+set and lifted is `suspended` then `resumed` with a higher `revision`; a
+`kind: lifecycle` replay re-emits every event with its id; after a quota reset
+four hooks announce a new warning with a later `counted_since`;
+`GET /asyncapi.json` lists the five types; the tenant's erase deletes the
+events' entities; and a node without lifecycle sinks writes no
+`tenant.quota_*` row while its usage still reads `warning`.
 
 CI runs the gate as three jobs in `ci.yml` (a fourth, `bench-gateway`, has a scope
 output of its own: [below](#the-gateways-budgets-mise-run-benchgateway)), and

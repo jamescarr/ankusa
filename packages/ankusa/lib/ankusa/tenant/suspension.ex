@@ -26,7 +26,9 @@ defmodule Ankusa.Tenant.Suspension do
   request path with one lookup) and makes the writes, each one synced batch of
   the tenant's `p:<tenant>` row (ADR 0007 §7: its `suspension` key beside the
   override's `quota` and `hold`) and its audit row, `tenant.suspend` or
-  `tenant.resume`, carrying the write's `revision`. A tenant that is only
+  `tenant.resume`, carrying the write's `revision`. With lifecycle events on
+  (`Ankusa.Lifecycle`) those rows are announced as `io.ankusa.tenant.suspended`
+  and `io.ankusa.tenant.resumed`, with that `revision`. A tenant that is only
   suspended has a `p:` row and no `r:` row. It survives a restart, and a
   tenant erase lifts it. Like the overrides it is this node's.
 
@@ -134,6 +136,19 @@ defmodule Ankusa.Tenant.Suspension do
       "reason" => reason,
       "since" => since,
       "revision" => revision
+    }
+  end
+
+  @doc false
+  # The `data` of `io.ankusa.tenant.suspended` (ADR 0007 §9): the event's
+  # `revision` is the audit row's own.
+  @spec event(String.t(), t()) :: map()
+  def event(tenant, %{mode: mode, reason: reason, since: since}) do
+    %{
+      "tenant" => tenant,
+      "mode" => Atom.to_string(mode),
+      "reason" => reason,
+      "since" => since |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()
     }
   end
 

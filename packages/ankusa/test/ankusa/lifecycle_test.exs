@@ -960,6 +960,175 @@ defmodule Ankusa.LifecycleTest do
     end
   end
 
+  describe "a tenant's thresholds and suspension" do
+    alias Ankusa.Edge.{Hold, Quota}
+    alias Ankusa.Tenant.Suspension
+
+    @quota %{period: :day, hooks: 5, warn_percent: 80, on_exceed: :quarantine}
+
+    setup do
+      config =
+        test_config(
+          roles: [:edge],
+          source_store: {Ankusa.SourceStore.Static, sources: %{}},
+          lifecycle: %{sinks: [{CaptureSink, to: self()}]}
+        )
+
+      start_supervised!({Ankusa.Instance, config})
+      %{inst: config.instance}
+    end
+
+    defp held_envelope(tenant) do
+      %Envelope{
+        id: Ankusa.UUIDv7.generate(),
+        source_id: "demo",
+        tenant_id: tenant,
+        received_at: System.system_time(:millisecond),
+        method: "POST",
+        path: "/webhooks/#{tenant}/demo",
+        headers: [],
+        body: "{}",
+        size: 2
+      }
+    end
+
+    defp iso_ms(ms), do: ms |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()
+
+    test "a quota's warning and its first refusal are announced once per count", %{inst: inst} do
+      for _ <- 1..3, do: {:ok, _} = Quota.charge(inst, "acme", @quota, 10)
+      since = Quota.usage(inst, "acme", @quota).counted_since
+      refute_receive {:lifecycle, _, _, _}, 200
+
+      {:ok, _} = Quota.charge(inst, "acme", @quota, 10)
+      {_ctx, env, warning} = next_event()
+
+      %{started_at: start, resets_at: resets} = Quota.window(:day, since)
+
+      assert %{
+               "type" => "io.ankusa.tenant.quota_warning",
+               "subject" => "acme",
+               "actor" => "system",
+               "data" => %{
+                 "tenant" => "acme",
+                 "period" => "day",
+                 "window_start" => window_start,
+                 "resets_at" => resets_at,
+                 "counted_since" => counted_since,
+                 "hooks" => %{"limit" => 5, "used" => 4},
+                 "bytes" => nil,
+                 "warn_percent" => 80,
+                 "on_exceed" => "quarantine"
+               }
+             } = warning
+
+      assert env.tenant_id == "acme"
+      assert counted_since == iso_ms(since)
+      assert {:ok, ^start} = parse_ms(window_start)
+      assert {:ok, ^resets} = parse_ms(resets_at)
+
+      {:ok, _} = Quota.charge(inst, "acme", @quota, 10)
+      refute_receive {:lifecycle, _, _, _}, 200
+
+      for _ <- 1..3, do: {:exceeded, _} = Quota.charge(inst, "acme", @quota, 10)
+      {_ctx, _env, exceeded} = next_event()
+
+      assert %{
+               "type" => "io.ankusa.tenant.quota_exceeded",
+               "subject" => "acme",
+               "data" => %{
+                 "hooks" => %{"limit" => 5, "used" => 5},
+                 "counted_since" => ^counted_since
+               }
+             } = exceeded
+
+      refute_receive {:lifecycle, _, _, _}, 300
+    end
+
+    test "a reset begins a new count, whose warning is a new announcement", %{inst: inst} do
+      for _ <- 1..4, do: {:ok, _} = Quota.charge(inst, "acme", @quota, 1)
+      {_ctx, _env, %{"data" => %{"counted_since" => first}}} = next_event()
+
+      {:ok, %{hooks: 4}} = Quota.reset(inst, "acme", @quota)
+      Process.sleep(2)
+      for _ <- 1..4, do: {:ok, _} = Quota.charge(inst, "acme", @quota, 1)
+
+      {_ctx, _env,
+       %{"type" => "io.ankusa.tenant.quota_warning", "data" => %{"counted_since" => second}}} =
+        next_event()
+
+      assert {:ok, a} = parse_ms(first)
+      assert {:ok, b} = parse_ms(second)
+      assert b > a
+    end
+
+    test "a full hold share is announced when it starts refusing, once per fill", %{inst: inst} do
+      share = %{max_hooks: 1, max_bytes: 1_000_000}
+      assert :ok = Hold.put(inst, held_envelope("acme"), :quota_exceeded, share)
+
+      for _ <- 1..3,
+          do: assert(:hold_full = Hold.put(inst, held_envelope("acme"), :quota_exceeded, share))
+
+      {_ctx, _env, event} = next_event()
+      %{bytes: bytes} = Hold.held(inst, "acme")
+
+      assert %{
+               "type" => "io.ankusa.tenant.hold_full",
+               "subject" => "acme",
+               "data" => %{
+                 "tenant" => "acme",
+                 "held" => %{"hooks" => 1, "bytes" => ^bytes},
+                 "max_hooks" => 1,
+                 "max_bytes" => 1_000_000
+               }
+             } = event
+
+      refute_receive {:lifecycle, _, _, _}, 300
+
+      # Room again, then full again: a new announcement.
+      :ok = Hold.released(inst, [{"acme", 1, bytes}])
+      assert :ok = Hold.put(inst, held_envelope("acme"), :quota_exceeded, share)
+      assert :hold_full = Hold.put(inst, held_envelope("acme"), :quota_exceeded, share)
+      assert {_ctx, _env, %{"type" => "io.ankusa.tenant.hold_full"}} = next_event()
+    end
+
+    test "suspending and resuming are announced, the resume with a higher revision",
+         %{inst: inst} do
+      {:ok, suspension} =
+        Suspension.put(inst, "acme", %{"mode" => "reject", "reason" => "unpaid"})
+
+      {_ctx, _env, suspended} = next_event()
+
+      assert %{
+               "type" => "io.ankusa.tenant.suspended",
+               "subject" => "acme",
+               "revision" => revision,
+               "data" => %{
+                 "tenant" => "acme",
+                 "mode" => "reject",
+                 "reason" => "unpaid",
+                 "since" => since
+               }
+             } = suspended
+
+      assert revision == suspension.revision
+      assert since == iso_ms(suspension.since)
+
+      :ok = Suspension.delete(inst, "acme")
+      {_ctx, _env, resumed} = next_event()
+
+      assert %{"type" => "io.ankusa.tenant.resumed", "subject" => "acme", "revision" => later} =
+               resumed
+
+      assert resumed["data"] == %{"tenant" => "acme"}
+      assert later > revision
+    end
+  end
+
+  defp parse_ms(iso) do
+    with {:ok, datetime, 0} <- DateTime.from_iso8601(iso),
+         do: {:ok, DateTime.to_unix(datetime, :millisecond)}
+  end
+
   describe "validate_config!/1" do
     test "refuses a lifecycle that is not a list of sinks" do
       assert_raise ArgumentError,

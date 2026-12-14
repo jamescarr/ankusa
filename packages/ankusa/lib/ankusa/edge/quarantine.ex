@@ -1402,7 +1402,8 @@ defmodule Ankusa.Edge.Quarantine do
   # The policy class's shares, `{tenant, hooks, bytes, full}` (ADR 0007 §5): one
   # row per tenant holding something, charged and given back by
   # `Ankusa.Edge.Hold` in the caller, owned (and rebuilt from the store at a
-  # restart) by the pen. `full` is EVT-1's flag, 0 until then.
+  # restart) by the pen. `full` is non-zero once the share refused a hook since
+  # it last had room (`Ankusa.Edge.Hold`, the `tenant.hold_full` event).
   # The instance name is operator config: one atom per instance, never request input.
   # sobelow_skip ["DOS.BinToAtom"]
   @spec shares_table(atom()) :: atom()

@@ -13,6 +13,26 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 
 ### Added
 
+- **Lifecycle events for a tenant's quota, hold share and suspension** (ADR
+  0007 §3, §9). With `lifecycle.sinks` set, a node announces, with the tenant
+  as `subject`: `io.ankusa.tenant.quota_warning` (the hook that first brings a
+  capped dimension of its quota to the quota's new `warn_percent`, an integer
+  from 1 to 99, default 80), `io.ankusa.tenant.quota_exceeded` (the first hook
+  past it), `io.ankusa.tenant.hold_full` (the first hook its hold share
+  refuses since it last had room), and `io.ankusa.tenant.suspended` and
+  `resumed` (a suspension write, with its `revision`). A quota crossing is
+  announced once per count per node: `Ankusa.Edge.Quota` commits the event's
+  audit row (`tenant.quota_warning`, `tenant.quota_exceeded`, written by
+  `system`) in one synced batch with the tenant's `q:` row, which records the
+  crossing as settled; a checkpoint never writes a flag that is only
+  detected, so a node killed in between announces it at the next crossing
+  and never twice, and a commit that fails is undone a second later. The two
+  quota events carry `data.counted_since` (when the count began), the key a
+  receiver dedupes on with `subject` and `type`, so the warning after a reset
+  is a new announcement. Lifecycle events off, nothing is written. The five
+  types join `LifecycleEventV1` in the AsyncAPI document, and the usage read's
+  `quota.state` gains `warning`. The admin OpenAPI document's `Quota` gains
+  `warn_percent`.
 - **`GET /v1/tenants/{tenant}/usage`: one read of where a tenant stands**
   (ADR 0007 §8; `rate_limits:read` and `tenant:<tenant>`, `:edge` role). It
   answers the tenant's `limit` (what `GET …/rate-limit` answers, less

@@ -141,7 +141,7 @@ defmodule AnkusaServer.Config do
   @fleet_store_keys ~w(type url namespace pool_size)
   @fleet_store_types ~w(redis)
   @rate_limit_keys ~w(rate burst bytes_per_second burst_bytes max_body_bytes max_queue max_queue_bytes quota hold)
-  @quota_keys ~w(period hooks bytes on_exceed)
+  @quota_keys ~w(period hooks bytes on_exceed warn_percent)
   @quota_on_exceed ~w(reject quarantine)
   @hold_keys ~w(max_hooks max_bytes days rate burst)
   @quota_periods ~w(day month manual)
@@ -1215,6 +1215,7 @@ defmodule AnkusaServer.Config do
         |> put_key(:hooks, int_opt(quota, "hooks", path))
         |> put_key(:bytes, int_opt(quota, "bytes", path))
         |> put_key(:on_exceed, atom_enum_opt(quota, "on_exceed", @quota_on_exceed, path))
+        |> put_key(:warn_percent, int_opt(quota, "warn_percent", path))
     end
   end
 

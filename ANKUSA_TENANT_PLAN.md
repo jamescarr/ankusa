@@ -230,7 +230,7 @@ Settled with the owner on 2026-12-08. A bullet does not reopen them.
   *Proof:* `cd packages/ankusa && CASE=usage MIX_ENV=test mix run bench/tenant_policy_drill.exs` → `PASS usage: used=3 remaining=0 state=exceeded held=2 suspension=reject other_tenant=403`.
   *Anchors:* ADR 0007 §8; `packages/ankusa/lib/ankusa/admin/router.ex:207-236,867-937`, `edge/rate_limiter.ex:701-757`, `test/ankusa/admin/router_auth_test.exs:21-47`.
 
-- [ ] **EVT-1 — Lifecycle events for quota warnings, quota exceeded, a full hold share, suspension and resumption** (after: 18)
+- [x] **EVT-1 — Lifecycle events for quota warnings, quota exceeded, a full hold share, suspension and resumption** (after: 18)
   *Why:* a control plane that wants to tell a customer "you are at 80 % of your plan" or "your hooks are being held" would have to poll every tenant's usage. `Ankusa.Lifecycle` already delivers audited changes to `lifecycle.sinks` as CloudEvents with stable ids and a replay (`lifecycle.ex:1-106`), but only for sources, routes and erases.
   *Change:*
   - `quota.warn_percent` (integer 1–99, default 80): `RateLimiter.parse_limit/2` and `validate_limit!/3` (ADR §1's message), the image's `@quota_keys`, `reference.yml`, `admin.v1.yaml`, `docs/configuration.md`.

@@ -895,7 +895,8 @@ defmodule Ankusa.MetricsTest do
                  max_bytes: 1_000_000
                })
 
-      # One tenant past its quota: one counter row, one exceeded tenant.
+      # One tenant past its quota: one counter row, one exceeded tenant, and one
+      # warned tenant (its one hook was past 80 % of a cap of one).
       quota = %{period: :day, hooks: 1}
       assert {:ok, _} = Ankusa.Edge.Quota.charge(inst, "acme", quota, 2)
       assert {:exceeded, _} = Ankusa.Edge.Quota.charge(inst, "acme", quota, 2)
@@ -934,7 +935,7 @@ defmodule Ankusa.MetricsTest do
       assert gauge(scrape, "ankusa_sources_without_dedupe", inst) == 2.0
       assert gauge(scrape, "ankusa_quota_rows", inst) == 1.0
       assert gauge(scrape, "ankusa_quota_tenants_exceeded", inst) == 1.0
-      assert gauge(scrape, "ankusa_quota_tenants_warning", inst) == 0.0
+      assert gauge(scrape, "ankusa_quota_tenants_warning", inst) == 1.0
     end
 
     test "the VM memory gauge reports what the Erlang VM holds" do
