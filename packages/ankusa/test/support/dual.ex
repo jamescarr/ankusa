@@ -38,9 +38,9 @@ defmodule Ankusa.Test.Dual do
     defp table(instance), do: Keyword.fetch!(elem(Ankusa.config(instance).fleet.store, 1), :table)
 
     @impl Ankusa.RateLimiter.Store
-    def hit(_instance, _charges, nil, _timeout_ms), do: :ok
+    def hit(_instance, _charges, _quota, nil, _timeout_ms), do: :ok
 
-    def hit(instance, _charges, claim, _timeout_ms) do
+    def hit(instance, _charges, _quota, claim, _timeout_ms) do
       t = table(instance)
       key = {claim.tenant, claim.source_id, claim.key}
 
@@ -56,6 +56,19 @@ defmodule Ankusa.Test.Dual do
 
     @impl Ankusa.RateLimiter.Store
     def reset(_instance, _tenant, _timeout_ms), do: :ok
+
+    @impl Ankusa.RateLimiter.Store
+    def quota_refund(_instance, _quota, _timeout_ms), do: :ok
+
+    @impl Ankusa.RateLimiter.Store
+    def quota_usage(_instance, _tenant, _window, _timeout_ms),
+      do: {:ok, %{hooks: 0, bytes: 0, counted_since: nil}}
+
+    @impl Ankusa.RateLimiter.Store
+    def quota_reset(_instance, _tenant, _window, _timeout_ms), do: :ok
+
+    @impl Ankusa.RateLimiter.Store
+    def quota_announced(_instance, _tenant, _window, _threshold, _timeout_ms), do: :ok
 
     @impl Ankusa.Dedupe.Store
     def settle(instance, ops, _timeout_ms) do

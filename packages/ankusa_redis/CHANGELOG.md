@@ -6,6 +6,29 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **`Ankusa.RateLimiter.Store.Redis` counts a tenant's period quota (ADR 0007
+  §10).** A hash per tenant and window, `<ns>:qt:{<tenant>}:<window>`, holds
+  `h` (hooks), `b` (body bytes), `c` (when the count began, Redis's clock in
+  milliseconds) and the warning's and refusal's announcement leases `w` and
+  `x`. The hook's one `EVALSHA` checks the quota after the buckets and before
+  the dedupe claim and counts it with the bucket writes: a hook over a cap, a
+  denied bucket, a duplicate and a claim in flight count nothing. The charge
+  that reaches `warn_percent`, and the first refusal, take a lease
+  (`{:ok, :warning}`, `{:quota_exceeded, true}`) that the next charge past the
+  threshold takes again once it runs out, unless `quota_announced/5` confirmed
+  it. A `day` count expires after 2 days, a `month` one after 32, a `manual` one
+  when `quota_reset/4` deletes it; `quota_refund/3` floors at zero;
+  `quota_usage/4` reads `h`, `b` and `c`. A hit without a quota sends no quota
+  key and is still one `EVALSHA`. `bench/quota_store_drill.exs` proves it
+  against the compose Redis.
+
+### Changed
+
+- Implements core's `hit/5` (was `hit/4`) and the four quota callbacks of
+  `Ankusa.RateLimiter.Store`: requires the `ankusa` release that defines them.
+
 ## [0.8.0] - 2026-12-04
 
 ### Changed

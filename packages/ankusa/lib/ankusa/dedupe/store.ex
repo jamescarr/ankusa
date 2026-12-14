@@ -2,7 +2,7 @@ defmodule Ankusa.Dedupe.Store do
   @moduledoc """
   The second phase of a fleet dedupe claim (`dedupe.scope: :fleet`).
 
-  `c:Ankusa.RateLimiter.Store.hit/4` claims a provider event key as *pending*,
+  `c:Ankusa.RateLimiter.Store.hit/5` claims a provider event key as *pending*,
   ahead of the queue writer's own check. What happens after the hook's commit
   settles it, here, in batches, off the request path (`Ankusa.Edge.Fleet`):
 

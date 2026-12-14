@@ -9,7 +9,7 @@ defmodule Ankusa.Edge.Fleet do
   its limit carries one), then the dedupe claim. With both scopes `:node` (the
   default) it is the node's own buckets and quota and nothing else. With a fleet
   scope it makes **one** store call for the hook — the tenant's charges and the
-  dedupe claim together (`c:Ankusa.RateLimiter.Store.hit/4`) — ahead of the
+  dedupe claim together (`c:Ankusa.RateLimiter.Store.hit/5`) — ahead of the
   queue writer's local dedupe check, which still runs. The quota is counted on
   this node (a limit with a quota does not boot under `rate_limits.scope:
   :fleet`), and a hook the claim then refuses (a duplicate, or one in flight on
@@ -222,7 +222,8 @@ defmodule Ankusa.Edge.Fleet do
   defp reply(result), do: result
 
   defp guarded(store, instance, charges, claim, timeout_ms) do
-    store.hit(instance, charges, claim, timeout_ms)
+    # The quota is still counted on this node (FLT-2 moves it into this call).
+    store.hit(instance, charges, nil, claim, timeout_ms)
   catch
     _kind, reason -> {:error, {:crashed, reason}}
   end

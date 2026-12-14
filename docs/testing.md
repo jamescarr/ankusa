@@ -1186,7 +1186,7 @@ plaintext and previous-key entries to the current key, writes nothing and moves
 no version when there is nothing to move, and a node with only the new key then
 reads everything.
 
-`test/ankusa/rate_limiter/store/redis_test.exs` (12 tests) covers the fleet store
+`test/ankusa/rate_limiter/store/redis_test.exs` (21 tests) covers the fleet store
 (`Ankusa.RateLimiter.Store.Redis`, TEN-6) with two instances in one VM on one
 namespace standing in for two edge nodes. **`fleet limiter`**: two nodes enforce
 one tenant's 10 rps combined (the burst plus what refilled, where per-node
@@ -1202,9 +1202,31 @@ the node's own `429`, never a `5xx`, the breaker opens and
 `ankusa_fleet_limiter_degraded` reads `1`, and the half-open probe closes it; and
 a forwarder that delays every reply 500 ms, where the ack p99 over 200 hooks
 stays under 150 ms and the breaker is open. A flushed script cache is answered
-with `EVAL`. The stub-store counterpart, which needs no Redis,
+with `EVAL`. **`fleet quota`** calls the store module directly (core passes no
+quota until FLT-2): three hits admitted under `hooks: 3`, then the refusal that
+takes the announcement's lease and one that does not; a lease that runs out is
+taken again and `quota_announced` ends it, for the refusal and for the warning,
+which exactly one hit is answered; the byte cap, and a first hook bigger than
+it refused with its key still expiring; a refund floors at zero and creates no
+count; a reset begins a new count with a later `counted_since`, which hits,
+refunds and refusals leave alone; a duplicate, a claim in flight, an empty
+bucket and a refusal (which claims nothing) leave the count; a day's key
+expires within two days and a manual one never, and a hit with no quota writes
+no count; 50 concurrent hits against `hooks: 20` admit exactly 20. The
+stub-store counterpart, which needs no Redis,
 is core's `edge_fleet_test.exs`: one store call per hook, the two-phase claim,
 the breaker's open, half-open and failed-probe transitions, and the fallback.
+
+`packages/ankusa_redis/bench/quota_store_drill.exs` is the same contract as one
+self-asserting script (ADR 0007 §10, FLT-1's proof): on a fresh namespace of the
+compose Redis (`REDIS_URL`), it prints `PASS quota_store: …` and adds that a hit
+with no quota still costs one `EVALSHA` (`INFO commandstats`), or prints
+`FAIL quota_store: <why>` and exits 1:
+
+```sh
+cd packages/ankusa_redis && docker compose up -d --wait && \
+  MIX_ENV=test mix run bench/quota_store_drill.exs; docker compose down -v
+```
 
 `test/ankusa/sink/redis_test.exs` (6 tests) covers `Ankusa.Sink.Redis` against
 the same server, subscribing with `Redix.PubSub` in the test process: an inline

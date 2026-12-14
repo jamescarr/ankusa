@@ -36,7 +36,7 @@ defmodule Ankusa.Edge.FleetTest do
     end
 
     @impl Ankusa.RateLimiter.Store
-    def hit(instance, charges, claim, timeout_ms) do
+    def hit(instance, charges, _quota, claim, timeout_ms) do
       t = table(instance)
       :ets.update_counter(t, :hits, 1, {:hits, 0})
       :ets.insert(t, {:last_charges, charges})
@@ -71,6 +71,19 @@ defmodule Ankusa.Edge.FleetTest do
 
     @impl Ankusa.RateLimiter.Store
     def reset(_instance, _tenant, _timeout_ms), do: :ok
+
+    @impl Ankusa.RateLimiter.Store
+    def quota_refund(_instance, _quota, _timeout_ms), do: :ok
+
+    @impl Ankusa.RateLimiter.Store
+    def quota_usage(_instance, _tenant, _window, _timeout_ms),
+      do: {:ok, %{hooks: 0, bytes: 0, counted_since: nil}}
+
+    @impl Ankusa.RateLimiter.Store
+    def quota_reset(_instance, _tenant, _window, _timeout_ms), do: :ok
+
+    @impl Ankusa.RateLimiter.Store
+    def quota_announced(_instance, _tenant, _window, _threshold, _timeout_ms), do: :ok
 
     @impl Ankusa.Dedupe.Store
     def settle(instance, ops, _timeout_ms) do

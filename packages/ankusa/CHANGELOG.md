@@ -127,6 +127,18 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 
 ### Changed
 
+- **`Ankusa.RateLimiter.Store` can count a period quota (ADR 0007 §10).**
+  `hit/4` is now `hit(instance, charges, quota, claim, timeout_ms)`: `quota`
+  is a `t:Ankusa.RateLimiter.Store.quota_charge/0` (tenant, window, caps, body
+  size, TTL, warn percent and announcement lease) or `nil`, checked after the
+  buckets and before the claim in the same call. The result gains
+  `{:ok, :warning}` and `{:quota_exceeded, announce?}`. Four callbacks are new
+  and required: `quota_refund/3`, `quota_usage/4`, `quota_reset/4` and
+  `quota_announced/5`. **A fleet store written outside this repository has to
+  follow:** implement `hit/5` and the four callbacks (`ankusa_redis` does).
+  Core still passes `nil` (`Ankusa.Edge.Fleet`), so nothing a node answers
+  changes yet, and a quota under `rate_limits.scope: :fleet` is still refused
+  at boot.
 - **The quarantine pen's gauge reads counters, and a purge no longer holds up
   its writes.** `Ankusa.Edge.Quarantine.held/1` (what the
   `ankusa_quarantine_*` gauges read every `admin.gauge_interval_ms`) answers
