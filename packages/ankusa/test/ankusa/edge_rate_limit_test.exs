@@ -776,6 +776,151 @@ defmodule Ankusa.Edge.RateLimitTest do
     end
   end
 
+  # ── CP-2: limits at scale (ADR 0007 §8) ─────────────────────────────────────
+
+  defp audit_rows(inst) do
+    {:ok, %{entries: entries}} = Ankusa.Audit.list(inst, limit: 1_000)
+    entries
+  end
+
+  test "a put of the override in force writes nothing and leaves a drained bucket drained" do
+    config = start_edge(%{})
+    inst = config.instance
+    attrs = %{"rate" => 0.001, "burst" => 1}
+
+    assert {:ok, limit} = RateLimiter.put_override(inst, "acme", attrs)
+    assert RateLimiter.hit(inst, "acme") == :ok
+    assert {:error, {:rate_limited, _}} = RateLimiter.hit(inst, "acme")
+    rows = audit_rows(inst)
+
+    assert {:ok, ^limit} = RateLimiter.put_override(inst, "acme", attrs)
+    assert {:error, {:rate_limited, _}} = RateLimiter.hit(inst, "acme")
+    assert audit_rows(inst) == rows
+
+    # A changed limit is a write, and resets the bucket.
+    assert {:ok, _} = RateLimiter.put_override(inst, "acme", %{"rate" => 0.001, "burst" => 2})
+    assert RateLimiter.hit(inst, "acme") == :ok
+    assert length(audit_rows(inst)) == length(rows) + 1
+  end
+
+  test "page/4 merges the overrides with the config's tenants in name order, a page at a time" do
+    config =
+      start_edge(%{tenants: %{"bravo" => %{rate: 1, burst: 1}, "delta" => %{rate: 2, burst: 2}}})
+
+    inst = config.instance
+
+    for tenant <- ["alpha", "charlie", "delta", "echo"],
+        do:
+          assert({:ok, _} = RateLimiter.put_override(inst, tenant, %{"rate" => 3, "burst" => 3}))
+
+    walk = fn walk, cursor, acc ->
+      %{tenants: page, next: next} = RateLimiter.page(inst, cursor, 2)
+      assert length(page) <= 2
+      if next, do: walk.(walk, next, acc ++ page), else: acc ++ page
+    end
+
+    assert Enum.map(walk.(walk, nil, []), fn {tenant, _limit, source} -> {tenant, source} end) ==
+             [
+               {"alpha", :override},
+               {"bravo", :config},
+               {"charlie", :override},
+               {"delta", :override},
+               {"echo", :override}
+             ]
+
+    assert %{default: @open, next: "bravo"} = RateLimiter.page(inst, nil, 2)
+    assert %{next: nil} = RateLimiter.page(inst, "charlie", 2)
+
+    # Limited to some tenants: those that have a limit, in name order, paged.
+    assert %{tenants: [{"bravo", _, :config}, {"echo", _, :override}], next: nil} =
+             RateLimiter.page(inst, nil, 5, ["echo", "bravo", "nobody", "bravo"])
+
+    assert %{tenants: [{"bravo", _, :config}], next: "bravo"} =
+             RateLimiter.page(inst, nil, 1, ["echo", "bravo"])
+
+    # A cursor naming a tenant that is gone pages on from its place.
+    assert RateLimiter.delete_override(inst, "charlie") == :ok
+    assert %{tenants: [{"delta", %{rate: 3}, :override}]} = RateLimiter.page(inst, "charlie", 1)
+
+    stop_supervised!({Ankusa.Instance, inst})
+    start_supervised!({Ankusa.Instance, config})
+
+    assert Enum.map(RateLimiter.page(inst, nil, 10).tenants, &elem(&1, 0)) ==
+             ["alpha", "bravo", "delta", "echo"]
+  end
+
+  test "put_overrides/3 writes the changed tenants in one audited batch, all or nothing" do
+    config = start_edge(%{})
+    inst = config.instance
+    slow = %{"rate" => 0.001, "burst" => 1}
+
+    for tenant <- ["gone", "same", "acme"],
+        do: assert({:ok, _} = RateLimiter.put_override(inst, tenant, slow))
+
+    for tenant <- ["same", "acme"] do
+      assert RateLimiter.hit(inst, tenant) == :ok
+      assert {:error, {:rate_limited, _}} = RateLimiter.hit(inst, tenant)
+    end
+
+    rows = length(audit_rows(inst))
+    quota = %{"period" => "day", "hooks" => 3}
+
+    entries = [
+      {"same", slow},
+      {"acme", %{"rate" => 0.001, "burst" => 2, "quota" => quota}},
+      {"gone", nil},
+      {"never", nil}
+    ]
+
+    assert RateLimiter.put_overrides(inst, entries) ==
+             {:ok, %{put: 1, deleted: 1, unchanged: 2}}
+
+    assert [%{action: "rate_limit.bulk", tenant: nil, detail: detail} | _] = audit_rows(inst)
+
+    assert detail == %{
+             "put" => 1,
+             "deleted" => 1,
+             "tenants" => %{"put" => ["acme"], "deleted" => ["gone"]}
+           }
+
+    assert length(audit_rows(inst)) == rows + 1
+
+    # The changed tenant's bucket was reset, the unchanged one's was not.
+    assert RateLimiter.hit(inst, "acme") == :ok
+    assert {:error, {:rate_limited, _}} = RateLimiter.hit(inst, "same")
+    assert RateLimiter.effective(inst, "gone") == {@open, :default}
+
+    assert stored_json(config, Ankusa.Store.Keys.rate_limit("acme")) ==
+             %{"rate" => 0.001, "burst" => 2}
+
+    assert stored_json(config, Ankusa.Store.Keys.tenant_policy("acme")) == %{"quota" => quota}
+    assert stored_json(config, Ankusa.Store.Keys.rate_limit("gone")) == :not_found
+
+    # The same entries again change nothing and write nothing.
+    assert RateLimiter.put_overrides(inst, entries) ==
+             {:ok, %{put: 0, deleted: 0, unchanged: 4}}
+
+    # One bad entry fails the call, named, with nothing applied.
+    good = %{"rate" => 1, "burst" => 1}
+
+    assert RateLimiter.put_overrides(inst, [
+             {"ccc", good},
+             {"bbb", %{"rate" => 0, "burst" => 1}},
+             {"aaa", good}
+           ]) == {:error, :invalid, "bbb", "rate must be a number greater than 0, got 0"}
+
+    assert RateLimiter.effective(inst, "aaa") == {@open, :default}
+    assert RateLimiter.effective(inst, "ccc") == {@open, :default}
+
+    assert RateLimiter.put_overrides(inst, [{"x", nil}, {"x", good}]) ==
+             {:error, :invalid, "x", "tenant appears more than once"}
+
+    assert RateLimiter.put_overrides(inst, for(i <- 1..1001, do: {"t#{i}", nil})) ==
+             {:error, :invalid, nil, "at most 1000 tenants per call"}
+
+    assert length(audit_rows(inst)) == rows + 1
+  end
+
   # ── QUO-2: a period quota on a configured limit (ADR 0007 §1, §2, §4) ───────
 
   @day_quota %{rate: 1_000_000, burst: 1_000_000, quota: %{period: :day, hooks: 3}}

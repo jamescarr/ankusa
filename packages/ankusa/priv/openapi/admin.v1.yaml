@@ -80,8 +80,9 @@ tags:
   - name: rate_limits
     description: |
       Per-tenant ingest rate limits: config values plus this node's runtime
-      overrides (persisted in the node's store), and the reset of a tenant's
-      period quota count. `:edge` role only; node-local.
+      overrides (persisted in the node's store), set one tenant at a time or up
+      to 1 000 in one write, and the reset of a tenant's period quota count. A
+      write that changes nothing writes nothing. `:edge` role only; node-local.
   - name: tenants
     description: |
       Erase a whole tenant on this node: `DELETE /v1/tenants/{tenant}?confirm={tenant}`
@@ -742,25 +743,101 @@ paths:
     get:
       operationId: listRateLimits
       tags: [rate_limits]
-      summary: Every limit this node enforces
+      summary: Every limit this node enforces, a page at a time
       description: |
         The configured default and the configured tenants, unioned with this
-        node's runtime overrides (an override wins). Sorted by tenant id.
-        `default` is `null` when the config sets none, which with no tenant
-        entry means unlimited.
+        node's runtime overrides (an override wins), in tenant id order, a page
+        at a time: at most `limit` tenants (1 000, which is also the default),
+        and `next_cursor`, the last tenant of the page, to pass as `cursor` for
+        the next one (`null` on the last page). A caller that does not follow
+        `next_cursor` sees the first 1 000 tenants only. `default` is `null`
+        when the config sets none, which with no tenant entry means unlimited.
+        A caller limited to some tenants gets only those, paged the same way.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: Most tenants in the page. Values outside 1..1000 are clamped to that range.
+          schema:
+            type: integer
+            default: 1000
+        - name: cursor
+          in: query
+          required: false
+          description: The `next_cursor` of the previous page; the page starts after that tenant.
+          schema:
+            type: string
+        - name: tenant
+          in: query
+          required: false
+          description: Narrow the page to this tenant (it must be one the caller holds).
+          schema:
+            type: string
       responses:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
         '200':
-          description: The default, if any, and every tenant with a limit — configured or overridden.
+          description: The default, if any, and a page of the tenants with a limit — configured or overridden.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RateLimits'
+        '400':
+          $ref: '#/components/responses/InvalidFilter'
         '409':
           $ref: '#/components/responses/RoleNotEnabled'
+    put:
+      operationId: putRateLimits
+      tags: [rate_limits]
+      summary: Set or delete many tenants' overrides in one write
+      description: |
+        Up to 1 000 tenants' overrides, each a whole limit as
+        `PUT /v1/tenants/{tenant}/rate-limit` takes it, or `null` to delete
+        the tenant's override. Every limit is checked first, and the first one
+        that is not valid (in tenant id order) is a `400` naming its tenant,
+        with nothing applied. The tenants whose limit changes are then written
+        in one synced batch with one `rate_limit.bulk` audit row, and only their
+        buckets are reset; a limit equal to the override in force, and a
+        `null` for a tenant without one, count as `unchanged`. A write that
+        changes nothing writes nothing. Needs `rate_limits:write` and
+        `tenant:*`. The body is at most 1 MiB.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RateLimitsBulk'
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '200':
+          description: What the write did.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitsBulkResult'
+              examples:
+                written:
+                  value: {put: 1000, deleted: 0, unchanged: 0}
+        '400':
+          $ref: '#/components/responses/InvalidRateLimit'
+        '409':
+          $ref: '#/components/responses/RoleNotEnabled'
+        '503':
+          description: '`store_unavailable`: this node''s store could not be written, so nothing changed. `audit_backlog` (with `Retry-After: 60`): the audit trail is over its ceiling, so the change is not made. Both are transient: retry.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                storeDown:
+                  value: {error: store_unavailable}
+                auditBacklog:
+                  value: {error: audit_backlog}
   /v1/tenants/{tenant}/rate-limit:
     parameters:
       - name: tenant
@@ -801,7 +878,8 @@ paths:
         survives a restart of this node. Takes effect at once: the tenant's
         bucket is reset, so a raised limit is not held back by the old limit's
         accumulated debt. A `{rate, burst}` pair is required whole — neither key
-        is inferred.
+        is inferred. A limit equal to the override in force changes nothing: it
+        is answered `200` with no store write, no audit row and no bucket reset.
       requestBody:
         required: true
         content:
@@ -2782,6 +2860,34 @@ components:
         revision:
           type: integer
           minimum: 1
+    RateLimitsBulk:
+      type: object
+      description: Many tenants' overrides, by tenant id. `null` deletes the tenant's override.
+      required: [tenants]
+      additionalProperties: false
+      properties:
+        tenants:
+          type: object
+          maxProperties: 1000
+          additionalProperties:
+            oneOf:
+              - $ref: '#/components/schemas/RateLimit'
+              - type: 'null'
+    RateLimitsBulkResult:
+      type: object
+      description: How many tenants' overrides were set, deleted, and left as they were.
+      required: [put, deleted, unchanged]
+      additionalProperties: false
+      properties:
+        put:
+          type: integer
+          minimum: 0
+        deleted:
+          type: integer
+          minimum: 0
+        unchanged:
+          type: integer
+          minimum: 0
     TenantRateLimit:
       type: object
       description: |
@@ -2825,7 +2931,7 @@ components:
             limit applies, so the tenant is unlimited.
     RateLimits:
       type: object
-      required: [default, tenants]
+      required: [default, tenants, next_cursor]
       properties:
         default:
           oneOf:
@@ -2836,9 +2942,12 @@ components:
             none. It is never an override: overrides are per tenant.
         tenants:
           type: array
-          description: Sorted by tenant id.
+          description: Sorted by tenant id; at most `limit` of them.
           items:
             $ref: '#/components/schemas/TenantRateLimit'
+        next_cursor:
+          type: [string, 'null']
+          description: The last tenant of this page, to pass as `cursor` for the next; `null` on the last page.
     RoutesHealth:
       type: object
       description: |
@@ -3139,6 +3248,9 @@ components:
         message:
           type: string
           description: Human-readable reason, on the `invalid_*` codes that carry one.
+        tenant:
+          type: string
+          description: Present on an `invalid_rate_limit` of `PUT /v1/rate-limits` that one tenant's entry caused; the tenant whose limit was refused.
         role:
           type: string
           description: Present on `role_not_enabled`; the role this node does not run.
@@ -3170,7 +3282,7 @@ components:
             badTenant:
               value: {error: invalid_tenant}
     InvalidRateLimit:
-      description: '`400`. `invalid_rate_limit`: the body is not a JSON object, or not a limit — `rate` and `burst` are both required, `rate` is a number greater than 0, `burst` an integer of at least 1, the optional keys are in range (`burst_bytes` needs `bytes_per_second`; `max_body_bytes` is at most the instance''s; `quota.on_exceed: quarantine` needs `wal.type` `disk` or `dual`; `quota.warn_percent` is an integer from 1 to 99), and unknown fields are refused. `message` says which.'
+      description: '`400`. `invalid_rate_limit`: the body is not a JSON object, or not a limit — `rate` and `burst` are both required, `rate` is a number greater than 0, `burst` an integer of at least 1, the optional keys are in range (`burst_bytes` needs `bytes_per_second`; `max_body_bytes` is at most the instance''s; `quota.on_exceed: quarantine` needs `wal.type` `disk` or `dual`; `quota.warn_percent` is an integer from 1 to 99), and unknown fields are refused. `message` says which. On `PUT /v1/rate-limits` the body must be `{"tenants": {...}}` of at most 1 000 tenants and 1 MiB, and a refused entry (a bad limit, a tenant id that does not match `[A-Za-z0-9_-]{1,64}`, a value neither an object nor `null`) is named by `tenant`; nothing in the body was applied.'
       content:
         application/json:
           schema:
@@ -3186,6 +3298,10 @@ components:
               value: {error: invalid_rate_limit, message: 'burst_bytes needs bytes_per_second'}
             notJson:
               value: {error: invalid_rate_limit, message: 'body must be a JSON object'}
+            bulkEntry:
+              value: {error: invalid_rate_limit, tenant: globex, message: 'rate must be a number greater than 0, got 0'}
+            bulkTooMany:
+              value: {error: invalid_rate_limit, message: 'at most 1000 tenants per call'}
     RoleNotEnabled:
       description: '`409`. `role_not_enabled`: this node does not run the role the route needs. Ask another node.'
       content:

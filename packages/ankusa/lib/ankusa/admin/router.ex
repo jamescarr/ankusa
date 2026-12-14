@@ -31,7 +31,8 @@ defmodule Ankusa.Admin.Router do
   | `GET /v1/quarantine`, `DELETE /v1/quarantine` (either class: `?class=policy` for held hooks) | `quarantine:read` / `quarantine:write` + a `tenant` (filtered) |
   | `GET /v1/tenants/:tenant/sources[/:name]` | `sources:read` + `tenant:<tenant>` |
   | `POST/PUT/DELETE /v1/tenants/:tenant/sources[/:name]` | `sources:write` + `tenant:<tenant>` |
-  | `GET /v1/rate-limits` | `rate_limits:read` + a `tenant` (filtered) |
+  | `GET /v1/rate-limits` (paged: `limit`, `cursor`) | `rate_limits:read` + a `tenant` (filtered) |
+  | `PUT /v1/rate-limits` (up to 1 000 tenants' overrides in one write) | `rate_limits:write` + `tenant:*` |
   | `GET/PUT/DELETE /v1/tenants/:tenant/rate-limit` | `rate_limits:read` / `rate_limits:write` + `tenant:<tenant>` |
   | `POST /v1/tenants/:tenant/quota/reset` | `rate_limits:write` + `tenant:<tenant>` |
   | `GET /v1/tenants/:tenant/usage` | `rate_limits:read` + `tenant:<tenant>` |
@@ -79,6 +80,8 @@ defmodule Ankusa.Admin.Router do
   @max_replay_body 65_536
   @max_source_body 65_536
   @max_rate_limit_body 65_536
+  # A bulk write: at most 1 000 tenants' limits, each well under 1 KiB.
+  @max_rate_limits_body 1_048_576
   # `{"mode": "...", "reason": "<at most 256 bytes>"}`
   @max_suspension_body 4_096
   # `{"level": "..."}`
@@ -221,6 +224,12 @@ defmodule Ankusa.Admin.Router do
   # source management.
   get "/v1/rate-limits" do
     scoped_role(conn, "rate_limits:read", :edge, &rate_limits_index/2)
+  end
+
+  # Many tenants' overrides in one write: like the listing it spans tenants,
+  # and like a suspension it needs `tenant:*`.
+  put "/v1/rate-limits" do
+    global_role(conn, "rate_limits:write", :edge, &rate_limits_put/1)
   end
 
   get "/v1/tenants/:tenant/rate-limit" do
@@ -1020,17 +1029,84 @@ defmodule Ankusa.Admin.Router do
   # ── per-tenant rate limits ──────────────────────────────────────────────────
 
   # The node default applies to every tenant and names none; the overrides are
-  # per tenant, so a tenant-limited caller sees only its own.
+  # per tenant, so a tenant-limited caller sees only its own. A page of at most
+  # `limit` tenants (1 000, the default too) in name order; `cursor` is the
+  # previous page's `next_cursor`, the last tenant it held, and `next_cursor` is
+  # `null` on the last page.
   defp rate_limits_index(conn, tenants) do
-    %{default: default, tenants: overrides} = RateLimiter.list(instance(conn))
+    params = Plug.Conn.fetch_query_params(conn).query_params
 
-    send_json(conn, 200, %{
-      default: limit(default),
-      tenants:
-        for {tenant, limit, source} <- overrides, tenants == nil or tenant in tenants do
-          rate_limit_entry(tenant, {limit, source})
+    with {:ok, limit} <- int_param(params, "limit", @max_limit),
+         {:ok, cursor} <- rate_limits_cursor(params) do
+      %{default: default, tenants: entries, next: next} =
+        RateLimiter.page(instance(conn), cursor, limit |> max(1) |> min(@max_limit), tenants)
+
+      send_json(conn, 200, %{
+        default: default,
+        tenants:
+          for({tenant, limit, source} <- entries, do: rate_limit_entry(tenant, {limit, source})),
+        next_cursor: next
+      })
+    else
+      {:error, field} -> invalid_filter(conn, field)
+    end
+  end
+
+  defp rate_limits_cursor(params) do
+    case string_param(params, "cursor") do
+      {:ok, nil} -> {:ok, nil}
+      {:ok, cursor} -> if valid_identity?(cursor), do: {:ok, cursor}, else: {:error, "cursor"}
+      {:error, _key} -> {:error, "cursor"}
+    end
+  end
+
+  # `{"tenants": {"<tenant>": {limit} | null, …}}`: every limit checked, then
+  # the ones that change something written in one synced batch with one
+  # `rate_limit.bulk` audit row, or nothing at all (`RateLimiter.put_overrides/3`).
+  defp rate_limits_put(conn) do
+    case Ankusa.Http.read_body_limited(conn, @max_rate_limits_body, read_opts(conn)) do
+      {:ok, body, conn} ->
+        case JSON.decode(body) do
+          {:ok, map} when is_map(map) -> bulk_put(conn, map)
+          _ -> invalid_rate_limit(conn, "body must be a JSON object")
         end
-    })
+
+      {:too_large, conn} ->
+        invalid_rate_limit(conn, "body must be at most #{@max_rate_limits_body} bytes")
+
+      {:error, _reason, conn} ->
+        invalid_rate_limit(conn, "body must be a JSON object")
+    end
+  end
+
+  defp bulk_put(conn, body) do
+    case {unknown_key(body, ["tenants"]), body} do
+      {key, _body} when is_binary(key) ->
+        invalid_rate_limit(conn, "unknown field #{inspect(key)}")
+
+      {nil, %{"tenants" => tenants}} when is_map(tenants) ->
+        case RateLimiter.put_overrides(instance(conn), Map.to_list(tenants),
+               audit: Context.from_conn(conn)
+             ) do
+          {:ok, counts} ->
+            send_json(conn, 200, counts)
+
+          {:error, :invalid, nil, message} ->
+            invalid_rate_limit(conn, message)
+
+          {:error, :invalid, tenant, message} ->
+            send_json(conn, 400, %{error: "invalid_rate_limit", tenant: tenant, message: message})
+
+          {:error, :audit_backlog} ->
+            audit_backlog(conn)
+
+          {:error, :store_unavailable} ->
+            send_json(conn, 503, %{error: "store_unavailable"})
+        end
+
+      {nil, _body} ->
+        invalid_rate_limit(conn, "tenants must be an object of tenant id to limit or null")
+    end
   end
 
   defp rate_limit_get(conn, tenant) do
@@ -1189,9 +1265,6 @@ defmodule Ankusa.Admin.Router do
     }
     |> Map.merge(Map.drop(limit || %{}, [:rate, :burst]))
   end
-
-  defp limit(nil), do: nil
-  defp limit(limit), do: limit
 
   # The body is a limit, not a spec: two required keys. A body that is empty,
   # oversized, unparseable, or not an object is the same `invalid_rate_limit`,

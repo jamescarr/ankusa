@@ -8,6 +8,12 @@ this project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The generated admin types: `listRateLimits` takes `limit`, `cursor` and
+  `tenant`, and `RateLimits` gains `next_cursor` (the list is paged, 1 000
+  tenants at most); `putRateLimits` (`PUT /v1/rate-limits`) sets or deletes up
+  to 1 000 tenants' overrides in one write (`RateLimitsBulk` in,
+  `RateLimitsBulkResult` out: `put`, `deleted`, `unchanged`); `Error` gains
+  `tenant`, the tenant a bulk write's `invalid_rate_limit` names.
 - `Message.event_type`: the provider's event name (for example `invoice.paid`)
   from the message (`null` when none); a non-string value is `invalid_field`.
 - The generated admin types: the `QuarantinePurge` result of

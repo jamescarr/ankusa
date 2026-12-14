@@ -1698,7 +1698,8 @@ this node's queue (pending or in flight) is `409 source_has_deliveries`
 `409 role_not_enabled` otherwise), then deletes; rows in flight settle on
 their own. The check is this node's queue only, like the DLQ. The `:edge`
 role also gets
-`GET /v1/rate-limits` and `GET|PUT|DELETE /v1/tenants/{tenant}/rate-limit`,
+`GET|PUT /v1/rate-limits` (a paged list, and up to 1 000 tenants' overrides in
+one write) and `GET|PUT|DELETE /v1/tenants/{tenant}/rate-limit`,
 which read and adjust this node's per-tenant ingest limits, and
 `POST /v1/tenants/{tenant}/quota/reset`, which clears a tenant's quota count
 ([Rate limits](#rate-limits)), `GET /v1/tenants/{tenant}/usage`, one read of
@@ -1755,7 +1756,7 @@ a [tenant erase](multi-tenancy.md#erasing-a-tenant), and `PUT|DELETE /v1/tenants
 [log level](#logs) (`PUT /v1/log-level`) and [reloads its config](#reloading-the-config)
 (`POST /v1/config/reload`).
 `audit:read` reads `GET /v1/audit`: every change to a source, route, IP rule,
-rate-limit override, quota reset, tenant suspension, quarantine purge, replay job, log-level change or config reload, newest first, with
+rate-limit override (one row for a bulk write), quota reset, tenant suspension, quarantine purge, replay job, log-level change or config reload, newest first, with
 `since`, `until` (ms), `actor`, `action`, `tenant`, `limit` and `cursor`
 filters. The trail spans tenants, so a reader without `tenant:*` sees only its
 own tenants' rows (none of the rows that belong to no tenant), and naming
@@ -2234,7 +2235,7 @@ the tenant's own denials, so rejections are not logged. A hook that clears the
 hook bucket and is then denied on bytes has spent its hook token.
 
 Tenant limits can also be adjusted at runtime, with no restart:
-`GET /v1/rate-limits` and `GET|PUT|DELETE /v1/tenants/{tenant}/rate-limit` on
+`GET|PUT /v1/rate-limits` and `GET|PUT|DELETE /v1/tenants/{tenant}/rate-limit` on
 `admin.port` (`:edge` role only, `409 role_not_enabled` elsewhere). The body of
 a `PUT` takes every key above, `quota` included, and the override replaces the
 tenant's limit whole. An override lives on **the node that accepted it** and is
@@ -2242,8 +2243,36 @@ persisted in this node's store (its rate keys in one key per tenant, its quota
 and hold in another), the same node-local model as
 `source_store.type: persistent`'s API-managed sources — put durable limits in
 the config. `PUT` and `DELETE` reset that tenant's buckets, so a raised limit
-is not held back by the old limit's accumulated debt. There is no "unlimited"
+is not held back by the old limit's accumulated debt; a `PUT` of the limit the
+tenant already has changes nothing at all (no store write, no audit row, no
+reset), so a control plane may reconcile on a timer. There is no "unlimited"
 value: to exempt a tenant from a `default`, give it a high limit of its own.
+
+`GET /v1/rate-limits` is paged: at most `limit` tenants (1 000, also the
+default) in tenant id order, the configured ones and the overrides together,
+and `next_cursor`, the page's last tenant, to pass as `cursor` for the next page
+(`null` on the last one). A caller that ignores `next_cursor` sees the first
+1 000 tenants only. `PUT /v1/rate-limits` (`rate_limits:write` and `tenant:*`)
+sets or deletes up to 1 000 tenants' overrides in one write:
+
+```sh
+curl -X PUT http://127.0.0.1:4002/v1/rate-limits \
+  -H "authorization: Bearer $ADMIN_TOKEN" \
+  -d '{"tenants": {"acme": {"rate": 500, "burst": 1000}, "initech": null}}'
+# {"put":1,"deleted":1,"unchanged":0}
+```
+
+Each value is a whole limit, as the single `PUT` takes it, or `null` to delete
+the tenant's override; the body is at most 1 MiB. Every limit is checked first,
+and the first one that is not valid (in tenant id order) is
+`400 {"error":"invalid_rate_limit","tenant":…,"message":…}` with nothing
+applied; more than 1 000 tenants is `400` with `at most 1000 tenants per call`.
+The tenants whose limit changes are written in one synced batch with one
+`rate_limit.bulk` audit row naming them, and only their buckets are reset; a
+limit equal to the one in force, or a `null` for a tenant without an override,
+counts as `unchanged`, and a write that changes nothing writes nothing. A store
+that cannot take the write is `503 store_unavailable` (`503 audit_backlog` while
+the audit trail is over its ceiling), and nothing changed.
 
 #### Fleet scope
 

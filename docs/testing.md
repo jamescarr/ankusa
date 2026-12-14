@@ -1903,7 +1903,14 @@ throw, an exit or `CASE_TIMEOUT_MS` (default 5 minutes) fails that case, the
 cases after it still run, and whatever instances it left running are stopped.
 A `CASE` with no file is `FAIL <name>: no such case`; any failure exits 1.
 `bench:tenants`, and so CI's `bench-tenant` job, runs every case, so a case
-keeps running after its bullet merged. `harness` checks the drill's own
+keeps running after its bullet merged. `limits_bulk` writes 1 000 tenants'
+overrides with one `PUT /v1/rate-limits` (one `rate_limit.bulk` audit row;
+the same body again is all `unchanged` and writes none), pages 1 001
+overrides as 1 000 and one with `next_cursor`, shows a single `PUT` of the
+limit in force leaving a drained bucket drained with no audit row, refuses a
+body with one bad limit naming its tenant and changing none, refuses 1 001
+tenants and a token without `tenant:*`, and lists the same pages after a
+restart. `harness` checks the drill's own
 helpers: three hooks of two tenants posted, delivered and stored, the admin
 API answering, and the store's count unchanged by a restart. `quota_engine`
 calls the quota counter directly: five charges against `hooks: 3` admit three

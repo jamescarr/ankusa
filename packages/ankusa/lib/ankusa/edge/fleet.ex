@@ -388,19 +388,33 @@ defmodule Ankusa.Edge.Fleet do
     :ok
   end
 
-  @doc "Forget `tenant`'s fleet buckets (its limit changed). Best effort."
-  @spec reset_tenant(atom(), String.t()) :: :ok
-  def reset_tenant(instance, tenant) do
+  @doc """
+  Forget the fleet buckets of `tenants` (their limits changed). Best effort: one
+  store call per tenant, and the first that does not answer `:ok` ends it, so a
+  store that is down costs one timeout, not one per tenant. The buckets left
+  behind expire once they are full again.
+  """
+  @spec reset_tenants(atom(), [String.t()]) :: :ok
+  def reset_tenants(instance, tenants) do
     config = Ankusa.config(instance)
 
     if config.rate_limits.scope == :fleet do
       {store, _opts} = config.fleet.store
-      _ = store.reset(instance, tenant, config.fleet.timeout_ms * 5)
+      reset_each(store, instance, tenants, config.fleet.timeout_ms * 5)
     end
 
     :ok
   catch
     _kind, _reason -> :ok
+  end
+
+  defp reset_each(_store, _instance, [], _timeout_ms), do: :ok
+
+  defp reset_each(store, instance, [tenant | rest], timeout_ms) do
+    case store.reset(instance, tenant, timeout_ms) do
+      :ok -> reset_each(store, instance, rest, timeout_ms)
+      _failed -> :ok
+    end
   end
 
   # ── process ─────────────────────────────────────────────────────────────────

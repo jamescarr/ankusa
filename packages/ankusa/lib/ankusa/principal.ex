@@ -27,7 +27,7 @@ defmodule Ankusa.Principal do
   | `dlq:read` | `GET /v1/dlq`; `dlq:write`: starting a `dlq` replay |
   | `replays:read`, `replays:write` | replay jobs (`dlq:write` / `quarantine:write` as well for those kinds) |
   | `quarantine:read`, `quarantine:write` | the quarantine pen |
-  | `rate_limits:read`, `rate_limits:write` | per-tenant rate limits, quota resets and the usage read (`GET /v1/tenants/:tenant/usage`) |
+  | `rate_limits:read`, `rate_limits:write` | per-tenant rate limits (the bulk write, `PUT /v1/rate-limits`, also needs `tenant:*`), quota resets and the usage read (`GET /v1/tenants/:tenant/usage`) |
   | `tenants:write` | `DELETE /v1/tenants/:tenant` (a tenant erase), `GET /v1/tenants/:tenant/erase`, and `PUT`/`DELETE /v1/tenants/:tenant/suspension` (suspend and resume a tenant); with `tenant:*` |
   | `routes:read`, `routes:write` | route definitions, IP rules, the dry run |
   | `claims:read` | claim-check gateway reads |

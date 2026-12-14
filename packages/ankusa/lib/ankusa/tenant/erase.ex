@@ -117,7 +117,7 @@ defmodule Ankusa.Tenant.Erase do
              ],
              sync: true
            ),
-         :ok <- Ankusa.Edge.Fleet.reset_tenant(instance, tenant) do
+         :ok <- Ankusa.Edge.Fleet.reset_tenants(instance, [tenant]) do
       {:ok, %{rate_limits: n}}
     end
   end

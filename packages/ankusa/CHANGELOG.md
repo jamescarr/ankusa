@@ -13,6 +13,18 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 
 ### Added
 
+- **`PUT /v1/rate-limits`: many tenants' overrides in one write** (ADR 0007
+  §8; `rate_limits:write` and `tenant:*`, `:edge` role). The body is
+  `{"tenants": {"<tenant>": {limit} | null, …}}`, at most 1 000 tenants and
+  1 MiB; `null` deletes the tenant's override. Every limit is checked first,
+  and one bad entry is `400 invalid_rate_limit` naming its `tenant`, with
+  nothing applied. The tenants whose limit changes are written in one synced
+  batch with one `rate_limit.bulk` audit row (`detail`: the `put` and
+  `deleted` counts and the `tenants` of each), and only their buckets are
+  reset; the answer is `200 {"put","deleted","unchanged"}`. A body that
+  changes nothing writes nothing. In Elixir: `Ankusa.Edge.RateLimiter.put_overrides/3`.
+  The OpenAPI document carries it (`putRateLimits`, `RateLimitsBulk`,
+  `RateLimitsBulkResult`), and `Error` gains `tenant`.
 - **Lifecycle events for a tenant's quota, hold share and suspension** (ADR
   0007 §3, §9). With `lifecycle.sinks` set, a node announces, with the tenant
   as `subject`: `io.ankusa.tenant.quota_warning` (the hook that first brings a
@@ -182,6 +194,22 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 
 ### Changed
 
+- **`GET /v1/rate-limits` is paged** (ADR 0007 §8): at most `limit` tenants
+  (1 000, also the default) in tenant id order, and `next_cursor`, the page's
+  last tenant, to pass as `cursor` for the next page (`null` on the last). A
+  caller that does not follow `next_cursor` sees the first 1 000 tenants only.
+  A page is read from an ordered index of the overrides, so its cost no longer
+  grows with the number of tenants. `Ankusa.Edge.RateLimiter.list/1` is
+  replaced by `page/4`.
+- **A `PUT` that changes nothing does nothing.** A
+  `PUT /v1/tenants/{tenant}/rate-limit` of the limit already in force, and a
+  `PUT /v1/tenants/{tenant}/suspension` of the mode and reason already in
+  force, answer `200` as before but write no store row and no audit row,
+  reset no bucket, and take no new `revision` (so no lifecycle event), as
+  `Ankusa.Audit` says of a request that changes nothing. A control plane that
+  reconciles on a timer no longer hands every tenant a fresh burst each pass.
+- `Ankusa.Edge.Fleet.reset_tenant/2` is `reset_tenants/2`, which takes a list
+  and stops at the first tenant the fleet store does not answer for.
 - **`Ankusa.RateLimiter.Store` can count a period quota (ADR 0007 §10).**
   `hit/4` is now `hit(instance, charges, quota, claim, timeout_ms)`: `quota`
   is a `t:Ankusa.RateLimiter.Store.quota_charge/0` (tenant, window, caps, body

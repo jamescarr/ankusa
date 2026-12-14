@@ -180,6 +180,21 @@ defmodule Ankusa.Tenant.SuspensionTest do
       assert third.revision > r2 + 1
     end
 
+    test "a put of the mode and reason in force writes nothing and keeps the revision" do
+      inst = start_edge().instance
+      rows = fn -> Ankusa.Audit.list(inst, action: "tenant.suspend") end
+
+      assert {:ok, first} = Suspension.put(inst, "acme", %{"mode" => "reject", "reason" => "a"})
+      before = rows.()
+
+      assert Suspension.put(inst, "acme", %{"mode" => "reject", "reason" => "a"}) == {:ok, first}
+      assert rows.() == before
+
+      # Another reason is a write, with a higher revision.
+      assert {:ok, second} = Suspension.put(inst, "acme", %{"mode" => "reject"})
+      assert second.revision > first.revision
+    end
+
     test "the p: row holds the suspension beside an override's quota, and survives a restart" do
       config = start_edge()
       inst = config.instance
