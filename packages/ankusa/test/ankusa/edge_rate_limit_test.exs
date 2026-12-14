@@ -1147,17 +1147,14 @@ defmodule Ankusa.Edge.RateLimitTest do
              )
   end
 
-  test "quota: a quota under rate_limits.scope: fleet does not boot" do
+  test "quota: a quota boots under rate_limits.scope: fleet" do
     config =
       Ankusa.Config.new(
         fleet: %{store: {Ankusa.Edge.RateLimitTest, []}},
         rate_limits: %{scope: :fleet, default: @day_quota}
       )
 
-    error = assert_raise ArgumentError, fn -> RateLimiter.validate_config!(config) end
-
-    assert error.message ==
-             "rate_limits.default.quota is not supported with rate_limits.scope: fleet"
+    assert :ok = RateLimiter.validate_config!(config)
   end
 
   # ── QUO-3: a quota on an override (ADR 0007 §1, §7) ─────────────────────────
@@ -1337,9 +1334,9 @@ defmodule Ankusa.Edge.RateLimitTest do
              RateLimiter.effective(config.instance, "acme")
   end
 
-  test "quota: an override with a quota is refused under rate_limits.scope: fleet" do
-    # The limiter alone: the write is refused before it reaches the fleet store,
-    # and the store this config names is not one.
+  test "quota: under rate_limits.scope: fleet an override takes one, and fleet_quota/3 is its charge" do
+    # The limiter alone: `fleet_quota/3` reads the effective limit and builds
+    # what the fleet store is sent, and the store this config names is not one.
     config =
       test_config(
         fleet: %{store: {Ankusa.Edge.RateLimitTest, []}},
@@ -1349,17 +1346,37 @@ defmodule Ankusa.Edge.RateLimitTest do
     put_config(config)
     start_store!(config)
     start_limiter(config)
+    inst = config.instance
 
-    assert {:error, :invalid, "quota is not supported with rate_limits.scope: fleet"} =
-             RateLimiter.put_override(config.instance, "acme", %{
-               "rate" => 1,
-               "burst" => 1,
-               "quota" => @json_quota
-             })
+    assert RateLimiter.fleet_quota(inst, "acme", 7) == nil
 
-    assert {:ok, %{rate: 1, burst: 1}} =
-             RateLimiter.put_override(config.instance, "acme", %{"rate" => 1, "burst" => 1})
+    month = %{"period" => "month", "bytes" => 100, "warn_percent" => 50}
+
+    for {tenant, quota} <- [{"acme", @json_quota}, {"globex", month}, {"initech", manual()}] do
+      assert {:ok, %{quota: _}} =
+               RateLimiter.put_override(inst, tenant, %{
+                 "rate" => 1,
+                 "burst" => 1,
+                 "quota" => quota
+               })
+    end
+
+    now = System.system_time(:millisecond)
+
+    assert {%{tenant: "acme", window: day, hooks: 3, bytes: nil, size: 7} = charge,
+            %{period: :day, hooks: 3}} = RateLimiter.fleet_quota(inst, "acme", 7)
+
+    assert day == "d#{div(now, 86_400_000)}"
+    assert %{ttl_ms: 172_800_000, warn_percent: 80, lease_ms: 30_000} = charge
+
+    assert {%{window: "m" <> _, hooks: nil, bytes: 100, ttl_ms: 2_764_800_000, warn_percent: 50},
+            _quota} = RateLimiter.fleet_quota(inst, "globex", 0)
+
+    assert {%{window: "manual", ttl_ms: nil}, %{period: :manual}} =
+             RateLimiter.fleet_quota(inst, "initech", 0)
   end
+
+  defp manual, do: %{"period" => "manual", "hooks" => 10}
 
   # ── HLD-6: past the quota, refuse or hold (ADR 0007 §1, §4, §5) ─────────────
 

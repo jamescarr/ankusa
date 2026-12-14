@@ -8,8 +8,9 @@
 #     REDIS_URL        default redis://localhost:6399
 #
 # Boots one edge node whose fleet store is `Ankusa.RateLimiter.Store.Redis` on a
-# fresh namespace and calls the store module directly (core passes no quota
-# until FLT-2): admissions and refusals, the refusal's and the warning's lease,
+# fresh namespace and calls the store module directly (core's side, through the
+# routers, is `fleet_quota_drill.exs`): admissions and refusals, the refusal's
+# and the warning's lease,
 # `quota_announced`, usage, refunds, a reset and its `counted_since`, hits that
 # must spend nothing, the keys' TTLs, and that a hit without a quota is still
 # one `EVALSHA`. Prints one line, `PASS quota_store: …` or

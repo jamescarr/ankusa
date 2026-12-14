@@ -3307,11 +3307,7 @@ defmodule AnkusaServer.ConfigTest do
            wal: {type: none}
            rate_limits: {tenants: {acme: {rate: 1, burst: 1, quota: {period: day, hooks: 1, on_exceed: quarantine}}}}
            """,
-           "rate_limits.tenants.acme.quota.on_exceed: quarantine needs wal.type disk or dual"},
-          {"""
-           rate_limits: {scope: fleet, default: {rate: 1, burst: 1, quota: {period: day, hooks: 1}}}
-           fleet: {store: {url: "redis://redis:6379"}}
-           """, "rate_limits.default.quota is not supported with rate_limits.scope: fleet"}
+           "rate_limits.tenants.acme.quota.on_exceed: quarantine needs wal.type disk or dual"}
         ] do
       path = tmp_config(yaml <> "\n")
       error = assert_raise ConfigError, fn -> Config.load!(path: path, env: %{}) end
@@ -3340,6 +3336,19 @@ defmodule AnkusaServer.ConfigTest do
            }
 
     assert rate_limits.tenants["globex"].quota == %{period: :day, hooks: 3, warn_percent: 90}
+  end
+
+  test "a quota loads under rate_limits.scope: fleet, where the fleet store counts it" do
+    path =
+      tmp_config("""
+      rate_limits: {scope: fleet, default: {rate: 1, burst: 1, quota: {period: day, hooks: 1}}}
+      fleet: {store: {url: "redis://redis:6379"}}
+      """)
+
+    rate_limits = Config.load!(path: path, env: %{}).config.rate_limits
+
+    assert rate_limits.scope == :fleet
+    assert rate_limits.default.quota == %{period: :day, hooks: 1}
   end
 
   test "a limit's hold maps to core's: integer keys and a number rate, on the default and a tenant" do

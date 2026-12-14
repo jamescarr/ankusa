@@ -61,6 +61,25 @@ defmodule Ankusa.Edge.Quota do
   While the process is restarting its tables are gone: `charge/4` admits
   without counting (`{:ok, nil}`) and `usage/3` reports zeros.
 
+  ## In a fleet
+
+  Under `rate_limits.scope: :fleet` the count is the fleet store's
+  (`Ankusa.RateLimiter.Store`, ADR 0007 §10), taken inside the hook's one store
+  call by `Ankusa.Edge.Fleet`. The receipt of such a charge names the store's
+  count, and `refund/2` gives it back there: best effort, one call inside
+  `fleet.timeout_ms`. `usage/3` and `reset/4` go to the store too. A store that
+  cannot answer leaves `usage/3` with this node's own count, marked `degraded`,
+  and `reset/4` with `{:error, :store_unavailable}`; this node's `counters`
+  hold only what it admitted while the store did not answer.
+
+  A crossing in the fleet is announced by the node whose charge took the
+  store's lease for it (`crossed/4`, with the store's charge in the snapshot):
+  its audit row has no ops, its snapshot is the store's count read when it is
+  written, and the store is told once the row is committed (at once with
+  lifecycle events off), after which no node announces it again. A node that
+  fails in between leaves the lease to run out, and the next charge past the
+  threshold, on any node, announces it.
+
   ## Bounds
 
   One `counters` row per tenant per live window (a tenant has two only across a
@@ -96,21 +115,35 @@ defmodule Ankusa.Edge.Quota do
 
   @typedoc """
   What a request saw when it crossed a threshold (`crossed/4`): for a quota,
-  the count at the crossing and the quota it was charged against; for a full
-  hold share, what the tenant holds and its share.
+  the count at the crossing and the quota it was charged against (under
+  `rate_limits.scope: :fleet`, the quota and the fleet store's charge, `fleet:`,
+  whose count the process reads from the store); for a full hold share, what
+  the tenant holds and its share.
   """
   @type snapshot :: map()
 
-  @typedoc "What `charge/4` admitted: hand it to `settle/3` or `refund/2`."
-  @opaque receipt :: {String.t(), window_id(), non_neg_integer()}
+  @typedoc """
+  What `charge/4` admitted, or what the fleet store admitted under
+  `rate_limits.scope: :fleet`: hand it to `settle/3` or `refund/2`.
+  """
+  @opaque receipt ::
+            {String.t(), window_id(), non_neg_integer()}
+            | {:fleet, Ankusa.RateLimiter.Store.quota_charge()}
 
+  @typedoc """
+  A count: `scope` says whose (`:fleet` the fleet store's, `:node` this
+  node's), `degraded` that the fleet store could not answer and this node's
+  own count stands in.
+  """
   @type usage :: %{
           period: period(),
           window_start: integer() | nil,
           resets_at: integer() | nil,
           counted_since: integer() | nil,
           hooks: non_neg_integer(),
-          bytes: non_neg_integer()
+          bytes: non_neg_integer(),
+          scope: :node | :fleet,
+          degraded: boolean()
         }
 
   @day_ms 86_400_000
@@ -121,6 +154,11 @@ defmodule Ankusa.Edge.Quota do
   @spread_seconds 900
   @manual_retry_ms 3_600_000
   @warn_percent 80
+  # How long the fleet store keeps a count (ADR 0007 §10), and how long a node
+  # that took an announcement's lease has to confirm it.
+  @day_ttl_ms 2 * @day_ms
+  @month_ttl_ms 32 * @day_ms
+  @lease_ms 30_000
   # How long a crossing whose announcement could not be committed stays
   # detected before it is undone, so the next charge past it raises it again.
   @undo_ms 1_000
@@ -309,12 +347,95 @@ defmodule Ankusa.Edge.Quota do
   defp retry_after_ms(%{resets_at: resets_at}, tenant_id, now),
     do: min(resets_at - now, @day_ms) + :erlang.phash2(tenant_id, @spread_seconds) * 1000
 
+  # ── fleet scope ─────────────────────────────────────────────────────────────
+
+  @doc false
+  # What `Ankusa.Edge.Fleet` sends the fleet store for one hook of `bytes` body
+  # bytes: a charge to the count of the current window of `quota.period`.
+  @spec fleet_charge(String.t(), quota(), non_neg_integer()) ::
+          Ankusa.RateLimiter.Store.quota_charge()
+  def fleet_charge(tenant_id, %{period: period} = quota, bytes)
+      when is_binary(tenant_id) and is_integer(bytes) and bytes >= 0 do
+    %{id: window} = window(period, System.system_time(:millisecond))
+
+    %{
+      tenant: tenant_id,
+      window: window_name(window),
+      hooks: Map.get(quota, :hooks),
+      bytes: Map.get(quota, :bytes),
+      size: bytes,
+      ttl_ms: fleet_ttl_ms(period),
+      warn_percent: Map.get(quota, :warn_percent, @warn_percent),
+      lease_ms: @lease_ms
+    }
+  end
+
+  @doc false
+  @spec fleet_receipt(Ankusa.RateLimiter.Store.quota_charge()) :: receipt()
+  def fleet_receipt(charge), do: {:fleet, charge}
+
+  @doc false
+  # The fleet store's names of a tenant's windows now: the day's, the month's
+  # and `manual`'s. A tenant erase resets all three.
+  @spec fleet_windows() :: [String.t()]
+  def fleet_windows do
+    now = System.system_time(:millisecond)
+    for period <- [:day, :month, :manual], do: window_name(window(period, now).id)
+  end
+
+  @doc false
+  # The `Retry-After` of a hook the fleet store refused: as `charge/4`'s.
+  @spec retry_after_ms(period(), String.t()) :: pos_integer()
+  def retry_after_ms(period, tenant_id) do
+    now = System.system_time(:millisecond)
+    retry_after_ms(window(period, now), tenant_id, now)
+  end
+
+  defp window_name({:day, id}), do: "d#{id}"
+  defp window_name({:month, id}), do: "m#{id}"
+  defp window_name(:manual), do: "manual"
+
+  # `manual` first: it starts with `m` too.
+  defp window_id("manual"), do: :manual
+  defp window_id("d" <> id), do: {:day, String.to_integer(id)}
+  defp window_id("m" <> id), do: {:month, String.to_integer(id)}
+
+  defp fleet_ttl_ms(:day), do: @day_ttl_ms
+  defp fleet_ttl_ms(:month), do: @month_ttl_ms
+  defp fleet_ttl_ms(:manual), do: nil
+
+  # The fleet store under fleet scope, `nil` under node scope.
+  defp fleet_store(instance) do
+    case Ankusa.config(instance) do
+      %{rate_limits: %{scope: :fleet}, fleet: %{store: {store, _opts}, timeout_ms: timeout_ms}} ->
+        {store, timeout_ms}
+
+      _node ->
+        nil
+    end
+  end
+
+  # A store call that raises or exits is one that failed.
+  defp store_call(fun) do
+    fun.()
+  catch
+    kind, reason -> {:error, {:crashed, {kind, reason}}}
+  end
+
   @doc """
   Give back what `charge/4` counted. Never below zero; a row left all zeros is
-  deleted, so the next charge begins a new count. `nil` is nothing counted.
+  deleted, so the next charge begins a new count. `nil` is nothing counted. A
+  fleet store's charge is given back to the store: best effort, one call
+  inside `fleet.timeout_ms`.
   """
   @spec refund(atom(), receipt() | nil) :: :ok
   def refund(_instance, nil), do: :ok
+
+  def refund(instance, {:fleet, charge}) do
+    %{fleet: %{store: {store, _opts}, timeout_ms: timeout_ms}} = Ankusa.config(instance)
+    _ = store_call(fn -> store.quota_refund(instance, charge, timeout_ms) end)
+    :ok
+  end
 
   def refund(instance, {tenant_id, window, bytes}) do
     key = {tenant_id, window}
@@ -358,7 +479,9 @@ defmodule Ankusa.Edge.Quota do
   @doc """
   `tenant_id`'s count in the current window of `quota.period`. Zeros, and a
   `counted_since` of `nil`, when nothing is counted (or the process is
-  restarting).
+  restarting). Under `rate_limits.scope: :fleet` the fleet store's count
+  (`scope: :fleet`), one call inside five times `fleet.timeout_ms`; this
+  node's own, with `degraded: true`, when the store cannot answer.
   """
   @spec usage(atom(), String.t(), quota()) :: usage()
   def usage(instance, tenant_id, %{period: period}) do
@@ -371,9 +494,37 @@ defmodule Ankusa.Edge.Quota do
       resets_at: resets_at,
       counted_since: nil,
       hooks: 0,
-      bytes: 0
+      bytes: 0,
+      scope: :node,
+      degraded: false
     }
 
+    case fleet_usage(instance, tenant_id, window) do
+      :node -> node_usage(base, instance, tenant_id, window)
+      {:ok, count} -> Map.merge(%{base | scope: :fleet}, count)
+      :error -> node_usage(%{base | degraded: true}, instance, tenant_id, window)
+    end
+  end
+
+  defp fleet_usage(instance, tenant_id, window) do
+    case fleet_store(instance) do
+      nil ->
+        :node
+
+      {store, timeout_ms} ->
+        name = window_name(window)
+
+        case store_call(fn -> store.quota_usage(instance, tenant_id, name, timeout_ms * 5) end) do
+          {:ok, %{hooks: _, bytes: _, counted_since: _} = count} ->
+            {:ok, Map.take(count, [:hooks, :bytes, :counted_since])}
+
+          _failed ->
+            :error
+        end
+    end
+  end
+
+  defp node_usage(base, instance, tenant_id, window) do
     case lookup(counters_table(instance), {tenant_id, window}) do
       [{_key, hooks, bytes, _warned, _refused, counted_since}] ->
         %{base | hooks: hooks, bytes: bytes, counted_since: counted_since}
@@ -428,20 +579,87 @@ defmodule Ankusa.Edge.Quota do
   cleared; a count of nothing writes no row. The next charge begins a new
   count, with a new `counted_since`. Options: `audit:`, the
   `Ankusa.Audit.Context` of the change.
+
+  Under `rate_limits.scope: :fleet` the count cleared is the fleet store's: a
+  `quota.reset` row (`detail` also says `"scope": "fleet"`) recorded around
+  the store's reset (`Ankusa.Audit.record/4`), then this node's own count of
+  the window; `{:error, :store_unavailable}` when the store cannot answer.
   """
   @spec reset(atom(), String.t(), quota(), keyword()) ::
           {:ok, %{hooks: non_neg_integer(), bytes: non_neg_integer()}}
           | {:error, :store_unavailable | :audit_backlog}
   def reset(instance, tenant_id, %{period: period}, opts \\ []) do
     %{id: window} = window(period, System.system_time(:millisecond))
+    context = Context.from_opts(opts)
 
-    GenServer.call(
-      Ankusa.via(instance, :quota),
-      {:reset, tenant_id, period, window, Context.from_opts(opts)},
-      @call_timeout
-    )
+    case fleet_store(instance) do
+      nil ->
+        GenServer.call(
+          Ankusa.via(instance, :quota),
+          {:reset, tenant_id, period, window, context},
+          @call_timeout
+        )
+
+      {store, timeout_ms} ->
+        fleet_reset(instance, store, timeout_ms * 5, tenant_id, period, window, context)
+    end
   catch
     :exit, _reason -> {:error, :store_unavailable}
+  end
+
+  # A count of nothing is still deleted (a refusal alone may have created the
+  # key, with its announcement's lease), but writes no row.
+  defp fleet_reset(instance, store, budget, tenant_id, period, window, context) do
+    name = window_name(window)
+    delete = fn -> store_call(fn -> store.quota_reset(instance, tenant_id, name, budget) end) end
+
+    result =
+      case store_call(fn -> store.quota_usage(instance, tenant_id, name, budget) end) do
+        {:ok, %{hooks: 0, bytes: 0, counted_since: nil}} ->
+          with :ok <- delete.(), do: {:ok, %{hooks: 0, bytes: 0}}
+
+        {:ok, %{hooks: hooks, bytes: bytes}} ->
+          attrs = %{
+            action: "quota.reset",
+            tenant: tenant_id,
+            resource: tenant_id,
+            detail: %{
+              "period" => Atom.to_string(period),
+              "hooks" => hooks,
+              "bytes" => bytes,
+              "scope" => "fleet"
+            }
+          }
+
+          Audit.record(instance, context, attrs, fn ->
+            case delete.() do
+              :ok -> {{:ok, %{hooks: hooks, bytes: bytes}}, %{result: "ok"}}
+              {:error, _reason} = error -> {error, %{result: "failed"}}
+            end
+          end)
+
+        {:error, _reason} = error ->
+          error
+      end
+
+    case result do
+      {:ok, previous} ->
+        drop(instance, tenant_id, window)
+        {:ok, previous}
+
+      {:error, :audit_backlog} ->
+        {:error, :audit_backlog}
+
+      {:error, _reason} ->
+        {:error, :store_unavailable}
+    end
+  end
+
+  # This node's own count of the window, which only a store outage fills.
+  defp drop(instance, tenant_id, window) do
+    GenServer.call(Ankusa.via(instance, :quota), {:drop, tenant_id, window}, @call_timeout)
+  catch
+    :exit, _reason -> :ok
   end
 
   @doc """
@@ -503,6 +721,21 @@ defmodule Ankusa.Edge.Quota do
     {:reply, do_reset(state.instance, tenant_id, period, window, context), state}
   end
 
+  # The dirty mark goes back so the checkpoint deletes the `q:` row that still
+  # names this window.
+  def handle_call({:drop, tenant_id, window}, _from, state) do
+    instance = state.instance
+    key = {tenant_id, window}
+
+    for row <- :ets.take(counters_table(instance), key) do
+      :ets.delete(settled_table(instance), key)
+      drop_states(instance, row)
+    end
+
+    :ets.insert(dirty_table(instance), {key})
+    {:reply, :ok, state}
+  end
+
   def handle_call({:forget, tenant_id}, _from, state) do
     instance = state.instance
     counters = counters_table(instance)
@@ -531,6 +764,11 @@ defmodule Ankusa.Edge.Quota do
       end
     end
 
+    {:noreply, state}
+  end
+
+  def handle_cast({:crossed, kind, tenant_id, %{fleet: charge, quota: quota}}, state) do
+    announce_fleet(state.instance, kind, tenant_id, charge, quota)
     {:noreply, state}
   end
 
@@ -636,6 +874,58 @@ defmodule Ankusa.Edge.Quota do
     else
       :ets.insert(settled_table(instance), {key, bits})
       :ets.insert(dirty_table(instance), {key})
+    end
+  end
+
+  # A fleet's crossing (ADR 0007 §9, §10), whose lease the store gave this
+  # node. The event's audit row has no ops (the count is the store's) and its
+  # snapshot is the store's count, read now; once the row is committed, or at
+  # once with lifecycle events off, the store is told. A count that is gone (a
+  # reset meanwhile) announces nothing. Anything that fails leaves the lease to
+  # run out: the next charge past the threshold, on any node, announces it.
+  defp announce_fleet(instance, kind, tenant_id, charge, quota) do
+    %{fleet: %{store: {store, _opts}, timeout_ms: timeout_ms}} = Ankusa.config(instance)
+
+    confirm = fn ->
+      store.quota_announced(instance, tenant_id, charge.window, kind, timeout_ms)
+    end
+
+    with false <- Gate.closed?(instance, tenant_id),
+         :ok <- fleet_event(instance, store, timeout_ms, kind, tenant_id, charge, quota),
+         :ok <- store_call(confirm) do
+      :ok
+    else
+      done when done in [true, :gone] ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning(
+          "[ankusa] could not announce tenant #{inspect(tenant_id)}'s fleet #{kind}: " <>
+            "#{inspect(reason)}; the next hook past it, on any node, announces it " <>
+            "once the lease runs out"
+        )
+    end
+  end
+
+  defp fleet_event(instance, store, timeout_ms, kind, tenant_id, charge, quota) do
+    if Lifecycle.enabled?(instance) do
+      read = fn -> store.quota_usage(instance, tenant_id, charge.window, timeout_ms) end
+
+      case store_call(read) do
+        {:ok, %{counted_since: nil}} ->
+          :gone
+
+        {:ok, %{hooks: hooks, bytes: bytes, counted_since: since}} ->
+          snapshot = snapshot(quota, window_id(charge.window), hooks, bytes, since)
+          entity = quota_entity(tenant_id, snapshot)
+          attrs = event_attrs("tenant.quota_#{kind}", tenant_id, entity)
+          Audit.commit(instance, Context.system(), attrs, [])
+
+        {:error, _reason} = error ->
+          error
+      end
+    else
+      :ok
     end
   end
 

@@ -230,8 +230,42 @@ come back in the same second. Each refusal is counted on
 The count is kept per node, in memory, and written to the node's store every
 second and when the node stops: a restart keeps it, and a `kill -9` loses at
 most the last second's charges, in the tenant's favour. A fleet of N edge nodes
-counts N quotas; a quota under `rate_limits.scope: fleet` is refused at boot,
-and on an override, until the fleet store counts it too.
+counts N quotas, unless it counts them in Redis ([below](#in-a-fleet)).
+
+### In a fleet
+
+A product in front of N edge nodes sells one cap, not N. With
+`rate_limits.scope: fleet` (and a `fleet.store`, Redis from `ankusa_redis`) the
+quota is counted once, in Redis, inside the one call a hook already makes for
+the tenant's rate:
+
+```yaml
+rate_limits:
+  scope: fleet
+  default: {rate: 50, burst: 100, quota: {period: month, hooks: 10000}}
+fleet:
+  store: {type: redis, url: "${REDIS_URL}", namespace: ankusa:fleet}
+```
+
+Two nodes on one namespace then admit a tenant's 10 000 hooks a month between
+them. Everything else about the quota stays as it is on one node: what counts,
+the `429` and its `Retry-After`, and `on_exceed: quarantine`, which holds the
+hook in the pen of the node that received it. `GET …/usage` on any node reads
+the fleet's count (`"scope": "fleet"`), and `POST …/quota/reset` on any node
+resets it for all of them. `quota_warning` and `quota_exceeded` are announced
+once for the fleet, by the node whose hook crossed the threshold; a node that
+dies before it has announced leaves it to the next hook past the threshold, on
+any node, 30 s later, so a receiver deduping on `subject`, `type` and
+`data.counted_since` may see an announcement twice and never misses one.
+
+When Redis does not answer within `fleet.timeout_ms`, each node counts on its
+own (from zero: the node's count holds only what it admitted alone), so the
+fleet admits up to N × the quota until Redis is back. No hook is refused for
+it. `ankusa_fleet_fallback_total{kind="quota"}` counts those hooks, the usage
+read says `"scope": "node"` and `"degraded": true`, and a reset is
+`503 store_unavailable`
+([runbook](https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/fleet-limiter.md)).
+Overrides and suspensions are still each node's.
 
 ### Telling the product: lifecycle events
 
@@ -497,16 +531,17 @@ curl http://127.0.0.1:4002/v1/tenants/acme/usage \
 | Key | What |
 | --- | --- |
 | `limit` | the limit in force, as `GET /v1/tenants/{tenant}/rate-limit` answers it without `tenant`; `{"rate":null,"burst":null,"source":"none"}` for an unlimited tenant |
-| `quota` | `null` when the limit has no quota. Otherwise the count in the current window: `window_start` and `resets_at` in UTC (`null` for `manual`), and for `hooks` and `bytes` each the `limit`, what is `used` and what is `remaining`, or `null` when the quota does not cap that dimension. `state` is `exceeded` once a capped dimension's `used` reaches its `limit`, `warning` once one reaches the quota's `warn_percent` (default 80) of it, else `ok`. `scope` is `node`: the count is this node's |
+| `quota` | `null` when the limit has no quota. Otherwise the count in the current window: `window_start` and `resets_at` in UTC (`null` for `manual`), and for `hooks` and `bytes` each the `limit`, what is `used` and what is `remaining`, or `null` when the quota does not cap that dimension. `state` is `exceeded` once a capped dimension's `used` reaches its `limit`, `warning` once one reaches the quota's `warn_percent` (default 80) of it, else `ok`. `scope` is `node` (the count is this node's) or, under `rate_limits.scope: fleet`, `fleet` (the fleet's count in Redis); `"degraded": true` beside `"scope": "node"` says Redis could not answer and this node's own count is shown |
 | `queue` | the hooks and bytes the tenant holds in the node's batchers now, counted when its limit sets `max_queue` or `max_queue_bytes` (zeros otherwise) |
 | `held` | what is held for the tenant in the pen's policy class, beside its share (`max_hooks`, `max_bytes`: the limit's `hold`, else the node's) |
 | `suspension` | `{"mode","reason","since"}`, or `null` when the tenant is not suspended |
 
 It needs `rate_limits:read` and the tenant's own scope, so a tenant's token can
 read its own usage and no other tenant's (`403`). It reads the node's memory
-only: it writes no audit row and waits on no process, so a control plane may
-poll it. Like the counts it reports it is this node's: in a fleet, read every
-edge node and add up `used` and `held`.
+only (and, under `rate_limits.scope: fleet`, the quota's count in Redis): it
+writes no audit row and waits on no process, so a control plane may poll it.
+Its other counts are this node's: in a fleet, read every edge node and add up
+`held`, and `used` too when the quota is counted per node.
 
 ## Routes are owned by a tenant and bound to a source
 
@@ -575,8 +610,10 @@ replay skips them — and any backup that predates the erase (restore, then eras
 again). A lifecycle replay after an erase emits the one `tenant.deleted` event
 and nothing else of the tenant. Ordinals are never reused, so an erased tenant
 still counts towards `tenants.max`. A tenant that sends again is a new tenant.
-With `rate_limits.scope: fleet` the tenant's Redis rate-limit buckets are
-deleted too; its fleet dedupe claims in Redis (`dedupe.scope: fleet`) are not
+With `rate_limits.scope: fleet` the tenant's Redis rate-limit buckets and its
+quota counts of the current day, the current month and `manual` are deleted
+too (an older day's count expires within two days); its fleet dedupe claims in
+Redis (`dedupe.scope: fleet`) are not
 removed, they expire on their own TTL (Redis has no prefix delete to take them
 by). The sources and routes of a Redis source or route store are erased,
 because they go through the same store API. Proof:

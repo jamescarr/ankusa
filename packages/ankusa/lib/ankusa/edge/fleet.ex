@@ -8,20 +8,31 @@ defmodule Ankusa.Edge.Fleet do
   the tenant's rate buckets, then its period quota (`Ankusa.Edge.Quota`, when
   its limit carries one), then the dedupe claim. With both scopes `:node` (the
   default) it is the node's own buckets and quota and nothing else. With a fleet
-  scope it makes **one** store call for the hook — the tenant's charges and the
-  dedupe claim together (`c:Ankusa.RateLimiter.Store.hit/5`) — ahead of the
-  queue writer's local dedupe check, which still runs. The quota is counted on
-  this node (a limit with a quota does not boot under `rate_limits.scope:
-  :fleet`), and a hook the claim then refuses (a duplicate, or one in flight on
-  another node) is given back its charge: it spends nothing.
+  scope it makes **one** store call for the hook — the tenant's charges, its
+  quota's charge and the dedupe claim together
+  (`c:Ankusa.RateLimiter.Store.hit/5`) — ahead of the queue writer's local
+  dedupe check, which still runs. A hook the claim refuses (a duplicate, or one
+  in flight on another node) spends nothing.
+
+  ## The quota in a fleet
+
+  Under `rate_limits.scope: :fleet` the quota is counted once for the fleet, in
+  the store, inside that one call (ADR 0007 §10): a tenant with a quota costs
+  no second round trip. The receipt names the store's count, and
+  `Ankusa.Edge.Quota.settle/3` gives a charge whose commit did not make the
+  hook durable back to the store. A refusal answers the quota's own
+  `Retry-After`. The store hands each crossing (the warning, and the refusal)
+  to the one node whose charge took its lease, and that node's
+  `Ankusa.Edge.Quota` announces it (`Ankusa.Edge.Quota.crossed/4`).
 
   ## A limiter outage never refuses a hook
 
   Every fleet call has a hard budget, `fleet.timeout_ms`, so a *slow* store costs
   at most that per hook, not Redis's own timeout multiplied by the request rate.
   A call that fails or times out is answered from this node alone (its own
-  buckets, its writer's dedupe index) and counted
-  (`[:ankusa, :fleet, :fallback]`). A breaker watches the call outcomes: when
+  buckets, its own quota count, its writer's dedupe index) and counted
+  (`[:ankusa, :fleet, :fallback]`, once per kind: `:rate_limit`, `:quota` when
+  the tenant's limit has one, `:dedupe`). A breaker watches the call outcomes: when
   `fleet.breaker_failure_rate` of at least `fleet.breaker_min_calls` calls in a
   `fleet.breaker_window_ms` window failed, it opens and every hook is answered
   node-local with no store call at all, for `fleet.breaker_open_ms`; then one
@@ -140,22 +151,30 @@ defmodule Ankusa.Edge.Fleet do
 
   # The node-scoped half of the limiter (the buckets, then the quota) is charged
   # first when the rate is not fleet-scoped: a refusal then never leaves a claim
-  # behind, and a claim that refuses gives the quota's charge back.
+  # behind, and a claim that refuses gives the quota's charge back. When the
+  # rate is fleet-scoped the quota is too, and both are in the one call.
   defp fleet(instance, config, env, fleet_rate?, claim) do
     with {:ok, receipt} <- node_limit(instance, env, fleet_rate?) do
-      charges =
-        if fleet_rate?, do: RateLimiter.fleet_charges(instance, env.tenant_id, env.size), else: []
+      {charges, quota} = fleet_limit(instance, env, fleet_rate?)
 
       if charges == [] and claim == nil do
-        # A fleet quota and this tenant has no limit: nothing to count anywhere.
+        # A fleet rate and this tenant has no limit: nothing to count anywhere.
         {:ok, nil, receipt}
       else
-        case call(instance, config, charges, claim) do
+        case call(instance, config, charges, quota, claim) do
           :ok ->
-            {:ok, claim, receipt}
+            {:ok, claim, receipt(quota, receipt)}
+
+          {:ok, :warning} ->
+            crossed(instance, :warning, env, quota)
+            {:ok, claim, receipt(quota, receipt)}
+
+          {:quota_exceeded, announce?} ->
+            if announce?, do: crossed(instance, :exceeded, env, quota)
+            quota_exceeded(env, quota)
 
           {:fallback, reason} ->
-            fallback(instance, env, fleet_rate?, claim, receipt, reason)
+            fallback(instance, env, fleet_rate?, quota, claim, receipt, reason)
 
           refused ->
             Quota.refund(instance, receipt)
@@ -163,6 +182,27 @@ defmodule Ankusa.Edge.Fleet do
         end
       end
     end
+  end
+
+  defp fleet_limit(_instance, _env, false), do: {[], nil}
+
+  defp fleet_limit(instance, env, true) do
+    case RateLimiter.fleet_charges(instance, env.tenant_id, env.size) do
+      [] -> {[], nil}
+      charges -> {charges, RateLimiter.fleet_quota(instance, env.tenant_id, env.size)}
+    end
+  end
+
+  defp receipt(nil, receipt), do: receipt
+  defp receipt({charge, _quota}, _receipt), do: Quota.fleet_receipt(charge)
+
+  # This node took the crossing's lease: its `Quota` process announces it.
+  defp crossed(instance, kind, env, {charge, quota}),
+    do: Quota.crossed(instance, kind, env.tenant_id, %{quota: quota, fleet: charge})
+
+  defp quota_exceeded(env, {_charge, quota}) do
+    ms = Quota.retry_after_ms(quota.period, env.tenant_id)
+    {:error, {:quota_exceeded, ms, Map.get(quota, :on_exceed, :reject)}}
   end
 
   defp refusal({:duplicate, hook_id}), do: {:duplicate, hook_id}
@@ -178,11 +218,11 @@ defmodule Ankusa.Edge.Fleet do
     end
   end
 
-  # The store could not answer in time: this node's own limiter (when the rate
-  # was fleet-scoped; the node-scoped one was already charged) and its writer's
-  # dedupe index stand in, and no claim exists to settle.
-  defp fallback(instance, env, fleet_rate?, claim, receipt, reason) do
-    for kind <- kinds(fleet_rate?, claim) do
+  # The store could not answer in time: this node's own limiter and quota count
+  # (when the rate was fleet-scoped; the node-scoped ones were already charged)
+  # and its writer's dedupe index stand in, and no claim exists to settle.
+  defp fallback(instance, env, fleet_rate?, quota, claim, receipt, reason) do
+    for kind <- kinds(fleet_rate?, quota, claim) do
       Ankusa.Telemetry.emit([:fleet, :fallback], %{}, %{
         instance: instance,
         kind: kind,
@@ -193,23 +233,25 @@ defmodule Ankusa.Edge.Fleet do
     if fleet_rate?, do: local(instance, env), else: {:ok, nil, receipt}
   end
 
-  defp kinds(fleet_rate?, claim) do
-    if(fleet_rate?, do: [:rate_limit], else: []) ++ if(claim, do: [:dedupe], else: [])
+  defp kinds(fleet_rate?, quota, claim) do
+    if(fleet_rate?, do: [:rate_limit], else: []) ++
+      if(quota, do: [:quota], else: []) ++ if(claim, do: [:dedupe], else: [])
   end
 
   # One store call under the breaker and the hard budget. `{:fallback, reason}`
   # is "answer from this node".
-  defp call(instance, config, charges, claim) do
+  defp call(instance, config, charges, quota, claim) do
     {store, _opts} = config.fleet.store
+    charge = if quota, do: elem(quota, 0)
 
     case gate(instance, config.fleet) do
       {:closed, ref} ->
-        outcome = guarded(store, instance, charges, claim, config.fleet.timeout_ms)
+        outcome = guarded(store, instance, charges, charge, claim, config.fleet.timeout_ms)
         record(instance, ref, config.fleet, outcome)
         reply(outcome)
 
       {:probe, ref} ->
-        outcome = guarded(store, instance, charges, claim, config.fleet.timeout_ms)
+        outcome = guarded(store, instance, charges, charge, claim, config.fleet.timeout_ms)
         probed(instance, ref, outcome)
         reply(outcome)
 
@@ -221,9 +263,8 @@ defmodule Ankusa.Edge.Fleet do
   defp reply({:error, _reason}), do: {:fallback, :error}
   defp reply(result), do: result
 
-  defp guarded(store, instance, charges, claim, timeout_ms) do
-    # The quota is still counted on this node (FLT-2 moves it into this call).
-    store.hit(instance, charges, nil, claim, timeout_ms)
+  defp guarded(store, instance, charges, charge, claim, timeout_ms) do
+    store.hit(instance, charges, charge, claim, timeout_ms)
   catch
     _kind, reason -> {:error, {:crashed, reason}}
   end
@@ -392,7 +433,8 @@ defmodule Ankusa.Edge.Fleet do
   Forget the fleet buckets of `tenants` (their limits changed). Best effort: one
   store call per tenant, and the first that does not answer `:ok` ends it, so a
   store that is down costs one timeout, not one per tenant. The buckets left
-  behind expire once they are full again.
+  behind expire once they are full again. A quota's count is kept: a changed
+  limit keeps the counts already made (ADR 0007 §2).
   """
   @spec reset_tenants(atom(), [String.t()]) :: :ok
   def reset_tenants(instance, tenants) do
@@ -415,6 +457,42 @@ defmodule Ankusa.Edge.Fleet do
       :ok -> reset_each(store, instance, rest, timeout_ms)
       _failed -> :ok
     end
+  end
+
+  @doc """
+  Forget everything the fleet store counts for `tenant` (its erase): its
+  buckets, and its quota counts of the current day, the current month and
+  `manual`. A no-op unless `rate_limits.scope: :fleet`. Best effort, one call
+  each, every one tried: buckets left behind expire once full and a day's or a
+  month's count with its TTL, but a `manual` count has none, so a failed reset
+  of it is logged.
+  """
+  @spec forget_tenant(atom(), String.t()) :: :ok
+  def forget_tenant(instance, tenant) do
+    config = Ankusa.config(instance)
+
+    if config.rate_limits.scope == :fleet do
+      {store, _opts} = config.fleet.store
+      timeout_ms = config.fleet.timeout_ms * 5
+      _ = guarded_call(fn -> store.reset(instance, tenant, timeout_ms) end)
+
+      for window <- Quota.fleet_windows(),
+          guarded_call(fn -> store.quota_reset(instance, tenant, window, timeout_ms) end) != :ok,
+          window == "manual" do
+        Logger.warning(
+          "[ankusa] could not delete erased tenant #{inspect(tenant)}'s manual quota count " <>
+            "from the fleet store; it has no TTL: reset it with POST /v1/tenants/{tenant}/quota/reset"
+        )
+      end
+    end
+
+    :ok
+  end
+
+  defp guarded_call(fun) do
+    fun.()
+  catch
+    _kind, reason -> {:error, {:crashed, reason}}
   end
 
   # ── process ─────────────────────────────────────────────────────────────────

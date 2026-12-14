@@ -1475,7 +1475,7 @@ The gateway's listener keys are not core's: `Ankusa.Gateway.Config.new/2`
 | `rate_limits.default`, `rate_limits.tenants` | `nil`, `%{}` | Per-tenant ingest limits, `%{rate: hooks_per_second, burst: hooks}`; fractions are allowed (`0.5` is one every two seconds) and both keys are required. Optional: `bytes_per_second` (a number > 0) and `burst_bytes` (an integer ≥ 1, needs `bytes_per_second`; default one second's worth), `max_body_bytes` (an integer from 1 to the instance's `max_body_bytes`; `413` past it), `max_queue` and `max_queue_bytes` (integers ≥ 1: what the tenant may hold in this node's batchers at once; past either is `429 tenant_overload`), `quota` (`%{period: :day \| :month \| :manual, hooks: n, bytes: n, on_exceed: :reject \| :quarantine}`: a period quota, past it `429 quota_exceeded`, or under `on_exceed: :quarantine` (not with `wal: :none`) held in the tenant's `hold` share and answered `202`; see [Rate limits](#rate-limits)), `hold` (`%{max_hooks: n, max_bytes: n, days: 1..365, rate: number, burst: n}`, each optional: the tenant's share of the quarantine pen's policy class, a key left out being the node's `quarantine.hold_max_hooks`, `hold_max_bytes`, `retention_days`, `hold_rate` or `hold_burst`; `Ankusa.Edge.RateLimiter.hold_share/2` merges the two). Precedence is a runtime override, then the tenant's own entry, then `default`, and the first one found applies whole; no limit means unlimited. A `default` is required when the route resolver is `RouteResolver.TenantPath`. See [Rate limits](#rate-limits). |
 | `rate_limits.per_ip`, `rate_limits.node` | `nil`, `nil` | `%{rate: hooks_per_second, burst: hooks}` charged before the body is read: per client address (`routes.trusted_proxies` decides whose `X-Forwarded-For` counts; an IPv6 address is its `/64`) and for the whole node. Over it: `429 ip_rate_limited` / `429 node_rate_limited`. `nil` is off. |
 | `rate_limits.sources` | `%{default: %{bytes_per_second: 100_000_000}}` | Body bytes per second for each source, charged before the body is read with its declared `Content-Length` (a body with none is charged when read): `429 source_rate_limited`. `%{default: %{bytes_per_second: n, burst_bytes: n}}` (`burst_bytes` defaults to one second's worth); `%{default: nil}` switches it off. CPU protection, not a quota. |
-| `rate_limits.scope` | `:node` | `:node` or `:fleet`. Where the tenant quota (`default`, `tenants`: hooks and bytes per second) is counted. `:fleet` shares one bucket per tenant across every edge node through `fleet.store`; `per_ip`, `node` and `sources` stay per node. Needs `fleet.store`. See [Fleet scope](#fleet-scope). |
+| `rate_limits.scope` | `:node` | `:node` or `:fleet`. Where the tenant quota (`default`, `tenants`: hooks and bytes per second, and a limit's period `quota`) is counted. `:fleet` shares one bucket per tenant, and one count of its period quota, across every edge node through `fleet.store`; `per_ip`, `node` and `sources` stay per node. Needs `fleet.store`. See [Fleet scope](#fleet-scope). |
 | `dedupe.scope` | `:node` | `:node` or `:fleet`. `:fleet` claims a source's provider event key in `fleet.store` before the commit, so a retry on another node is `201 duplicate` (the first hook's id) or `409 dedupe_pending`, never a second hook. Needs `fleet.store`. See [Fleet scope](#fleet-scope). |
 | `dedupe.max_entries` | `100_000_000` | The most live dedupe keys the node's index holds (about 200 B of disk each). A hook whose key would be a new one past it is refused with `503 dedupe_quota` and `Retry-After: 60` (`outcome="dedupe_quota"` on `ankusa_ingest_requests_total`); it is never stored without its key. Keys expire on their own after the source's ttl (72 h by default), swept by `Ankusa.Queue.DedupeSweeper`; `ankusa_dedupe_keys` is the live count. An integer ≥ 1. Per node. |
 | `dedupe.max_entries_per_tenant` | `30_000_000` | The same bound for one tenant, so one tenant cannot fill the node's share: a tenant at 100 hooks/s with the 72 h ttl holds about 26 M keys. An integer ≥ 1. |
@@ -2134,8 +2134,9 @@ dual`), and is `400` there through the admin API.
 
 The count is this
 node's (`Ankusa.Edge.Quota`), checkpointed to its store every second and on
-stop, so it survives a restart; a quota is refused at boot under
-`rate_limits.scope: fleet`.
+stop, so it survives a restart. Under `rate_limits.scope: fleet` it is the
+fleet store's instead, one count for every edge node (see
+[Fleet scope](#fleet-scope)).
 
 `rate_limits` is reloadable, quotas included: a [config
 reload](#reloading-the-config) that changes a quota's `hooks` or `bytes`
@@ -2156,11 +2157,9 @@ curl -X PUT http://127.0.0.1:4002/v1/tenants/acme/rate-limit \
 The answer, and every later `GET`, shows the quota beside the rate with
 `"source": "override"`. A bad quota is `400 invalid_rate_limit` with the same
 message as at boot, without the key's prefix (`quota.period must be one of
-day, month, manual, got "week"`), and under `rate_limits.scope: fleet` any
-override with a quota is `400` with `quota is not supported with
-rate_limits.scope: fleet`; on a `wal.type: none` node one with `on_exceed:
-quarantine` is `400` with `quota.on_exceed: quarantine needs wal.type disk or
-dual`. An override replaces the tenant's limit whole, so an
+day, month, manual, got "week"`), and on a `wal.type: none` node one with
+`on_exceed: quarantine` is `400` with `quota.on_exceed: quarantine needs
+wal.type disk or dual`. An override replaces the tenant's limit whole, so an
 override without a quota leaves the tenant with none, whatever its configured
 limit says. The quota is stored beside the override's rate keys, not in their
 row: a node rolled back to a release without quotas still reads the override's
@@ -2279,7 +2278,8 @@ the audit trail is over its ceiling), and nothing changed.
 `rate_limits.scope: fleet` and `dedupe.scope: fleet` move two node-local things
 into a store every edge node shares (`fleet.store`, Redis from `ankusa_redis`):
 the **tenant quota** (hooks and bytes per second, `rate_limits.default` and
-`tenants`) and the **provider event key** (a source's `dedupe:`).
+`tenants`, and a limit's period `quota`) and the **provider event key** (a
+source's `dedupe:`).
 
 ```yaml
 rate_limits:
@@ -2300,10 +2300,27 @@ or `DELETE` resets that tenant's fleet bucket). `per_ip`, `node` and `sources` a
 CPU protection for one node and stay per node: a flood is refused before the body
 is read and must not cost Redis a round trip.
 
-**One round trip.** A hook costs one store call: the tenant's charges and the
-dedupe claim are one script (`EVALSHA`, with `EVAL` when Redis lost the script).
-A tenant with no limit and a source with no dedupe key cost none. A hook that is a
-duplicate, or whose key is in flight elsewhere, spends none of the tenant's budget.
+**One round trip.** A hook costs one store call: the tenant's charges, its
+period quota's charge and the dedupe claim are one script (`EVALSHA`, with
+`EVAL` when Redis lost the script). A tenant with no limit and a source with no
+dedupe key cost none. A hook that is a duplicate, or whose key is in flight
+elsewhere, spends none of the tenant's budget.
+
+**A quota is counted once.** With `scope: fleet` a limit's `quota` is counted in
+Redis, in the same script, after the buckets and before the dedupe claim: N
+nodes admit the quota once between them, not N times. The count is a hash per
+tenant and window, `<namespace>:qt:{<tenant>}:<window>` (`d<day>`, `m<month>`
+or `manual`), holding the hooks and bytes counted and when the count began; a
+day's count expires after 2 days, a month's after 32, a `manual` one when it is
+reset. A hook whose commit then fails is given back, in one more call, best
+effort. `GET /v1/tenants/{tenant}/usage` reads the fleet's count (`"scope":
+"fleet"`) and `POST /v1/tenants/{tenant}/quota/reset` deletes it, on any node
+(`503 store_unavailable` when Redis cannot answer). The quota's lifecycle
+events are announced once for the fleet: the node whose hook crossed the
+warning or the cap takes it in the script, announces it, then tells Redis; a
+node that dies or fails in between leaves it to be announced by the next hook
+past it, on any node, 30 s later. The pen that holds a hook past an `on_exceed:
+quarantine` quota stays per node.
 
 **The claim is two-phase.** The key is claimed *pending* ahead of the commit and
 promoted to *committed* (with the hook's id, for the source's `dedupe.ttl_ms`)
@@ -2320,14 +2337,16 @@ after `fleet.pending_ttl_ms`. Pending answers are counted as
 `fleet.timeout_ms`, so a Redis that answers in 300 ms costs each hook at most that
 budget, not 300 ms (which at 10 000 requests per second would pile up 3 000
 requests per node). A call that fails or times out is answered from this node's
-own limiter and its own dedupe index (`ankusa_fleet_fallback_total`). When
+own limiter, its own quota count and its own dedupe index
+(`ankusa_fleet_fallback_total{kind="rate_limit"|"quota"|"dedupe"}`); the usage
+read then shows that node's count with `"degraded": true`. When
 `breaker_failure_rate` of at least `breaker_min_calls` calls in a
 `breaker_window_ms` window failed, a breaker opens and hooks go to the node with no
 call at all for `breaker_open_ms`; then one probe call decides whether it closes
 (`ankusa_fleet_breaker_transitions_total{state}`). While the node is answering
 alone, `ankusa_fleet_limiter_degraded{kind="rate_limit"|"dedupe"}` is `1` and a
 warning is logged at most once a minute. In that mode N nodes admit N × the
-limit again, and a retry on another node can be a second hook, which the consumer
+limit, and up to N × the quota, again, and a retry on another node can be a second hook, which the consumer
 collapses on the `idempotency_key`. After 10 minutes of it the shipped
 `AnkusaFleetLimiterDegraded` alert fires
 ([runbook](https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/fleet-limiter.md)).
@@ -2338,7 +2357,9 @@ costs a delay or a duplicate, never a hook. Tests:
 [`edge_fleet_test.exs`](https://github.com/jamescarr/ankusa/blob/main/packages/ankusa/test/ankusa/edge_fleet_test.exs)
 (the claim protocol, the breaker, fallback), and, against a real Redis,
 [`rate_limiter/store/redis_test.exs`](https://github.com/jamescarr/ankusa/blob/main/packages/ankusa_redis/test/ankusa/rate_limiter/store/redis_test.exs)
-(`fleet limiter`, `fleet dedupe`, `degrades without redis`).
+(`fleet limiter`, `fleet dedupe`, `degrades without redis`, `fleet quota`), and
+[`bench/fleet_quota_drill.exs`](https://github.com/jamescarr/ankusa/blob/main/packages/ankusa_redis/bench/fleet_quota_drill.exs)
+(two nodes, one quota, through the routers).
 
 #### Egress
 

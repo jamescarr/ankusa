@@ -23,6 +23,10 @@ follows [Semantic Versioning](https://semver.org/).
   `quota_usage/4` reads `h`, `b` and `c`. A hit without a quota sends no quota
   key and is still one `EVALSHA`. `bench/quota_store_drill.exs` proves it
   against the compose Redis.
+- `bench/fleet_quota_drill.exs`: two core edge nodes on one namespace with
+  `rate_limits.scope: fleet`, through the real routers, count one tenant quota
+  between them, announce its crossing once, read and reset it from either
+  node, and fall back to each node's own count with Redis gone.
 
 ### Changed
 

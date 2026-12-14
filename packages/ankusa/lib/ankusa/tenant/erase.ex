@@ -99,8 +99,10 @@ defmodule Ankusa.Tenant.Erase do
 
     # The rows themselves too (`r:`, and in `p:` the override's quota and the
     # suspension), whether or not a limiter was there to forget them, and
-    # the tenant's fleet buckets (a no-op unless `rate_limits.scope: :fleet`;
-    # best effort, the buckets expire once full again). Fleet dedupe claims
+    # the tenant's fleet buckets and quota counts (a no-op unless
+    # `rate_limits.scope: :fleet`; best effort, the buckets expire once full
+    # again and a day's or month's count with its TTL; a `manual` count left
+    # behind is logged). Fleet dedupe claims
     # expire on their own TTL: Redis has no prefix delete to remove them by.
     # The quota counter forgets the tenant before its `q:` row goes, so no
     # checkpoint can write the row back.
@@ -117,7 +119,7 @@ defmodule Ankusa.Tenant.Erase do
              ],
              sync: true
            ),
-         :ok <- Ankusa.Edge.Fleet.reset_tenants(instance, [tenant]) do
+         :ok <- Ankusa.Edge.Fleet.forget_tenant(instance, tenant) do
       {:ok, %{rate_limits: n}}
     end
   end

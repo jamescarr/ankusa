@@ -329,8 +329,8 @@ defmodule Ankusa.RateLimiter.Store.RedisTest do
   end
 
   describe "fleet quota" do
-    # The store module called directly (core passes no quota until FLT-2), on a
-    # node whose store processes hold the connections.
+    # The store module called directly (core's side is `bench/fleet_quota_drill.exs`),
+    # on a node whose store processes hold the connections.
     alias Ankusa.RateLimiter.Store.Redis, as: Store
 
     @budget 1_000
