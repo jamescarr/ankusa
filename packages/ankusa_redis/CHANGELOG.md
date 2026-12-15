@@ -49,6 +49,9 @@ follows [Semantic Versioning](https://semver.org/).
   version}]}`, with nothing written and no version taken (the `INCRBY`
   follows the check). A batch that passes is written as before. Requires the
   `ankusa` release whose `policy_put_many/3` passes `expected`.
+  `bench/fleet_policy_drill.exs` races a suspension on one node against a
+  limit on the other for 200 rounds and fails on any suspension or limit
+  answered `200` that is not in force on both nodes.
 - Implements core's `hit/5` (was `hit/4`) and the four quota callbacks of
   `Ankusa.RateLimiter.Store`: requires the `ankusa` release that defines them.
 

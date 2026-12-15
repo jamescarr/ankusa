@@ -23,12 +23,25 @@
 #   * three bulk `PUT /v1/rate-limits` of 600, 700 and 900 tenants on the first,
 #     back to back, are all 2 200 on the second within 5 s;
 #   * after `FLUSHDB` neither node serves fewer overrides, the store holds them
-#     all again within 5 s, and a write made afterwards reaches the other node.
+#     all again within 5 s, and a write made afterwards reaches the other node;
+#   * the race of ADR 0007 §10 as amended (CAS-1, CAS-2 of
+#     ANKUSA_FLEET_POLICY_CAS_PLAN.md): for 200 rounds, each on a fresh
+#     tenant, `PUT …/suspension` on the second node and `PUT …/rate-limit` on
+#     the first are released at the same instant, and a round counts only when
+#     both were in flight before either answered. No answer is a `5xx`; a
+#     suspension answered `200` is in force on both nodes (`403
+#     tenant_suspended`) within 2 s and is in the store's record; a limit
+#     answered `200` is the tenant's override on both and in the record; a
+#     `409` is `policy_conflict` naming the tenant; the first node's audit
+#     trail has one `rate_limit.put` row for each `200`; and every round is
+#     looked at once more after all have settled, so a write undone late is
+#     seen too. Before CAS the later write replaced the record whole, and the
+#     same loop lost suspensions (`suspension_lost` above 0).
 #
 # `FLUSHDB` empties the whole Redis the drill runs against: point `REDIS_URL` at
-# one nothing else uses. Prints one line, `PASS fleet_policy: …` or
-# `FAIL fleet_policy: <why>`, and exits 1 on a failure. The namespace is deleted
-# afterwards.
+# one nothing else uses. Prints the race's tally, `race fleet_policy: …`, then
+# one line, `PASS fleet_policy: …` or `FAIL fleet_policy: <why>`, and exits 1 on
+# a failure. The namespace is deleted afterwards.
 
 Logger.configure(level: :error)
 
@@ -172,8 +185,230 @@ defmodule FleetPolicyDrill do
       2_000
     )
 
+    # 5. A suspension on B and a limit on A for one tenant, written at once.
+    race = race(%{a: a, b: b, conn: conn, keys: keys})
+
     "override_on_b=#{override_on_b} suspended_on_b=#{suspended_on_b} revisions=rising " <>
-      "bulk=#{bulk_count(b)} imported=#{imported} flushed=reseeded"
+      "bulk=#{bulk_count(b)} imported=#{imported} flushed=reseeded " <> race
+  end
+
+  # Rounds whose two writes were both in flight before either answered; an
+  # attempt that missed (one write answered before the other was sent) is not
+  # a round, and the race gives up after @race_attempts attempts.
+  @race_rounds 200
+  @race_attempts 400
+
+  # Each round is a fresh tenant: `PUT …/suspension` on B and `PUT
+  # …/rate-limit` on A, released at the same instant. Every answer is checked
+  # against what both nodes and the store hold within 2 s of it, again once
+  # every round has settled (a rollback that comes late), and against A's
+  # audit trail.
+  defp race(ctx) do
+    rounds =
+      ctx
+      |> race_loop(0, 0, [])
+      |> Enum.map(fn round ->
+        settled = Task.await(round.settle, :infinity)
+        late = observe(ctx, round)
+
+        {seen, faults} =
+          case faults(round, settled) do
+            [] -> {late, faults(round, late)}
+            faults -> {settled, Enum.uniq(faults ++ faults(round, late))}
+          end
+
+        %{round | settle: nil, seen: seen, faults: faults}
+      end)
+
+    rows = limit_rows(ctx.a)
+
+    rounds =
+      Enum.map(rounds, fn round ->
+        want = if elem(round.limit, 0) == 200, do: 1, else: 0
+        got = Map.get(rows, round.tenant, 0)
+        faults = if got == want, do: round.faults, else: round.faults ++ [:audit_rows]
+        %{round | faults: faults, rows: got}
+      end)
+
+    answers = Enum.flat_map(rounds, &[&1.suspension, &1.limit])
+    count = fn rounds, fault -> Enum.count(rounds, &(fault in &1.faults)) end
+    answered = fn key, status -> Enum.count(rounds, &(elem(Map.fetch!(&1, key), 0) == status)) end
+    server_errors = Enum.count(answers, &(elem(&1, 0) >= 500))
+    lost = count.(rounds, :suspension_lost)
+
+    IO.puts(
+      "race fleet_policy: rounds=#{length(rounds)} attempts=#{hd(rounds).attempts} " <>
+        "suspension_200=#{answered.(:suspension, 200)} suspension_409=#{answered.(:suspension, 409)} " <>
+        "limit_200=#{answered.(:limit, 200)} limit_409=#{answered.(:limit, 409)} " <>
+        "suspension_lost=#{lost} limit_lost=#{count.(rounds, :limit_lost)} " <>
+        "server_errors=#{server_errors}"
+    )
+
+    case Enum.find(rounds, &(&1.faults != [])) do
+      nil ->
+        "race_rounds=#{length(rounds)} suspension_lost=#{lost} server_errors=#{server_errors}"
+
+      first ->
+        throw(
+          {:fail,
+           "race: suspension_lost=#{lost} of #{answered.(:suspension, 200)} " <>
+             "limit_lost=#{count.(rounds, :limit_lost)} of #{answered.(:limit, 200)} " <>
+             "server_errors=#{server_errors} bad_409=#{count.(rounds, :bad_409)} " <>
+             "unexpected=#{count.(rounds, :unexpected)} audit_rows=#{count.(rounds, :audit_rows)}; " <>
+             "first: #{first.tenant} #{inspect(first.faults)} suspension=#{inspect(first.suspension)} " <>
+             "limit=#{inspect(first.limit)} rows=#{first.rows} seen=#{inspect(first.seen)}"}
+        )
+    end
+  end
+
+  defp race_loop(_ctx, attempt, @race_rounds, rounds) do
+    rounds |> Enum.reverse() |> Enum.map(&%{&1 | attempts: attempt})
+  end
+
+  defp race_loop(_ctx, @race_attempts, count, _rounds) do
+    throw(
+      {:fail,
+       "only #{count} of #{@race_attempts} race attempts had both writes in flight at once"}
+    )
+  end
+
+  defp race_loop(ctx, attempt, count, rounds) do
+    n = attempt + 1
+    round = race_once(ctx, n)
+
+    if round.in_flight do
+      settle = Task.async(fn -> settle(ctx, round) end)
+      race_loop(ctx, n, count + 1, [%{round | settle: settle} | rounds])
+    else
+      race_loop(ctx, n, count, rounds)
+    end
+  end
+
+  # Both writes wait on `:go`, sent to one and then the other (which first
+  # alternates), so neither node's write has a head start of a request.
+  defp race_once(%{a: a, b: b}, n) do
+    tenant = "race-" <> String.pad_leading("#{n}", 4, "0")
+    rate = 1_000 + n
+
+    writes = [
+      suspension: fn ->
+        admin(b, :put, "/v1/tenants/#{tenant}/suspension", %{"mode" => "reject"})
+      end,
+      limit: fn ->
+        admin(a, :put, "/v1/tenants/#{tenant}/rate-limit", %{"rate" => rate, "burst" => rate})
+      end
+    ]
+
+    tasks =
+      for {name, write} <- writes do
+        {name,
+         Task.async(fn ->
+           receive do: (:go -> :ok)
+           sent = System.monotonic_time(:microsecond)
+           answer = answer(write)
+           {sent, answer, System.monotonic_time(:microsecond)}
+         end)}
+      end
+
+    order = if rem(n, 2) == 0, do: tasks, else: Enum.reverse(tasks)
+    Enum.each(order, fn {_name, task} -> send(task.pid, :go) end)
+
+    [suspension: {s_sent, suspension, s_done}, limit: {l_sent, limit, l_done}] =
+      for {name, task} <- tasks, do: {name, Task.await(task, 30_000)}
+
+    %{
+      tenant: tenant,
+      rate: rate,
+      suspension: suspension,
+      limit: limit,
+      in_flight: max(s_sent, l_sent) < min(s_done, l_done),
+      answered_ms: div(max(s_done, l_done), 1_000),
+      attempts: nil,
+      settle: nil,
+      seen: nil,
+      faults: [],
+      rows: nil
+    }
+  end
+
+  # A write that raised is a server error, not a crash of the drill.
+  defp answer(write) do
+    write.()
+  rescue
+    error -> {500, %{"raised" => Exception.message(error)}}
+  end
+
+  # What both nodes and the store hold for the round's tenant, until it has no
+  # fault or 2 s after the later answer.
+  defp settle(ctx, round) do
+    seen = observe(ctx, round)
+
+    cond do
+      faults(round, seen) == [] ->
+        seen
+
+      System.monotonic_time(:millisecond) > round.answered_ms + 2_000 ->
+        seen
+
+      true ->
+        Process.sleep(50)
+        settle(ctx, round)
+    end
+  end
+
+  defp observe(%{a: a, b: b, conn: conn, keys: keys}, round) do
+    record =
+      case Redix.command!(conn, ["HGET", keys.hash, round.tenant]) do
+        nil -> nil
+        json -> JSON.decode!(json)
+      end
+
+    seen = %{record: record, limit_a: limit(a, round.tenant), limit_b: limit(b, round.tenant)}
+
+    if elem(round.suspension, 0) == 200,
+      do: Map.merge(seen, %{hook_a: post(a, round.tenant), hook_b: post(b, round.tenant)}),
+      else: seen
+  end
+
+  defp faults(round, seen) do
+    rate = round.rate
+    refused = {403, %{"error" => "tenant_suspended"}}
+
+    suspension_lost =
+      elem(round.suspension, 0) == 200 and
+        not (match?(%{"suspension" => %{"mode" => "reject"}}, seen.record) and
+               seen.hook_a == refused and seen.hook_b == refused)
+
+    limit_lost =
+      elem(round.limit, 0) == 200 and
+        not (match?(%{"limit" => %{"rate" => ^rate}}, seen.record) and
+               match?(%{"source" => "override", "rate" => ^rate}, seen.limit_a) and
+               match?(%{"source" => "override", "rate" => ^rate}, seen.limit_b))
+
+    answers = [round.suspension, round.limit]
+
+    for {fault, true} <- [
+          suspension_lost: suspension_lost,
+          limit_lost: limit_lost,
+          bad_409: Enum.any?(answers, &bad_conflict?(&1, round.tenant)),
+          unexpected: Enum.any?(answers, &(elem(&1, 0) not in [200, 409] and elem(&1, 0) < 500)),
+          server_error: Enum.any?(answers, &(elem(&1, 0) >= 500))
+        ],
+        do: fault
+  end
+
+  defp bad_conflict?({409, body}, tenant) do
+    not match?(%{"error" => "policy_conflict", "tenants" => [^tenant], "message" => _}, body)
+  end
+
+  defp bad_conflict?(_answer, _tenant), do: false
+
+  # A's `rate_limit.put` rows, counted by tenant.
+  defp limit_rows(config, cursor \\ nil, acc \\ %{}) do
+    query = "action=rate_limit.put&limit=1000" <> if(cursor, do: "&cursor=#{cursor}", else: "")
+    {200, %{"entries" => entries, "next_cursor" => next}} = admin(config, :get, "/v1/audit?" <> query)
+    acc = Enum.reduce(entries, acc, &Map.update(&2, &1["tenant"], 1, fn n -> n + 1 end))
+    if next, do: limit_rows(config, next, acc), else: acc
   end
 
   defp bulk_tenant(n), do: "bulk-#{String.pad_leading("#{n}", 4, "0")}"

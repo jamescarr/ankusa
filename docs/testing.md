@@ -1278,10 +1278,17 @@ suspension put on the first makes the second answer `403`, and its lift
 through the second carries a higher `revision`; three bulk writes of 600, 700
 and 900 tenants on the first are all on the second within 5 s; and after
 `FLUSHDB` neither node serves fewer overrides, the store holds them all again
-within 5 s, and a write made afterwards reaches the other node. It runs
-`FLUSHDB` on the Redis it is given, so point `REDIS_URL` at one nothing else
-uses. It prints `PASS fleet_policy: …`, or `FAIL fleet_policy: <why>` and exits
-1:
+within 5 s, and a write made afterwards reaches the other node. Then it races
+the two nodes (CAS-1 and CAS-2 of `ANKUSA_FLEET_POLICY_CAS_PLAN.md`): for 200
+rounds, each on a fresh tenant, a suspension on the second node and a limit
+on the first, both requests in flight before either answers. No answer is a
+`5xx`; every suspension and every limit answered `200` is in force on both
+nodes within 2 s and in the store's record; a `409` is `policy_conflict`
+naming the tenant; and the first node's audit trail has one `rate_limit.put`
+row for each `200`. It runs `FLUSHDB` on the Redis it is given, so point
+`REDIS_URL` at one nothing else uses. It prints the race's tally (`race
+fleet_policy: …`), then `PASS fleet_policy: …`, or `FAIL fleet_policy: <why>`
+and exits 1:
 
 ```sh
 cd packages/ankusa_redis && docker compose up -d --wait && \
