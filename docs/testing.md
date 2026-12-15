@@ -2017,6 +2017,15 @@ cache with `ankusa_fleet_limiter_degraded{kind="policy"}` at 1 (0 once the
 store is back), a store that lost its data is filled again from both nodes,
 and an erased tenant leaves no record in it.
 `test/ankusa/edge_policy_sync_test.exs` covers the same seam case by case.
+`policy_reconcile` leaves a fleet suspension write's audit row pending, as a
+writer killed between the store's answer and the row's finish would, and
+restarts the node: a suspension the store took is settled `ok` and announced
+once as `io.ankusa.tenant.suspended` with the store's version as `revision`,
+one the store never got is `failed` and announced not at all, and one lifted
+meanwhile by another node is announced as `io.ankusa.tenant.resumed` with a
+higher `revision`; none produces `io.ankusa.tenant.deleted`. The
+`a fleet suspension write nobody saw finish` cases of
+`test/ankusa/lifecycle_test.exs` cover each verdict.
 `suspension` suspends a tenant through the admin router: under
 `mode: reject` its hooks are `403 tenant_suspended` while another tenant's are
 `201`, a forged one is still `401`, nothing reaches its quota, and

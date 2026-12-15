@@ -142,9 +142,14 @@ defmodule Ankusa.Edge.RateLimiter do
   within about a second; the `r:` and `p:` rows are then this node's cache of
   the fleet's records, written unsynced, which it serves at boot until the
   store answers. A suspension's `revision` is the version the store gave its
-  write. A tenant's record is written whole from this node's copy, so a write
-  here undoes a change to the same tenant another node made in the last
-  second or so, before this node read it: the later write wins.
+  write. A suspension write's pending row carries the hashes of the
+  suspension before and after it, without its revision, so a write this node
+  did not see finish (it died between the store's answer and the row's
+  finish) is settled from the fleet's state once this node has loaded it, and
+  announced (`Ankusa.Lifecycle.reconcile/2`). A tenant's record is written
+  whole from this node's copy, so a write here undoes a change to the same
+  tenant another node made in the last second or so, before this node read
+  it: the later write wins.
   """
 
   use GenServer
@@ -1554,7 +1559,7 @@ defmodule Ankusa.Edge.RateLimiter do
           action: "tenant.resume",
           tenant: tenant_id,
           resource: tenant_id,
-          before_hash: Audit.digest(instance, current)
+          before_hash: Suspension.digest(instance, current)
         }
 
         finish = fn [{_tenant, _limit, nil}], [version] ->
@@ -1625,8 +1630,9 @@ defmodule Ankusa.Edge.RateLimiter do
 
   # Under `rate_limits.overrides: :fleet` the store's version of the write is
   # its revision (ADR 0007 §6), known once the store answered: the pending row
-  # has none, and its finish carries the revision, the after hash and the
-  # event's entity.
+  # has none, and its finish carries the revision and the event's entity. The
+  # pending row's hashes leave the revision out, so a reconciliation can match
+  # them against the suspension the fleet holds (`Ankusa.Lifecycle.reconcile/2`).
   defp suspend(%{policy: store} = state, tenant_id, mode, reason, before, context)
        when store != nil do
     %{instance: instance} = state
@@ -1642,13 +1648,14 @@ defmodule Ankusa.Edge.RateLimiter do
       action: "tenant.suspend",
       tenant: tenant_id,
       resource: tenant_id,
-      before_hash: Audit.digest(instance, before),
+      before_hash: Suspension.digest(instance, before),
+      after_hash: Suspension.digest(instance, suspension),
       detail: %{"mode" => Atom.to_string(mode), "reason" => reason}
     }
 
     finish = fn [{_tenant, _limit, applied}], [version] ->
       Map.merge(
-        %{result: "ok", revision: version, after_hash: Audit.digest(instance, applied)},
+        %{result: "ok", revision: version},
         published(instance, fn -> Suspension.event(tenant_id, applied) end)
       )
     end

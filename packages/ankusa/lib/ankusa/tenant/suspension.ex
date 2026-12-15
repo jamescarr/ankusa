@@ -38,12 +38,15 @@ defmodule Ankusa.Tenant.Suspension do
   tenant's override and mirrored on every edge node, the `p:` row is this
   node's cache of it, and its `revision` is the store's version of the write
   that set it (ADR 0007 §6, §10; `Ankusa.Edge.RateLimiter`, "Overrides in a
-  fleet").
+  fleet"). A write there is a dual write, and one its node did not see finish
+  is settled from the fleet's state once this node has loaded it, and
+  announced (`Ankusa.Lifecycle.reconcile/2`).
 
   The admin API is `PUT` and `DELETE /v1/tenants/{tenant}/suspension`
   (`tenants:write` and `tenant:*`: a tenant's own token cannot lift it).
   """
 
+  alias Ankusa.Audit
   alias Ankusa.Audit.Context
 
   @type mode :: :reject | :quarantine
@@ -90,6 +93,39 @@ defmodule Ankusa.Tenant.Suspension do
       {:resume, tenant, Context.from_opts(opts)}
     )
   end
+
+  @doc false
+  # `get/2` that tells a table that is gone (the rate limiter is restarting)
+  # from a tenant that is not suspended: what a reconciliation may judge by.
+  @spec fetch(atom(), String.t()) :: {:ok, t() | nil} | :error
+  def fetch(instance, tenant) do
+    case :ets.lookup(table(instance), tenant) do
+      [{^tenant, suspension}] -> {:ok, suspension}
+      [] -> {:ok, nil}
+    end
+  rescue
+    ArgumentError -> :error
+  end
+
+  @doc false
+  # The keyed hash an audit row of a fleet suspension write carries
+  # (`Ankusa.Audit.digest/2`): the suspension without its `revision`, which the
+  # store hands out only once the write is done, so the pending row and the
+  # state a reconciliation reads hash alike. `nil` for none; a suspension about
+  # to be written has a `nil` revision.
+  @spec digest(
+          atom(),
+          %{
+            :mode => mode(),
+            :reason => String.t() | nil,
+            :since => pos_integer(),
+            optional(:revision) => pos_integer() | nil
+          }
+          | nil
+        ) ::
+          String.t() | nil
+  def digest(_instance, nil), do: nil
+  def digest(instance, suspension), do: Audit.digest(instance, Map.delete(suspension, :revision))
 
   @doc "`tenant`'s suspension on this node, `nil` when it is not suspended."
   @spec get(atom(), String.t()) :: t() | nil
