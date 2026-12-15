@@ -806,8 +806,9 @@ paths:
 
         Under `rate_limits.overrides: fleet` the write is all or nothing in
         the fleet store too: when another node changed any of the tenants it
-        changes since this node read them, it is `409 policy_conflict` naming
-        them, and none of the tenants is written.
+        changes since this node read them, the whole write is made again over
+        those changes, once, and when they changed again meanwhile it is
+        `409 policy_conflict` naming them, and none of the tenants is written.
       requestBody:
         required: true
         content:
@@ -886,8 +887,10 @@ paths:
         is inferred. A limit equal to the override in force changes nothing: it
         is answered `200` with no store write, no audit row and no bucket reset.
         Under `rate_limits.overrides: fleet` it is written to the fleet store
-        first, and is `409 policy_conflict` when another node changed the
-        tenant since this node read it.
+        first; when another node changed the tenant since this node read it,
+        it is made again over that change, once (`200` with no audit row when
+        that change already is this limit), and is `409 policy_conflict` when
+        the tenant changed again meanwhile.
       requestBody:
         required: true
         content:
@@ -919,8 +922,10 @@ paths:
         The config's limit applies again (`source: config` or `default`), and
         the bucket is reset. Immediate, like the source store's own deletes —
         and, like them, this node's alone unless `rate_limits.overrides: fleet`,
-        where it is `409 policy_conflict` when another node changed the tenant
-        since this node read it.
+        where a delete another node's change got in ahead of is made again over
+        that change, once (`404` when that change already removed the
+        override), and is `409 policy_conflict` when the tenant changed again
+        meanwhile.
       responses:
         '401':
           $ref: '#/components/responses/Unauthorized'
@@ -1148,8 +1153,9 @@ paths:
         synced batch, so it survives a restart. Needs `tenants:write` and
         `tenant:*`: a tenant's own token cannot set or lift it. This node's,
         unless `rate_limits.overrides: fleet`, where it is written to the fleet
-        store first and is `409 policy_conflict` when another node changed the
-        tenant since this node read it.
+        store first; when another node changed the tenant since this node read
+        it, it is made again over that change, once, and is
+        `409 policy_conflict` when the tenant changed again meanwhile.
       requestBody:
         required: true
         content:
@@ -1204,9 +1210,10 @@ paths:
         held for it stays held until it is released or purged. One
         `tenant.resume` audit row, in the batch of the change, with a
         `revision` higher than the suspension's. Needs `tenants:write` and
-        `tenant:*`. Under `rate_limits.overrides: fleet` it is
-        `409 policy_conflict` when another node changed the tenant since this
-        node read it.
+        `tenant:*`. Under `rate_limits.overrides: fleet` a lift another node's
+        change got in ahead of is made again over that change, once (`404`
+        when that change already lifted it), and is `409 policy_conflict` when
+        the tenant changed again meanwhile.
       responses:
         '401':
           $ref: '#/components/responses/Unauthorized'
@@ -3339,7 +3346,7 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     PolicyWriteConflict:
-      description: '`409`. `role_not_enabled`: this node does not run the role the route needs; ask another node. `policy_conflict` (`rate_limits.overrides: fleet` only): another node changed the tenants in `tenants` since this node read them, so the fleet store refused the write and nothing changed on any node, with no audit row. Safe to repeat: read the tenants again (this node has another node''s change about a second after it was made) and repeat the write.'
+      description: '`409`. `role_not_enabled`: this node does not run the role the route needs; ask another node. `policy_conflict` (`rate_limits.overrides: fleet` only): another node changed the tenants in `tenants` since this node read them, and changed them again while this node made the write once more over that change, so the fleet store refused the write twice and nothing changed on any node, with no audit row. Safe to repeat: read the tenants again (this node has another node''s change about a second after it was made) and repeat the write.'
       content:
         application/json:
           schema:

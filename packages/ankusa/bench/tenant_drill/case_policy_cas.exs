@@ -5,6 +5,11 @@
 # `case_policy_sync`. A's mirror is held behind without a sleep: the stub store
 # answers every read of the changes with nothing above the version it had when
 # `hold_changes/2` was called, so a write made after it is one A has not read.
+# Since CAS-2 a node makes a conflicting write again over what the store
+# answered, once, so each `409` below is armed with
+# `PolicyStore.change_on_conflict/2`: the tenant changes once more between the
+# two attempts, as a third write elsewhere would change it (`case_policy_cas_retry`
+# is the retry that succeeds).
 #
 #   * a suspension put on B, then `PUT …/rate-limit` for that tenant on A:
 #     `409 policy_conflict` naming it; B still answers its hooks `403`, the
@@ -57,6 +62,17 @@ fn ->
   # A's (and B's) mirror stops at the store as it is now.
   hold = fn -> PolicyStore.hold_changes(agent, PolicyStore.version(agent)) end
 
+  # The tenant changes again, to `record`, while the node writes it once more
+  # over the conflict's answer: its second attempt conflicts too.
+  race = fn tenant, record ->
+    PolicyStore.change_on_conflict(agent, [{tenant, JSON.encode!(record)}])
+  end
+
+  suspended = %{
+    "limit" => nil,
+    "suspension" => %{"mode" => "reject", "reason" => "raced", "since" => 1}
+  }
+
   conflict? = fn
     {409, %{"error" => "policy_conflict", "tenants" => tenants, "message" => message}, _},
     expected ->
@@ -74,6 +90,7 @@ fn ->
     Drill.admin(b, :put, "/v1/tenants/acme/suspension", %{"mode" => "reject"})
 
   rows_before = rows.()
+  race.("acme", suspended)
   stale = put_limit.(a, "acme", 100)
   stale_rows = rows.() - rows_before
   b_acme = status.(b, "acme")
@@ -99,6 +116,7 @@ fn ->
   hold.()
   {first_create, _, _} = put_limit.(a, "hooli", 5)
   rows_before = rows.()
+  race.("hooli", %{"limit" => limit.(5), "suspension" => nil})
   second_create = put_limit.(b, "hooli", 6)
   create_rows = rows.() - rows_before
   hooli = record.("hooli")
@@ -109,6 +127,7 @@ fn ->
     Drill.admin(b, :put, "/v1/tenants/umbrella/suspension", %{"mode" => "reject"})
 
   rows_before = rows.()
+  race.("umbrella", suspended)
 
   bulk =
     Drill.admin(a, :put, "/v1/rate-limits", %{

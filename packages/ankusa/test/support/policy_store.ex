@@ -18,7 +18,9 @@ defmodule Ankusa.Test.PolicyStore do
   holds (`records/1`, `versions/1`, `version/1`), can make a load page smaller
   (`start(page: n)`), and can hold a node's mirror behind without a sleep:
   after `hold_changes(agent, version)` a read of the changes answers none above
-  `version` until `release_changes/1`.
+  `version` until `release_changes/1`. After `change_on_conflict(agent,
+  records)` the next write it refuses is followed at once by those records
+  written as another node's, so the node's retry of that write conflicts too.
 
   It counts no quota and claims no key: a hit is admitted, so it is no
   stand-in for `rate_limits.scope: :fleet` or `dedupe.scope: :fleet`. Under
@@ -42,6 +44,7 @@ defmodule Ankusa.Test.PolicyStore do
         down: false,
         page: page,
         hold: nil,
+        race: nil,
         calls: %{}
       }
     end)
@@ -49,6 +52,14 @@ defmodule Ankusa.Test.PolicyStore do
 
   @doc "`policy_changes/4` answers no change above `version` until `release_changes/1`."
   def hold_changes(agent, version), do: Agent.update(agent, &%{&1 | hold: version})
+
+  @doc """
+  The next `policy_put_many/3` answered `{:conflict, …}` is followed, in the
+  same step, by `records` (`[{tenant, json | nil}]`) written as another node's
+  write, each with a version of its own: a node that runs the write again over
+  what the conflict answered meets a newer change. Once.
+  """
+  def change_on_conflict(agent, records), do: Agent.update(agent, &%{&1 | race: records})
 
   @doc "`policy_changes/4` answers every change again."
   def release_changes(agent), do: Agent.update(agent, &%{&1 | hold: nil})
@@ -131,7 +142,7 @@ defmodule Ankusa.Test.PolicyStore do
 
         {{:ok, versions}, state}
       else
-        {{:conflict, conflicts}, state}
+        {{:conflict, conflicts}, race(state)}
       end
     end)
   end
@@ -196,6 +207,15 @@ defmodule Ankusa.Test.PolicyStore do
   end
 
   # ── internals ───────────────────────────────────────────────────────────────
+
+  defp race(%{race: nil} = state), do: state
+
+  defp race(%{race: records} = state) do
+    Enum.reduce(records, %{state | race: nil}, fn {tenant, json}, state ->
+      version = state.version + 1
+      state |> Map.put(:version, version) |> put_record(tenant, json, version)
+    end)
+  end
 
   defp put_record(state, tenant, nil, version) do
     %{

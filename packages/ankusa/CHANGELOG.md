@@ -251,6 +251,21 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 
 ### Changed
 
+- **A fleet policy write against a stale copy is retried once over the other
+  node's change** (ADR 0007 §10). Under `rate_limits.overrides: :fleet` a
+  write that the fleet store refuses because another node changed one of its
+  tenants is no longer answered `409 policy_conflict` at once: the node
+  applies the records the store answered (tables, cache rows, and a bucket
+  reset for a tenant whose limit changed), remembers their versions as it
+  remembers its own writes, and runs the write again from its first line over
+  them, once. A limit written on one node and a suspension written on another
+  in the same second are both kept; a write that is by then in force is
+  answered as unchanged with no audit row; a bulk write retries whole. Only a
+  tenant that changed again between the two attempts makes the call
+  `{:error, {:conflict, tenants}}` / `409 policy_conflict`, with nothing
+  written and no audit row; a write leaves at most one audit row. A page of
+  changes read before the conflict and applied after it no longer puts a
+  pre-conflict record back on the node.
 - **A fleet policy write against a stale copy is refused: `409
   policy_conflict`** (ADR 0007 §10). Under `rate_limits.overrides: :fleet` a
   write on one node no longer undoes a change another node made to the same

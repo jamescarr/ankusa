@@ -1012,7 +1012,8 @@ defmodule Ankusa.Admin.Router do
   end
 
   # Under `rate_limits.overrides: :fleet`: another node changed these tenants
-  # since this node read them, and nothing was written (ADR 0007 §10). Safe to
+  # since this node read them, again after this node had made the write once
+  # more over its change, and nothing was written (ADR 0007 §10). Safe to
   # repeat once this node has read them again.
   defp policy_conflict(conn, tenants) do
     send_json(conn, 409, %{

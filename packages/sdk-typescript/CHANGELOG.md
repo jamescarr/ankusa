@@ -15,6 +15,11 @@ this project follows [Semantic Versioning](https://semver.org/).
   (`role_not_enabled` or, under `rate_limits.overrides: fleet`,
   `policy_conflict`), and the `503` of the two single-tenant rate-limit
   operations is `PolicyStoreUnavailable`.
+- The generated admin types' descriptions of those five operations and of
+  `PolicyWriteConflict`: under `rate_limits.overrides: fleet` a node makes a
+  conflicting write once more over the other node's change, and answers
+  `policy_conflict` only when the tenants changed again meanwhile. No type
+  changed.
 - The generated admin types: `UsageQuota.scope` is `node` or `fleet` (the
   fleet's count, under `rate_limits.scope: fleet`), and `UsageQuota` gains
   `degraded`, `true` when the fleet store could not answer and the node's own
