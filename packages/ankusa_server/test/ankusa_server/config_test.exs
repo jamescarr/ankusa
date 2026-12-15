@@ -3017,6 +3017,7 @@ defmodule AnkusaServer.ConfigTest do
     config = Config.load!(path: path, env: %{"FLEET_REDIS" => "redis://redis:6379"}).config
 
     assert config.rate_limits.scope == :fleet
+    assert config.rate_limits.overrides == :node
     assert config.dedupe.scope == :fleet
 
     assert config.fleet == %{
@@ -3121,10 +3122,27 @@ defmodule AnkusaServer.ConfigTest do
     end
   end
 
+  test "rate_limits.overrides: fleet keeps the overrides and suspensions in the fleet store" do
+    path =
+      tmp_config("""
+      rate_limits: {overrides: fleet, default: {rate: 10, burst: 20}}
+      fleet: {store: {url: "redis://redis:6379", namespace: "ankusa:fleet:prod"}}
+      """)
+
+    config = Config.load!(path: path, env: %{}).config
+
+    assert config.rate_limits.overrides == :fleet
+    assert config.rate_limits.scope == :node
+
+    assert {Ankusa.RateLimiter.Store.Redis, [url: "redis://redis:6379", namespace: _]} =
+             config.fleet.store
+  end
+
   test "no fleet keys means node scope, as core defaults" do
     config = Config.load!(path: tmp_config("node: {}\n"), env: %{}).config
 
     assert config.rate_limits.scope == :node
+    assert config.rate_limits.overrides == :node
     assert config.dedupe == %Ankusa.Config{}.dedupe
     assert config.fleet == %Ankusa.Config{}.fleet
   end
@@ -3171,8 +3189,11 @@ defmodule AnkusaServer.ConfigTest do
           {"fleet: {timeout_ms: soon}", ~s(fleet.timeout_ms: expected an integer, got "soon")},
           {"fleet: {timeout_ms: 0}", "fleet.timeout_ms must be an integer from 1 to 1000, got 0"},
           {"rate_limits: {scope: cluster}", ~s(rate_limits.scope: unknown value "cluster")},
+          {"rate_limits: {overrides: cluster}",
+           ~s(rate_limits.overrides: unknown value "cluster")},
           {"dedupe: {scope: fleet}", "dedupe.scope: :fleet needs fleet.store"},
-          {"rate_limits: {scope: fleet}", "rate_limits.scope: :fleet needs fleet.store"}
+          {"rate_limits: {scope: fleet}", "rate_limits.scope: :fleet needs fleet.store"},
+          {"rate_limits: {overrides: fleet}", "rate_limits.overrides: :fleet needs a fleet.store"}
         ] do
       error =
         assert_raise ConfigError, fn ->

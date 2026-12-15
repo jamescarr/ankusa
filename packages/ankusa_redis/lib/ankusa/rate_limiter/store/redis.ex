@@ -1,19 +1,21 @@
 defmodule Ankusa.RateLimiter.Store.Redis do
   @moduledoc """
-  The fleet store in Redis: one tenant quota and one dedupe window for every edge
-  node that shares a `namespace`.
+  The fleet store in Redis: one tenant quota, one dedupe window and one set of
+  runtime overrides and suspensions for every edge node that shares a
+  `namespace`.
 
       fleet: %{
         store: {Ankusa.RateLimiter.Store.Redis,
                 url: "redis://redis:6379", namespace: "ankusa:fleet", pool_size: 4},
         timeout_ms: 20
       },
-      rate_limits: %{scope: :fleet, default: %{rate: 10, burst: 20}},
+      rate_limits: %{scope: :fleet, overrides: :fleet, default: %{rate: 10, burst: 20}},
       dedupe: %{scope: :fleet}
 
-  It implements `Ankusa.RateLimiter.Store` (`hit/5`, `reset/3` and the four
-  quota callbacks) and `Ankusa.Dedupe.Store` (`settle/3`); `Ankusa.Edge.Fleet`
-  is its only caller.
+  It implements `Ankusa.RateLimiter.Store` (`hit/5`, `reset/3`, the four quota
+  callbacks and the five policy callbacks) and `Ankusa.Dedupe.Store`
+  (`settle/3`). `Ankusa.Edge.Fleet` calls the first two families,
+  `Ankusa.Edge.RateLimiter` and `Ankusa.Edge.PolicySync` the policy callbacks.
 
   ## Options
 
@@ -32,10 +34,15 @@ defmodule Ankusa.RateLimiter.Store.Redis do
   | `<ns>:rl:{<tenant>}:b` | string | the tenant's byte bucket, same encoding |
   | `<ns>:dd:{<tenant>}:<len>:<source>:<key>` | string | `pending:<node>:<hook id>` (expires after `fleet.pending_ttl_ms`) or `committed:<hook id>` (expires after the source's dedupe TTL) |
   | `<ns>:qt:{<tenant>}:<window>` | hash | the tenant's period quota in one window (`d<day id>`, `m<month id>` or `manual`; ADR 0007 §10): `h` hooks and `b` body bytes counted, `c` when the count began (Redis's clock, milliseconds, written once by the hit that creates the key), `w` and `x` the warning's and the refusal's announcement (absent, a lease's deadline in milliseconds on Redis's clock, or `1` once announced); expires 2 days (`day`) or 32 days (`month`) after the count began, a `manual` key when it is reset |
+  | `<ns>:{policy}:h` | hash | tenant → its record, the JSON of `{"limit": …, "suspension": …}` (`rate_limits.overrides: fleet`, ADR 0007 §10) |
+  | `<ns>:{policy}:v` | string | the version counter: created at Redis's clock in milliseconds, then only incremented, one step per changed tenant |
+  | `<ns>:{policy}:log` | sorted set | tenant → the version of its last change (a delete included): one member per tenant |
+  | `<ns>:{policy}:id` | string | the store's id, a random value written with the counter |
 
   Every key of one hook carries the same `{<tenant>}` hash tag, so the one script
-  that touches them is valid on a Redis Cluster. Time is Redis's own (`TIME`
-  inside the script), so nodes with skewed clocks still share one bucket.
+  that touches them is valid on a Redis Cluster; the four policy keys share the
+  `{policy}` tag for the same reason. Time is Redis's own (`TIME` inside the
+  script), so nodes with skewed clocks still share one bucket.
 
   ## One round trip
 
@@ -48,6 +55,35 @@ defmodule Ankusa.RateLimiter.Store.Redis do
   at boot, and a `NOSCRIPT` (Redis restarted) is answered with `EVAL`, which
   loads it again, inside the same call budget. `settle/3` pipelines a batch of
   claim outcomes the same way.
+
+  ## Overrides and suspensions
+
+  Under `rate_limits.overrides: :fleet` every tenant's runtime override and
+  suspension is one record in `<ns>:{policy}:h`, which this module stores as it
+  is given and never reads. Every policy script first creates what is missing:
+  the counter `v` at Redis's clock in milliseconds and, with it, the id from a
+  random value the caller passes, so a Redis that lost its data answers with
+  another id and with versions that start above the ones it handed out before
+  (as long as it had handed out fewer of them than milliseconds have passed
+  since its counter was first created).
+
+    * `policy_put_many/3` is one script: `INCRBY v n`, then the `i`-th of its
+      `n` tenants is `HSET` or `HDEL` on the hash and `ZADD` on the log at the
+      counter's old value plus `i`, so every change has a version of its own
+      whichever node made it.
+    * `policy_changes/4` is one script: `ZRANGEBYSCORE log (since +inf
+      WITHSCORES LIMIT 0 limit`, `HMGET` for those tenants, and the id. A
+      tenant rewritten many times is one member of the log, at its last
+      version.
+    * `policy_load/3` is one script per page: the id and the counter, read
+      before `HSCAN … COUNT 1000` and `ZMSCORE` for the page's tenants. A change
+      made during the scan has a version above the counter the first page
+      read, so the changes read after the load see it.
+    * `policy_import/3` is one script: `HSETNX` per tenant and, for each field
+      it set, `ZADD` at a version of its own (`INCR v`).
+    * `policy_forget/3` is `HDEL` and `ZREM` in one `MULTI`.
+
+  `policy_load/3` needs `ZMSCORE`, Redis 6.2 or later.
 
   ## Budget
 
@@ -191,6 +227,119 @@ defmodule Ankusa.RateLimiter.Store.Redis do
   @refund_sha :crypto.hash(:sha, @refund_script) |> Base.encode16(case: :lower)
   @announced_sha :crypto.hash(:sha, @announced_script) |> Base.encode16(case: :lower)
 
+  # Every policy script's start: KEYS are the hash, the counter, the log and the
+  # id (`policy_keys/1`), ARGV[1] a random id for a store that has none. The
+  # counter is created at Redis's clock in milliseconds and the id with it, so a
+  # store that lost its data answers with another id and with versions above the
+  # ones it handed out before. `per/3` runs a command over any number of
+  # members, 1 000 at a time (Lua's `unpack` is bounded).
+  @policy_prelude """
+  if redis.call('EXISTS', KEYS[2]) == 0 then
+    local t = redis.call('TIME')
+    local now_ms = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+    redis.call('SET', KEYS[2], string.format('%.0f', now_ms))
+    redis.call('SET', KEYS[4], ARGV[1])
+  elseif redis.call('EXISTS', KEYS[4]) == 0 then
+    redis.call('SET', KEYS[4], ARGV[1])
+  end
+  local function per(command, key, members)
+    local out = {}
+    for i = 1, #members, 1000 do
+      local chunk = {}
+      for j = i, math.min(i + 999, #members) do chunk[#chunk + 1] = members[j] end
+      local got = redis.call(command, key, unpack(chunk))
+      for j = 1, #chunk do out[#out + 1] = got[j] end
+    end
+    return out
+  end
+  local function versions(scores, fallback)
+    local out = {}
+    for i = 1, #scores do
+      if scores[i] then
+        out[i] = string.format('%.0f', tonumber(scores[i]))
+      else
+        out[i] = fallback
+      end
+    end
+    return out
+  end
+  """
+
+  # ARGV after the id: `tenant`, `1` (set) or `0` (delete), `json` (empty for a
+  # delete), per entry. Returns the counter after the write: the i-th entry's
+  # version is `last - n + i`.
+  @policy_put_script """
+  #{@policy_prelude}
+  local n = (#ARGV - 1) / 3
+  local last = redis.call('INCRBY', KEYS[2], n)
+  local first = last - n
+  for i = 1, n do
+    local tenant = ARGV[3 * i - 1]
+    if ARGV[3 * i] == '1' then
+      redis.call('HSET', KEYS[1], tenant, ARGV[3 * i + 1])
+    else
+      redis.call('HDEL', KEYS[1], tenant)
+    end
+    redis.call('ZADD', KEYS[3], string.format('%.0f', first + i), tenant)
+  end
+  return string.format('%.0f', last)
+  """
+
+  # ARGV after the id: `since`, `limit`. Returns the id, then the tenants, their
+  # versions and their records (`nil` for a delete), lowest version first.
+  @policy_changes_script """
+  #{@policy_prelude}
+  local rows = redis.call('ZRANGEBYSCORE', KEYS[3], '(' .. ARGV[2], '+inf',
+    'WITHSCORES', 'LIMIT', 0, ARGV[3])
+  local tenants, scores = {}, {}
+  for i = 1, #rows, 2 do
+    tenants[#tenants + 1] = rows[i]
+    scores[#scores + 1] = rows[i + 1]
+  end
+  return {redis.call('GET', KEYS[4]), tenants, versions(scores, '0'),
+    per('HMGET', KEYS[1], tenants)}
+  """
+
+  # ARGV after the id: the `HSCAN` cursor and count. Returns the id and the
+  # counter as they were before this page was read, the next cursor, then the
+  # page's tenants, records and versions.
+  @policy_load_script """
+  #{@policy_prelude}
+  local id = redis.call('GET', KEYS[4])
+  local counter = redis.call('GET', KEYS[2])
+  local page = redis.call('HSCAN', KEYS[1], ARGV[2], 'COUNT', ARGV[3])
+  local tenants, records = {}, {}
+  for i = 1, #page[2], 2 do
+    tenants[#tenants + 1] = page[2][i]
+    records[#records + 1] = page[2][i + 1]
+  end
+  return {id, counter, page[1], tenants, records,
+    versions(per('ZMSCORE', KEYS[3], tenants), counter)}
+  """
+
+  # ARGV after the id: `tenant`, `json` per entry. Sets a record only where the
+  # hash has none, each with a version of its own; returns how many it set.
+  @policy_import_script """
+  #{@policy_prelude}
+  local n = 0
+  for i = 2, #ARGV, 2 do
+    if redis.call('HSETNX', KEYS[1], ARGV[i], ARGV[i + 1]) == 1 then
+      local version = redis.call('INCR', KEYS[2])
+      redis.call('ZADD', KEYS[3], string.format('%.0f', version), ARGV[i])
+      n = n + 1
+    end
+  end
+  return n
+  """
+
+  @policy_put_sha :crypto.hash(:sha, @policy_put_script) |> Base.encode16(case: :lower)
+  @policy_changes_sha :crypto.hash(:sha, @policy_changes_script) |> Base.encode16(case: :lower)
+  @policy_load_sha :crypto.hash(:sha, @policy_load_script) |> Base.encode16(case: :lower)
+  @policy_import_sha :crypto.hash(:sha, @policy_import_script) |> Base.encode16(case: :lower)
+
+  # A load page's `HSCAN` count.
+  @policy_page 1_000
+
   # The most a `pending` answer tells a sender to wait: a claim normally settles
   # in milliseconds.
   @pending_hint_ms 1_000
@@ -241,7 +390,16 @@ defmodule Ankusa.RateLimiter.Store.Redis do
   # `EVALSHA` hits. Best effort: a `NOSCRIPT` loads it through `EVAL` anyway.
   defp load_scripts(instance, attempts \\ 30) do
     results =
-      for script <- [@hit_script, @settle_script, @refund_script, @announced_script] do
+      for script <- [
+            @hit_script,
+            @settle_script,
+            @refund_script,
+            @announced_script,
+            @policy_put_script,
+            @policy_changes_script,
+            @policy_load_script,
+            @policy_import_script
+          ] do
         Redix.command(conn(instance, 0), ["SCRIPT", "LOAD", script], timeout: 1_000)
       end
 
@@ -367,6 +525,110 @@ defmodule Ankusa.RateLimiter.Store.Redis do
       {:ok, _deleted} -> :ok
       {:error, reason} -> {:error, reason}
     end
+  end
+
+  # ── overrides and suspensions (rate_limits.overrides: fleet) ────────────────
+
+  @impl Ankusa.RateLimiter.Store
+  def policy_put_many(_instance, [], _timeout_ms), do: {:ok, []}
+
+  def policy_put_many(instance, entries, timeout_ms) do
+    args =
+      Enum.flat_map(entries, fn
+        {tenant, nil} -> [tenant, "0", ""]
+        {tenant, json} -> [tenant, "1", json]
+      end)
+
+    case policy_eval(instance, @policy_put_sha, @policy_put_script, args, timeout_ms) do
+      {:ok, last} when is_binary(last) ->
+        last = String.to_integer(last)
+        {:ok, Enum.to_list((last - length(entries) + 1)..last//1)}
+
+      other ->
+        policy_error(other)
+    end
+  end
+
+  @impl Ankusa.RateLimiter.Store
+  def policy_changes(instance, since, limit, timeout_ms) do
+    args = [Integer.to_string(since), Integer.to_string(limit)]
+
+    case policy_eval(instance, @policy_changes_sha, @policy_changes_script, args, timeout_ms) do
+      {:ok, [id, tenants, versions, records]} when is_binary(id) ->
+        {:ok, id,
+         Enum.zip_with([tenants, records, versions], fn [tenant, record, version] ->
+           {tenant, record, String.to_integer(version)}
+         end)}
+
+      other ->
+        policy_error(other)
+    end
+  end
+
+  @impl Ankusa.RateLimiter.Store
+  def policy_load(instance, cursor, timeout_ms) do
+    args = [cursor || "0", Integer.to_string(@policy_page)]
+
+    case policy_eval(instance, @policy_load_sha, @policy_load_script, args, timeout_ms) do
+      {:ok, [id, counter, next, tenants, records, versions]} when is_binary(id) ->
+        page =
+          Enum.zip_with([tenants, records, versions], fn [tenant, record, version] ->
+            {tenant, record, String.to_integer(version)}
+          end)
+
+        {:ok, id, page, if(next == "0", do: :done, else: next), String.to_integer(counter)}
+
+      other ->
+        policy_error(other)
+    end
+  end
+
+  @impl Ankusa.RateLimiter.Store
+  def policy_import(_instance, [], _timeout_ms), do: {:ok, 0}
+
+  def policy_import(instance, entries, timeout_ms) do
+    args = Enum.flat_map(entries, fn {tenant, json} -> [tenant, json] end)
+
+    case policy_eval(instance, @policy_import_sha, @policy_import_script, args, timeout_ms) do
+      {:ok, imported} when is_integer(imported) -> {:ok, imported}
+      other -> policy_error(other)
+    end
+  end
+
+  @impl Ankusa.RateLimiter.Store
+  def policy_forget(instance, tenant, timeout_ms) do
+    {_url, namespace, pool_size} = settings(instance)
+    [hash, _counter, log, _id] = policy_keys(namespace)
+    commands = [["HDEL", hash, tenant], ["ZREM", log, tenant]]
+
+    case Redix.transaction_pipeline(pick(instance, pool_size), commands, timeout: timeout_ms) do
+      {:ok, _replies} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # Every policy script takes the four keys and, first, a fresh id for a store
+  # that has none.
+  defp policy_eval(instance, sha, script, args, timeout_ms) do
+    {_url, namespace, pool_size} = settings(instance)
+    seed = Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+
+    eval(
+      pick(instance, pool_size),
+      sha,
+      script,
+      policy_keys(namespace),
+      [seed | args],
+      timeout_ms
+    )
+  end
+
+  defp policy_error({:error, reason}), do: {:error, reason}
+  defp policy_error({:ok, other}), do: {:error, {:unexpected_reply, other}}
+
+  defp policy_keys(namespace) do
+    prefix = "#{namespace}:{policy}"
+    ["#{prefix}:h", "#{prefix}:v", "#{prefix}:log", "#{prefix}:id"]
   end
 
   # ── Ankusa.Dedupe.Store ─────────────────────────────────────────────────────

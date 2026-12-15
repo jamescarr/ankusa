@@ -9,6 +9,13 @@ own ([`docs/releasing.md`](../../docs/releasing.md)).
 
 ### Added
 
+- `rate_limits.overrides` (`node`, the default, or `fleet`): with `fleet` the
+  runtime overrides and suspensions set through the admin API live in
+  `fleet.store` (Redis) and are in force on every edge node about a second
+  after a write to any of them (ADR 0007 §10). `check-config` refuses an
+  unknown value, and `fleet` without a `fleet.store`; a config reload that
+  changes the key is `409 not_reloadable`. `config-examples/reference.yml`
+  documents it.
 - A limit's `quota` loads under `rate_limits.scope: fleet`, where core counts
   it once for the fleet in `fleet.store`; `check-config` no longer refuses the
   combination.

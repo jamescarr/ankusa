@@ -19,7 +19,7 @@
 # version up to its own, migrating an older file as it loads, and refuses a newer
 # one. A running node re-reads the file on SIGHUP or `POST /v1/config/reload`
 # (scope config:write + tenant:*, audited) and applies `log`, `rate_limits` (not
-# `scope`), static `sources`, `routes.seed`, `dispatch.concurrency`,
+# `scope` or `overrides`), static `sources`, `routes.seed`, `dispatch.concurrency`,
 # `dispatch.sink_concurrency`, `dispatch.tenants`, `metrics.detail` and
 # `admin.gauge_interval_ms`; a change to any other key is refused with `409`
 # naming it, and needs a restart. See docs/configuration.md#reloading-the-config.
@@ -400,10 +400,20 @@ rate_limits:
   # Where the tenant quota above is counted. `node` (the default): in this
   # node's memory, so N edges admit N x the limit. `fleet`: one bucket per
   # tenant (hooks and bytes) shared by every edge node through `fleet.store`
-  # below, so the fleet admits one limit. A runtime override (the admin API) is
-  # still read from the node you set it on: set it on every node. `per_ip`,
-  # `node` and `sources` below stay per node under either scope.
+  # below, so the fleet admits one limit. A runtime override (the admin API)
+  # is read from the node you set it on unless `overrides` below is `fleet`.
+  # `per_ip`, `node` and `sources` below stay per node under either scope. Not
+  # reloadable.
   scope: node
+  #
+  # Where the runtime overrides and suspensions (PUT /v1/tenants/{tenant}/
+  # rate-limit, PUT /v1/rate-limits, PUT /v1/tenants/{tenant}/suspension) live.
+  # `node` (the default): in this node's store, so a control plane sets each
+  # one on every node. `fleet`: one record per tenant in `fleet.store` below; a
+  # write through any node is in force on every edge node about a second later,
+  # and a node that cannot reach the store serves the copy it last loaded.
+  # Needs `fleet.store`. Not reloadable.
+  overrides: node
 
   # Before the body is read: CPU protection for this node, not a quota. A forged
   # flood is refused before it costs a read or an HMAC.
@@ -445,8 +455,9 @@ dedupe:
   max_json_bytes: 1048576
 
 fleet:
-  # The shared store behind `rate_limits.scope: fleet` and `dedupe.scope: fleet`.
-  # Absent with both scopes `node`. A store that is down or slow never refuses a
+  # The shared store behind `rate_limits.scope: fleet`, `rate_limits.overrides:
+  # fleet` and `dedupe.scope: fleet`. Absent with all three `node`. A store
+  # that is down or slow never refuses a
   # hook: each fleet call is cut off after `timeout_ms`, the hook is answered from
   # this node's own limiter and dedupe index, and
   # `ankusa_fleet_limiter_degraded{kind}` reads 1.

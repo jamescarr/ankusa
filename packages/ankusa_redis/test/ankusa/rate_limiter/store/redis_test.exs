@@ -544,6 +544,244 @@ defmodule Ankusa.RateLimiter.Store.RedisTest do
     end
   end
 
+  describe "fleet policy" do
+    # The five policy callbacks called directly (core's side, two nodes through
+    # the routers, is `bench/fleet_policy_drill.exs`), on nodes whose store
+    # processes hold the connections.
+    alias Ankusa.RateLimiter.Store.Redis, as: Store
+
+    @budget 1_000
+
+    defp policy_node(ns, opts \\ []) do
+      node = start_node(ns, opts)
+      eventually(fn -> match?({:ok, _, _}, Store.policy_changes(node, 0, 1, @budget)) end)
+      node
+    end
+
+    defp record(n), do: ~s({"limit":{"rate":#{n},"burst":#{n}},"suspension":null})
+
+    defp tenants(range), do: for(n <- range, do: "t#{String.pad_leading("#{n}", 5, "0")}")
+
+    defp put!(node, entries) do
+      {:ok, versions} = Store.policy_put_many(node, entries, @budget)
+      versions
+    end
+
+    # Every change above `since`, read the way a node reads them: pages of
+    # `limit`, each from the highest version of the one before.
+    defp all_changes(node, since, limit, pages \\ []) do
+      {:ok, _id, page} = Store.policy_changes(node, since, limit, @budget)
+
+      case page do
+        [] -> Enum.reverse(pages)
+        page -> all_changes(node, page |> List.last() |> elem(2), limit, [page | pages])
+      end
+    end
+
+    defp load_all(node, cursor \\ nil, acc \\ []) do
+      {:ok, _id, page, next, _version} = Store.policy_load(node, cursor, @budget)
+      if next == :done, do: acc ++ page, else: load_all(node, next, acc ++ page)
+    end
+
+    defp keys(node) do
+      ns = elem(Ankusa.config(node).fleet.store, 1)[:namespace]
+      %{hash: "#{ns}:{policy}:h", counter: "#{ns}:{policy}:v", log: "#{ns}:{policy}:log"}
+    end
+
+    test "no two changes share a version, whichever node wrote them" do
+      ns = namespace()
+      a = policy_node(ns)
+      b = policy_node(ns)
+
+      calls =
+        for n <- 1..40 do
+          node = if rem(n, 2) == 0, do: a, else: b
+
+          case rem(n, 4) do
+            0 -> {:import, node, [{"i#{n}", record(n)}, {"j#{n}", record(n)}]}
+            1 -> {:put, node, [{"p#{n}", record(n)}, {"q#{n}", nil}, {"r#{n}", record(n)}]}
+            _ -> {:put, node, [{"p#{n}", record(n)}]}
+          end
+        end
+
+      results =
+        calls
+        |> Task.async_stream(
+          fn
+            {:put, node, entries} ->
+              {:put, entries, put!(node, entries)}
+
+            {:import, node, entries} ->
+              {:ok, 2} = Store.policy_import(node, entries, @budget)
+              {:import, entries, nil}
+          end,
+          max_concurrency: 40
+        )
+        |> Enum.map(fn {:ok, result} -> result end)
+
+      # One version per entry of a bulk write, consecutive and in its order.
+      for {:put, entries, versions} <- results do
+        assert length(versions) == length(entries)
+        assert versions == Enum.to_list(hd(versions)..List.last(versions)//1)
+      end
+
+      changes = List.flatten(all_changes(a, 0, 1_000))
+      versions = Enum.map(changes, &elem(&1, 2))
+      written = Enum.sum(for {_kind, entries, _} <- results, do: length(entries))
+
+      assert length(changes) == written
+      assert length(Enum.uniq(versions)) == written
+      assert versions == Enum.sort(versions)
+
+      put_versions = for {:put, _, versions} <- results, version <- versions, do: version
+      assert MapSet.subset?(MapSet.new(put_versions), MapSet.new(versions))
+
+      # A delete is reported as a change with no record.
+      assert {"q1", nil, _version} = List.keyfind(changes, "q1", 0)
+      assert {"p1", record, _} = List.keyfind(changes, "p1", 0)
+      assert record == record(1)
+    end
+
+    test "bulk writes of 600, 700 and 900 tenants read back in pages of 1 000 lose none and repeat none" do
+      node = policy_node(namespace())
+      {:ok, _id, [], _next, since} = Store.policy_load(node, nil, @budget)
+
+      batches = [tenants(1..600), tenants(601..1300), tenants(1301..2200)]
+      for batch <- batches, do: put!(node, Enum.map(batch, &{&1, record(1)}))
+
+      pages = all_changes(node, since, 1_000)
+      changes = List.flatten(pages)
+
+      assert Enum.map(pages, &length/1) == [1_000, 1_000, 200]
+      assert Enum.map(changes, &elem(&1, 0)) == List.flatten(batches)
+      assert Enum.all?(changes, &(elem(&1, 1) == record(1)))
+
+      versions = Enum.map(changes, &elem(&1, 2))
+      assert versions == Enum.sort(versions) and length(Enum.uniq(versions)) == 2_200
+      assert hd(versions) > since
+    end
+
+    test "a tenant rewritten 1 000 times is one member of the log, at its last version" do
+      node = policy_node(namespace())
+      conn = redis()
+      %{hash: hash, log: log} = keys(node)
+
+      last = Enum.reduce(1..1_000, nil, fn n, _ -> hd(put!(node, [{"acme", record(n)}])) end)
+
+      assert Redix.command!(conn, ["ZCARD", log]) == 1
+      assert Redix.command!(conn, ["HLEN", hash]) == 1
+      assert {:ok, _id, [{"acme", record, ^last}]} = Store.policy_changes(node, 0, 1_000, @budget)
+      assert record == record(1_000)
+    end
+
+    test "a change made during a load is seen by the changes read after it" do
+      node = policy_node(namespace())
+      # Records over 64 bytes and 3 000 of them: a real hash table, scanned in pages.
+      padded = fn n ->
+        ~s({"limit":{"rate":#{n},"burst":#{n},"pad":"#{String.duplicate("x", 80)}"}})
+      end
+
+      all = tenants(1..3_000)
+
+      for batch <- Enum.chunk_every(all, 1_000),
+          do: put!(node, Enum.map(batch, &{&1, padded.(1)}))
+
+      {:ok, id, first, next, version} = Store.policy_load(node, nil, @budget)
+      assert next != :done
+
+      [rewritten, deleted | _] = all -- Enum.map(first, &elem(&1, 0))
+      put!(node, [{"new-co", record(1)}, {rewritten, padded.(2)}, {deleted, nil}])
+
+      rest = load_all(node, next)
+      seen = Map.new(first ++ rest, fn {tenant, json, v} -> {tenant, {json, v}} end)
+
+      # Every tenant there for the whole scan is in it, with its version.
+      for tenant <- all -- [rewritten, deleted] do
+        assert {json, v} = seen[tenant], "#{tenant} was not loaded"
+        assert json == padded.(1) and is_integer(v) and v <= version
+      end
+
+      assert {:ok, ^id, changes} = Store.policy_changes(node, version, 1_000, @budget)
+
+      assert Enum.sort(Enum.map(changes, &{elem(&1, 0), elem(&1, 1)})) ==
+               Enum.sort([{"new-co", record(1)}, {rewritten, padded.(2)}, {deleted, nil}])
+    end
+
+    test "an import sets only the tenants the store has none for, each with a version of its own" do
+      node = policy_node(namespace())
+      put!(node, [{"acme", record(1)}, {"gone", nil}])
+
+      entries = [{"acme", record(9)}, {"globex", record(2)}, {"gone", record(3)}]
+      assert {:ok, 2} = Store.policy_import(node, entries, @budget)
+      assert {:ok, 0} = Store.policy_import(node, entries, @budget)
+      assert {:ok, 0} = Store.policy_import(node, [], @budget)
+
+      loaded = Map.new(load_all(node), fn {tenant, json, v} -> {tenant, {json, v}} end)
+      assert {json, _} = loaded["acme"]
+      assert json == record(1)
+      assert elem(loaded["globex"], 0) == record(2) and elem(loaded["gone"], 0) == record(3)
+
+      versions = Enum.map(Map.values(loaded), &elem(&1, 1))
+      assert length(Enum.uniq(versions)) == 3
+    end
+
+    test "after FLUSHDB the id differs and the counter starts above every version handed out" do
+      node = policy_node(namespace())
+      conn = redis()
+
+      {:ok, id, _} = Store.policy_changes(node, 0, 1, @budget)
+      last = node |> put!(Enum.map(tenants(1..10), &{&1, record(1)})) |> List.last()
+
+      # The counter restarts at Redis's clock: above the old one once more
+      # milliseconds have passed than changes were made.
+      Process.sleep(20)
+      assert Redix.command!(conn, ["FLUSHDB"]) == "OK"
+
+      assert {:ok, other_id, []} = Store.policy_changes(node, 0, 1_000, @budget)
+      assert other_id != id
+      assert {:ok, ^other_id, [], :done, _version} = Store.policy_load(node, nil, @budget)
+      assert [next] = put!(node, [{"acme", record(1)}])
+      assert next > last
+    end
+
+    test "policy_forget leaves no field and no log member" do
+      node = policy_node(namespace())
+      conn = redis()
+      %{hash: hash, log: log} = keys(node)
+
+      put!(node, [{"acme", record(1)}, {"globex", record(1)}, {"gone", nil}])
+
+      for tenant <- ["acme", "gone"] do
+        assert :ok = Store.policy_forget(node, tenant, @budget)
+        assert Redix.command!(conn, ["HEXISTS", hash, tenant]) == 0
+        assert Redix.command!(conn, ["ZSCORE", log, tenant]) == nil
+      end
+
+      assert {:ok, _id, [{"globex", _, _}]} = Store.policy_changes(node, 0, 1_000, @budget)
+    end
+
+    test "every policy call carries the caller's budget" do
+      ns = namespace()
+      {_pid, port, delay} = start_forwarder()
+      node = policy_node(ns, url: "redis://127.0.0.1:#{port}")
+      :atomics.put(delay, 1, 300)
+
+      calls = [
+        fn -> Store.policy_put_many(node, [{"acme", record(1)}], 50) end,
+        fn -> Store.policy_changes(node, 0, 1_000, 50) end,
+        fn -> Store.policy_load(node, nil, 50) end,
+        fn -> Store.policy_import(node, [{"acme", record(1)}], 50) end,
+        fn -> Store.policy_forget(node, "acme", 50) end
+      ]
+
+      for call <- calls do
+        {us, result} = :timer.tc(call)
+        assert {:error, _reason} = result
+        assert us < 250_000, "a 50 ms call took #{div(us, 1000)} ms"
+      end
+    end
+  end
+
   describe "scripts" do
     test "a flushed script cache is answered with EVAL inside the same call" do
       ns = namespace()

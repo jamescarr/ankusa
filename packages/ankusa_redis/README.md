@@ -102,9 +102,11 @@ the connection lifecycle.
 ## Fleet store
 
 `Ankusa.RateLimiter.Store.Redis` (which also implements `Ankusa.Dedupe.Store`)
-is the shared store behind `rate_limits.scope: fleet` and
-`dedupe.scope: fleet` (`fleet.store` in YAML). It makes one tenant quota and
-one provider-event-key window cover every edge node, at one call per hook. Each
+is the shared store behind `rate_limits.scope: fleet`,
+`rate_limits.overrides: fleet` and `dedupe.scope: fleet` (`fleet.store` in
+YAML). It makes one tenant quota, one provider-event-key window and one set of
+runtime overrides and suspensions cover every edge node, at one call per hook
+(the overrides are mirrored by each node every second, off the request path). Each
 call has a hard budget (`fleet.timeout_ms`, 20 ms by default) and a breaker, so
 a slow or dead Redis falls back to this node's own limiter and dedupe index
 (`ankusa_fleet_limiter_degraded` reads `1`) rather than refusing hooks.
