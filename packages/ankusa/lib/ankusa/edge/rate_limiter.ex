@@ -153,12 +153,17 @@ defmodule Ankusa.Edge.RateLimiter do
   version this node's mirror is current to (`Ankusa.Edge.PolicySync.version/1`)
   or, when higher, the version of this node's own last write to the tenant in
   the last minute, and the store refuses it if the tenant changed above that.
-  A write another node's change got in ahead of is
-  `{:error, {:conflict, tenants}}` (the tenants sorted; `409 policy_conflict`
-  on the admin API): nothing changed on any node, no audit row, and a warning
-  logged; read the tenants again and repeat it. A bulk write is all or
-  nothing. A node whose mirror is not loaded writes nothing:
-  `{:error, :store_unavailable}`.
+  When another node's change got in ahead of a write, this node applies the
+  records the store answered, as `apply_remote/2` applies a read of the
+  changes, remembers their versions as it remembers its own writes, and runs
+  the write again from its first line over them, once: a limit written here
+  over a suspension written there keeps both. A re-run that finds nothing left
+  to change answers as an unchanged write does, with no audit row. A write
+  that conflicts again is `{:error, {:conflict, tenants}}` (the tenants
+  sorted; `409 policy_conflict` on the admin API): nothing changed on any
+  node, no audit row, and a warning logged; read the tenants again and repeat
+  it. A bulk write is all or nothing, its retry too. A node whose mirror is
+  not loaded writes nothing: `{:error, :store_unavailable}`.
   """
 
   use GenServer
@@ -225,6 +230,10 @@ defmodule Ankusa.Edge.RateLimiter do
   # a page of changes read before the write cannot undo it here.
   @policy_timeout_ms 1_000
   @recent_ms 60_000
+
+  # The calls that write overrides or suspensions: under `:fleet` each is run
+  # again, once, over a conflict's answer (`handle_call/3`).
+  @writes [:put, :delete, :put_many, :suspend, :resume]
 
   # What an override stores beside its rate keys, in `p:<tenant>` (ADR 0007 §7):
   # `r:<tenant>` keeps exactly the keys a release without quotas parses.
@@ -1338,9 +1347,10 @@ defmodule Ankusa.Edge.RateLimiter do
   write, no audit row, no bucket reset. Options: `audit:`, the
   `Ankusa.Audit.Context` of the change.
 
-  Under `rate_limits.overrides: :fleet`, `{:error, {:conflict, [tenant]}}`
-  when another node changed the tenant since this node read it: nothing
-  changed (see "Overrides in a fleet").
+  Under `rate_limits.overrides: :fleet`, a write another node's change to the
+  tenant got in ahead of is made again over that change, once;
+  `{:error, {:conflict, [tenant]}}` when the tenant changed again meanwhile:
+  nothing changed (see "Overrides in a fleet").
   """
   @spec put_override(atom(), term(), term(), keyword()) ::
           {:ok, limit()}
@@ -1404,8 +1414,10 @@ defmodule Ankusa.Edge.RateLimiter do
 
   Under `rate_limits.overrides: :fleet` the write is all or nothing in the
   fleet store too: when another node changed any of the tenants it changes
-  since this node read them, the call is `{:error, {:conflict, tenants}}`
-  (those tenants, sorted) and none of them is written.
+  since this node read them, the whole call is made again over those changes,
+  once, and when they changed again meanwhile it is
+  `{:error, {:conflict, tenants}}` (those tenants, sorted) and none of them is
+  written.
   """
   @spec put_overrides(atom(), [{term(), term()}], keyword()) ::
           {:ok,
@@ -1470,8 +1482,26 @@ defmodule Ankusa.Edge.RateLimiter do
     end
   end
 
+  # The writes. Under `rate_limits.overrides: :fleet` a write another node's
+  # change got in ahead of is `{:conflict, tenants, state}` out of `write/2`,
+  # with the store's answered records already applied here and their versions
+  # in `recent` (`apply_conflict/2`), so the same request run again from its
+  # first line is built over them and is conditional on them; a second
+  # conflict is the caller's (ADR 0007 §10).
   @impl true
-  def handle_call({:put, tenant_id, limit, context}, _from, state) do
+  def handle_call(request, _from, state) when elem(request, 0) in @writes do
+    with {:conflict, _tenants, state} <- write(request, state),
+         {:conflict, tenants, state} <- write(request, state) do
+      {:reply, {:error, {:conflict, tenants}}, state}
+    end
+  end
+
+  def handle_call({:apply_remote, entries}, _from, state) do
+    apply_records(state, entries)
+    {:reply, :ok, state}
+  end
+
+  defp write({:put, tenant_id, limit, context}, state) do
     case override(state.instance, tenant_id) do
       # The limit in force: nothing to write, nothing to audit, no bucket to
       # reset (ADR 0007 §8).
@@ -1493,8 +1523,8 @@ defmodule Ankusa.Edge.RateLimiter do
             reset_buckets(state.instance, tenant_id)
             {:reply, {:ok, limit}, state}
 
-          {:error, {:conflict, _tenants}} = conflict ->
-            {:reply, conflict, state}
+          {:conflict, _tenants, _state} = conflict ->
+            conflict
 
           {:error, reason} ->
             Logger.error("[ankusa] could not persist rate limits: #{inspect(reason)}")
@@ -1503,7 +1533,7 @@ defmodule Ankusa.Edge.RateLimiter do
     end
   end
 
-  def handle_call({:delete, tenant_id, context}, _from, state) do
+  defp write({:delete, tenant_id, context}, state) do
     case override(state.instance, tenant_id) do
       nil ->
         {:reply, {:error, :not_found}, state}
@@ -1522,8 +1552,8 @@ defmodule Ankusa.Edge.RateLimiter do
             reset_buckets(state.instance, tenant_id)
             {:reply, :ok, state}
 
-          {:error, {:conflict, _tenants}} = conflict ->
-            {:reply, conflict, state}
+          {:conflict, _tenants, _state} = conflict ->
+            conflict
 
           {:error, reason} ->
             Logger.error("[ankusa] could not persist rate limits: #{inspect(reason)}")
@@ -1534,7 +1564,7 @@ defmodule Ankusa.Edge.RateLimiter do
 
   # `put_overrides/3`, parsed: the entries that change something, in one synced
   # batch with one audit row; the tables change only once it is durable.
-  def handle_call({:put_many, entries, context}, _from, state) do
+  defp write({:put_many, entries, context}, state) do
     %{instance: instance} = state
 
     {changes, unchanged} =
@@ -1560,8 +1590,8 @@ defmodule Ankusa.Edge.RateLimiter do
       {:error, :audit_backlog} = refused ->
         {:reply, refused, state}
 
-      {:error, {:conflict, _tenants}} = conflict ->
-        {:reply, conflict, state}
+      {:conflict, _tenants, _state} = conflict ->
+        conflict
 
       {:error, reason} ->
         Logger.error("[ankusa] could not persist rate limits: #{inspect(reason)}")
@@ -1576,15 +1606,14 @@ defmodule Ankusa.Edge.RateLimiter do
   # one synced batch, and the table changes only once it is durable. The mode
   # and reason already in force change nothing: no row, no audit row, no new
   # revision (ADR 0007 §8).
-  def handle_call({:suspend, tenant_id, %{mode: mode, reason: reason}, context}, _from, state) do
+  defp write({:suspend, tenant_id, %{mode: mode, reason: reason}, context}, state) do
     case Suspension.get(state.instance, tenant_id) do
       %{mode: ^mode, reason: ^reason} = current -> {:reply, {:ok, current}, state}
       before -> suspend(state, tenant_id, mode, reason, before, context)
     end
   end
 
-  def handle_call({:resume, tenant_id, context}, _from, %{policy: store} = state)
-      when store != nil do
+  defp write({:resume, tenant_id, context}, %{policy: store} = state) when store != nil do
     %{instance: instance} = state
 
     case Suspension.get(instance, tenant_id) do
@@ -1612,13 +1641,16 @@ defmodule Ankusa.Edge.RateLimiter do
           {:ok, state, [version]} ->
             {:reply, :ok, %{state | revision: max(state.revision, version)}}
 
+          {:conflict, _tenants, _state} = conflict ->
+            conflict
+
           {:error, _reason} = error ->
             {:reply, error, state}
         end
     end
   end
 
-  def handle_call({:resume, tenant_id, context}, _from, state) do
+  defp write({:resume, tenant_id, context}, state) do
     %{instance: instance} = state
 
     case Suspension.get(instance, tenant_id) do
@@ -1651,18 +1683,6 @@ defmodule Ankusa.Edge.RateLimiter do
             {:reply, error, state}
         end
     end
-  end
-
-  def handle_call({:apply_remote, entries}, _from, %{instance: instance} = state) do
-    changes = remote_changes(state, entries)
-
-    mirror(
-      instance,
-      for({tenant, limit, suspension, _} <- changes, do: {tenant, limit, suspension})
-    )
-
-    for {tenant, _limit, _suspension, true} <- changes, do: reset_local_buckets(instance, tenant)
-    {:reply, :ok, state}
   end
 
   # Under `rate_limits.overrides: :fleet` the store's version of the write is
@@ -1703,6 +1723,9 @@ defmodule Ankusa.Edge.RateLimiter do
       {:ok, state, [version]} ->
         {:reply, {:ok, %{suspension | revision: version}},
          %{state | revision: max(state.revision, version)}}
+
+      {:conflict, _tenants, _state} = conflict ->
+        conflict
 
       {:error, _reason} = error ->
         {:reply, error, state}
@@ -1819,9 +1842,11 @@ defmodule Ankusa.Edge.RateLimiter do
   #
   # Each entry is conditional on what this node has read (`expected/3`): a
   # tenant another node changed since is `{:conflict, …}` from the store,
-  # which wrote nothing, so this node changes nothing either and leaves no row:
-  # `{:error, {:conflict, tenants}}`. A node whose mirror is not loaded cannot
-  # say what its copy is current to, and writes nothing.
+  # which wrote nothing, so this write leaves no row. The records the store
+  # answered are applied here and their versions remembered
+  # (`apply_conflict/2`), and the answer is `{:conflict, tenants, state}`, for
+  # `handle_call/3` to run the request again over them. A node whose mirror is
+  # not loaded cannot say what its copy is current to, and writes nothing.
   defp fleet_commit(state, context, attrs, changes, finish) do
     %{instance: instance, policy: store} = state
 
@@ -1864,7 +1889,7 @@ defmodule Ankusa.Edge.RateLimiter do
         mirror(instance, applied)
         {{:ok, versions}, finish.(applied, versions)}
 
-      {:conflict, [_ | _] = conflicts} ->
+      {:conflict, [_ | _] = conflicts} = conflict ->
         tenants = conflicts |> Enum.map(&elem(&1, 0)) |> Enum.sort()
 
         Logger.warning(
@@ -1872,7 +1897,7 @@ defmodule Ankusa.Edge.RateLimiter do
             "#{Enum.join(tenants, ", ")} since this node read them"
         )
 
-        {{:error, {:conflict, tenants}}, :discard}
+        {conflict, :discard}
 
       refused ->
         Logger.error("[ankusa] the fleet store did not take a policy write: #{inspect(refused)}")
@@ -1893,9 +1918,30 @@ defmodule Ankusa.Edge.RateLimiter do
 
         {:ok, %{state | recent: recent}, versions}
 
+      {:conflict, conflicts} ->
+        tenants = conflicts |> Enum.map(&elem(&1, 0)) |> Enum.sort()
+        {:conflict, tenants, apply_conflict(state, conflicts)}
+
       {:error, _reason} = error ->
         error
     end
+  end
+
+  # The records a conflict answered, `[{tenant, json | nil, version}]`, made
+  # this node's as a read of the changes is (`apply_records/2`), and their
+  # versions remembered as this node's own writes are: the next write to the
+  # tenants is conditional on them (`expected/3`), and a page of changes read
+  # before them cannot put an older record back here (`superseded?/3`).
+  defp apply_conflict(state, conflicts) do
+    apply_records(state, conflicts)
+    now = System.monotonic_time(:millisecond)
+
+    recent =
+      Enum.reduce(conflicts, state.recent, fn {tenant, _json, version}, acc ->
+        Map.put(acc, tenant, {version, now})
+      end)
+
+    %{state | recent: recent}
   end
 
   defp policy_put_many(store, instance, entries) do
@@ -2048,6 +2094,21 @@ defmodule Ankusa.Edge.RateLimiter do
   @spec policy_record(atom(), String.t()) :: String.t() | nil
   def policy_record(instance, tenant),
     do: record_json(override(instance, tenant), Suspension.get(instance, tenant))
+
+  # The fleet's records made this node's (`apply_remote/2`, and a conflict's
+  # answer): the tables and cache rows of the tenants they change, and the
+  # buckets of the ones whose limit changed.
+  defp apply_records(%{instance: instance} = state, entries) do
+    changes = remote_changes(state, entries)
+
+    mirror(
+      instance,
+      for({tenant, limit, suspension, _} <- changes, do: {tenant, limit, suspension})
+    )
+
+    for {tenant, _limit, _suspension, true} <- changes, do: reset_local_buckets(instance, tenant)
+    :ok
+  end
 
   # What the tenants' records change here: `[{tenant, limit, suspension,
   # limit_changed?}]`, without the ones this node already has or wrote later.

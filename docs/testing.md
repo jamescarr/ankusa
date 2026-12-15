@@ -2063,7 +2063,9 @@ store is back), a store that lost its data is filled again from both nodes,
 and an erased tenant leaves no record in it.
 `test/ankusa/edge_policy_sync_test.exs` covers the same seam case by case.
 `policy_cas` holds one node's mirror behind (the stub store answers its reads
-of the changes with nothing above a version, so no sleep makes it stale): a
+of the changes with nothing above a version, so no sleep makes it stale) and
+makes the stub change the tenant again between a write's two attempts
+(`change_on_conflict/2`, so the node's retry conflicts too): a
 suspension put on the other node, then a `PUT …/rate-limit` for that tenant
 on the stale one, is `409 policy_conflict` naming it, the other node still
 answers `403`, the store's record keeps the suspension and has no limit, and
@@ -2073,6 +2075,16 @@ the stale node, and one for another tenant, are `200`; two nodes creating the
 same tenant's override make the second `409`; a bulk write of three tenants,
 one stale, is `409` and writes none; a node restarted while the store is down
 answers `503 store_unavailable` without calling it.
+`policy_cas_retry` is the retry that succeeds: on the stale node a
+`PUT …/rate-limit` over a suspension put on the other node is `200`, the
+store's record holds both, the stale node answers the tenant `403`, the other
+node serves the limit within 2 s, and one `rate_limit.put` audit row is
+written; a `PUT` of the limit the other node already wrote is `200` with no
+audit row, and a page of changes read before that conflict and applied after
+it does not lift the suspension; a bulk write with one stale tenant is `200`
+for all three; and a tenant changed again between the two attempts is
+`409 policy_conflict`, after two store calls, with the other change kept and
+no audit row.
 `policy_reconcile` leaves a fleet suspension write's audit row pending, as a
 writer killed between the store's answer and the row's finish would, and
 restarts the node: a suspension the store took is settled `ok` and announced

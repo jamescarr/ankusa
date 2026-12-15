@@ -2371,7 +2371,13 @@ fleet:
   version the node has read (its mirror's, or its own last write to the
   tenant in the last minute, when that is higher). A write that another
   node's change to the same tenant got in ahead of, in the second or so
-  before this node read it, is `409 policy_conflict`:
+  before this node read it, is retried once: the node applies the record the
+  store answered, as it applies a read of the changes, and makes the write
+  again over it, so a limit written on one node and a suspension written on
+  another in the same second are both kept. A write that is by then in force
+  (the other node wrote the same limit) is answered as unchanged, with no
+  audit row. Only a write whose tenants changed again between the two
+  attempts is `409 policy_conflict`:
 
   ```json
   {"error": "policy_conflict", "tenants": ["acme"],
@@ -2379,10 +2385,11 @@ fleet:
   ```
 
   Nothing changed on any node and no audit row is written; `tenants` is
-  sorted and the node logs a warning naming them. Read the tenants again and
-  repeat the write: it is safe to repeat. A bulk `PUT /v1/rate-limits` is all
-  or nothing, so one stale tenant refuses the whole batch. Two writes in a
-  row through one node never conflict with each other.
+  sorted and the node logs a warning naming them on each refused attempt.
+  Read the tenants again and repeat the write: it is safe to repeat. A bulk
+  `PUT /v1/rate-limits` is all or nothing, its retry too: one stale tenant
+  makes the whole batch again, and one that changes again refuses it. Two
+  writes in a row through one node never conflict with each other.
 - A node that has not loaded the store yet (at boot with the store down, or
   while it loads one that lost its data) writes nothing: `503
   store_unavailable`.

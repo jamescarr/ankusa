@@ -67,9 +67,10 @@ defmodule Ankusa.Tenant.Suspension do
   `"reason"` (a string of at most 256 bytes, optional). Options: `audit:`, the
   `Ankusa.Audit.Context` of the change.
 
-  Under `rate_limits.overrides: :fleet`, `{:error, {:conflict, [tenant]}}`
-  when another node changed the tenant since this node read it: nothing
-  changed (`Ankusa.Edge.RateLimiter`, "Overrides in a fleet").
+  Under `rate_limits.overrides: :fleet`, a write another node's change to the
+  tenant got in ahead of is made again over that change, once;
+  `{:error, {:conflict, [tenant]}}` when the tenant changed again meanwhile:
+  nothing changed (`Ankusa.Edge.RateLimiter`, "Overrides in a fleet").
   """
   @spec put(atom(), term(), term(), keyword()) ::
           {:ok, t()}
