@@ -345,6 +345,11 @@ export interface paths {
          *     `null` for a tenant without one, count as `unchanged`. A write that
          *     changes nothing writes nothing. Needs `rate_limits:write` and
          *     `tenant:*`. The body is at most 1 MiB.
+         *
+         *     Under `rate_limits.overrides: fleet` the write is all or nothing in
+         *     the fleet store too: when another node changed any of the tenants it
+         *     changes since this node read them, it is `409 policy_conflict` naming
+         *     them, and none of the tenants is written.
          */
         put: operations["putRateLimits"];
         post?: never;
@@ -379,6 +384,9 @@ export interface paths {
          *     accumulated debt. A `{rate, burst}` pair is required whole — neither key
          *     is inferred. A limit equal to the override in force changes nothing: it
          *     is answered `200` with no store write, no audit row and no bucket reset.
+         *     Under `rate_limits.overrides: fleet` it is written to the fleet store
+         *     first, and is `409 policy_conflict` when another node changed the
+         *     tenant since this node read it.
          */
         put: operations["putTenantRateLimit"];
         post?: never;
@@ -386,7 +394,9 @@ export interface paths {
          * Remove a tenant's override
          * @description The config's limit applies again (`source: config` or `default`), and
          *     the bucket is reset. Immediate, like the source store's own deletes —
-         *     and, like them, this node's alone.
+         *     and, like them, this node's alone unless `rate_limits.overrides: fleet`,
+         *     where it is `409 policy_conflict` when another node changed the tenant
+         *     since this node read it.
          */
         delete: operations["deleteTenantRateLimit"];
         options?: never;
@@ -522,7 +532,10 @@ export interface paths {
          *     `since`. Every write, the lift included, takes a `revision` higher than
          *     the tenant's last. The change and one `tenant.suspend` audit row are one
          *     synced batch, so it survives a restart. Needs `tenants:write` and
-         *     `tenant:*`: a tenant's own token cannot set or lift it. This node's.
+         *     `tenant:*`: a tenant's own token cannot set or lift it. This node's,
+         *     unless `rate_limits.overrides: fleet`, where it is written to the fleet
+         *     store first and is `409 policy_conflict` when another node changed the
+         *     tenant since this node read it.
          */
         put: operations["suspendTenant"];
         post?: never;
@@ -532,7 +545,9 @@ export interface paths {
          *     held for it stays held until it is released or purged. One
          *     `tenant.resume` audit row, in the batch of the change, with a
          *     `revision` higher than the suspension's. Needs `tenants:write` and
-         *     `tenant:*`.
+         *     `tenant:*`. Under `rate_limits.overrides: fleet` it is
+         *     `409 policy_conflict` when another node changed the tenant since this
+         *     node read it.
          */
         delete: operations["resumeTenant"];
         options?: never;
@@ -1671,17 +1686,19 @@ export interface components {
         /** @description The error shape every endpoint answers with, on every listener. */
         Error: {
             /** @enum {string} */
-            error: "not_found" | "invalid_filter" | "role_not_enabled" | "invalid_route" | "duplicate_route" | "too_many_routes" | "invalid_query" | "invalid_ip_rules" | "invalid_request" | "invalid_body" | "invalid_tenant" | "invalid_rate_limit" | "rate_limit_not_found" | "no_quota" | "store_unavailable" | "audit_backlog" | "wal_disabled" | "unauthenticated" | "forbidden";
+            error: "not_found" | "invalid_filter" | "role_not_enabled" | "invalid_route" | "duplicate_route" | "too_many_routes" | "invalid_query" | "invalid_ip_rules" | "invalid_request" | "invalid_body" | "invalid_tenant" | "invalid_rate_limit" | "rate_limit_not_found" | "no_quota" | "store_unavailable" | "audit_backlog" | "policy_conflict" | "wal_disabled" | "unauthenticated" | "forbidden";
             /**
              * @description The offending field: on `invalid_filter` the parameter or `body`; on
              *     the route errors the route field (`path`, `ip_rules`, …), the
              *     parameter (`enabled`, `limit`), or the dry-run field.
              */
             field?: string;
-            /** @description Human-readable reason, on the `invalid_*` codes that carry one. */
+            /** @description Human-readable reason, on the `invalid_*` codes that carry one, and on `policy_conflict`. */
             message?: string;
             /** @description Present on an `invalid_rate_limit` of `PUT /v1/rate-limits` that one tenant's entry caused; the tenant whose limit was refused. */
             tenant?: string;
+            /** @description Present on `policy_conflict`; the tenants another node changed since this node read them, sorted. */
+            tenants?: string[];
             /** @description Present on `role_not_enabled`; the role this node does not run. */
             role?: string;
             /** @description Present on `duplicate_route`; the route already holding that path and method. */
@@ -1725,6 +1742,24 @@ export interface components {
         };
         /** @description `409`. `role_not_enabled`: this node does not run the role the route needs. Ask another node. */
         RoleNotEnabled: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description `409`. `role_not_enabled`: this node does not run the role the route needs; ask another node. `policy_conflict` (`rate_limits.overrides: fleet` only): another node changed the tenants in `tenants` since this node read them, so the fleet store refused the write and nothing changed on any node, with no audit row. Safe to repeat: read the tenants again (this node has another node's change about a second after it was made) and repeat the write. */
+        PolicyWriteConflict: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description `503`. `store_unavailable`: this node's store, or under `rate_limits.overrides: fleet` the fleet store, could not be written, or this node has not loaded the fleet store yet, so nothing changed. Transient: retry. */
+        PolicyStoreUnavailable: {
             headers: {
                 [name: string]: unknown;
             };
@@ -2441,8 +2476,8 @@ export interface operations {
             400: components["responses"]["InvalidRateLimit"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            409: components["responses"]["RoleNotEnabled"];
-            /** @description `store_unavailable`: this node's store could not be written, so nothing changed. `audit_backlog` (with `Retry-After: 60`): the audit trail is over its ceiling, so the change is not made. Both are transient: retry. */
+            409: components["responses"]["PolicyWriteConflict"];
+            /** @description `store_unavailable`: this node's store, or under `rate_limits.overrides: fleet` the fleet store, could not be written, or this node has not loaded the fleet store yet, so nothing changed. `audit_backlog` (with `Retry-After: 60`): the audit trail is over its ceiling, so the change is not made. Both are transient: retry. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -2508,8 +2543,8 @@ export interface operations {
             400: components["responses"]["InvalidRateLimit"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            409: components["responses"]["RoleNotEnabled"];
-            503: components["responses"]["NodeStoreUnavailable"];
+            409: components["responses"]["PolicyWriteConflict"];
+            503: components["responses"]["PolicyStoreUnavailable"];
         };
     };
     deleteTenantRateLimit: {
@@ -2535,8 +2570,8 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["RateLimitNotFound"];
-            409: components["responses"]["RoleNotEnabled"];
-            503: components["responses"]["NodeStoreUnavailable"];
+            409: components["responses"]["PolicyWriteConflict"];
+            503: components["responses"]["PolicyStoreUnavailable"];
         };
     };
     resetTenantQuota: {
@@ -2702,8 +2737,8 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            409: components["responses"]["RoleNotEnabled"];
-            /** @description `store_unavailable`: this node's store could not be written, so nothing changed. `audit_backlog` (with `Retry-After: 60`): the audit trail is over its ceiling, so the change is not made. Both are transient: retry. */
+            409: components["responses"]["PolicyWriteConflict"];
+            /** @description `store_unavailable`: this node's store, or under `rate_limits.overrides: fleet` the fleet store, could not be written, or this node has not loaded the fleet store yet, so nothing changed. `audit_backlog` (with `Retry-After: 60`): the audit trail is over its ceiling, so the change is not made. Both are transient: retry. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -2745,8 +2780,8 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            409: components["responses"]["RoleNotEnabled"];
-            /** @description `store_unavailable` or `audit_backlog` (with `Retry-After: 60`): nothing changed. Transient: retry. */
+            409: components["responses"]["PolicyWriteConflict"];
+            /** @description `store_unavailable` (this node's store or the fleet store could not be written, or this node has not loaded the fleet store yet) or `audit_backlog` (with `Retry-After: 60`): nothing changed. Transient: retry. */
             503: {
                 headers: {
                     [name: string]: unknown;
