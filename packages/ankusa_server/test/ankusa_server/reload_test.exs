@@ -42,8 +42,10 @@ defmodule AnkusaServer.ReloadTest do
         - {id: a, path: "#{opts[:seed_path] || "/hooks/a"}"}
     rate_limits:
     #{quota_default(opts[:quota_hooks])}
+    #{overrides(opts[:overrides])}
       tenants:
         acme: {rate: #{opts[:rate] || 1}, burst: #{opts[:burst] || 2}}
+    #{fleet_store(opts[:fleet_store])}
     dispatch: {concurrency: #{opts[:concurrency] || 4}}
     sources:
       gh:
@@ -57,6 +59,13 @@ defmodule AnkusaServer.ReloadTest do
 
   defp quota_default(hooks),
     do: "  default: {rate: 1000, burst: 1000, quota: {period: manual, hooks: #{hooks}}}"
+
+  defp overrides(nil), do: ""
+  defp overrides(where), do: "  overrides: #{where}"
+
+  # A fleet store nothing connects to while every fleet key is `node`.
+  defp fleet_store(nil), do: ""
+  defp fleet_store(url), do: "fleet: {store: {url: \"#{url}\"}}"
 
   defp boot(%{tmp_dir: dir}, opts \\ []) do
     inst = :"reload_#{System.unique_integer([:positive])}"
@@ -227,6 +236,26 @@ defmodule AnkusaServer.ReloadTest do
     assert reload!(inst).status == 200
     assert Logger.level() == :debug
     assert {%{rate: 9, burst: 20}, :config} = RateLimiter.effective(inst, "acme")
+  end
+
+  test "rate_limits.overrides is not reloadable: switching it is a 409 naming it, and nothing is applied",
+       ctx do
+    opts = [overrides: "node", fleet_store: "redis://127.0.0.1:1"]
+    %{inst: inst} = node = boot(ctx, opts)
+
+    rewrite(node, Keyword.merge(opts, overrides: "fleet", rate: 9))
+
+    conn = reload!(inst)
+    assert conn.status == 409
+
+    assert %{"error" => "not_reloadable", "keys" => ["rate_limits.overrides"]} = json(conn)
+    assert Ankusa.config(inst).rate_limits.overrides == :node
+    assert {%{rate: 1, burst: 2}, :config} = RateLimiter.effective(inst, "acme")
+    assert rows(inst) == []
+
+    rewrite(node, Keyword.put(opts, :rate, 9))
+    assert reload!(inst).status == 200
+    assert {%{rate: 9, burst: 2}, :config} = RateLimiter.effective(inst, "acme")
   end
 
   test "a file that no longer loads is a 422 and applies nothing", %{tmp_dir: dir} = ctx do

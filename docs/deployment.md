@@ -268,6 +268,24 @@ Two things to get right once you run more than one node:
   are unique across nodes), so one claim-check gateway serves the claims of
   every node; see [`claim-check.md`](claim-check.md#a-dedicated-claim-store).
 
+Tenant limits and suspensions set through the admin API live on the node that
+took them, unless the fleet shares them. With one Redis behind every edge
+node, a control plane makes one admin call to any node for a tenant's limit,
+a bulk write or a suspension, and every edge node has it about a second later:
+
+```yaml
+rate_limits:
+  scope: fleet       # one quota and one rate bucket per tenant for the fleet
+  overrides: fleet   # one set of overrides and suspensions for the fleet
+fleet:
+  store: {type: redis, url: "${REDIS_URL}", namespace: ankusa:fleet}
+```
+
+Every node of the fleet needs the same `namespace` and the same two keys,
+which are not reloadable: change them with a rolling restart. A node that
+cannot reach Redis serves the overrides it last loaded; see
+[Fleet scope](configuration.md#fleet-scope).
+
 ![A load balancer lands each hook on one of N all-role nodes; each node fsyncs to its own store and volume, publishes to the shared broker after the commit, archives under its own prefix in one bucket, optionally shares routes, sources and fleet limits through Redis, and workers redeem claims at one gateway.](diagrams/fleet.png)
 
 If per-node state is what you want to get rid of, `wal.type: none` moves the

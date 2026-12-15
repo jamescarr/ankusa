@@ -1185,7 +1185,7 @@ plaintext and previous-key entries to the current key, writes nothing and moves
 no version when there is nothing to move, and a node with only the new key then
 reads everything.
 
-`test/ankusa/rate_limiter/store/redis_test.exs` (21 tests) covers the fleet store
+`test/ankusa/rate_limiter/store/redis_test.exs` (29 tests) covers the fleet store
 (`Ankusa.RateLimiter.Store.Redis`, TEN-6) with two instances in one VM on one
 namespace standing in for two edge nodes. **`fleet limiter`**: two nodes enforce
 one tenant's 10 rps combined (the burst plus what refilled, where per-node
@@ -1211,7 +1211,19 @@ count; a reset begins a new count with a later `counted_since`, which hits,
 refunds and refusals leave alone; a duplicate, a claim in flight, an empty
 bucket and a refusal (which claims nothing) leave the count; a day's key
 expires within two days and a manual one never, and a hit with no quota writes
-no count; 50 concurrent hits against `hooks: 20` admit exactly 20. The
+no count; 50 concurrent hits against `hooks: 20` admit exactly 20. **`fleet
+policy`** calls the five policy callbacks directly (ADR 0007 §10): concurrent
+bulk writes and imports from two nodes never share a version, each bulk write's
+versions are consecutive and in its order, and a delete is a change with no
+record; bulk writes of 600, 700 and 900 tenants read back in pages of 1 000
+from one version lose none and repeat none; a tenant rewritten 1 000 times is
+one member of the log; a change made in the middle of a paged load is in the
+changes read from the load's version; an import sets only the tenants the store
+has none for, each with a version of its own; after `FLUSHDB` the store answers
+with another id and its next version is above the last one handed out;
+`policy_forget` leaves no field and no log member; and behind a forwarder that
+delays every reply 300 ms each callback answers an error within its 50 ms
+budget. The
 stub-store counterpart, which needs no Redis,
 is core's `edge_fleet_test.exs`: one store call per hook, the two-phase claim,
 the breaker's open, half-open and failed-probe transitions, and the fallback.
@@ -1254,6 +1266,26 @@ grows and the usage read says `"degraded": true`. It prints `PASS fleet_quota:
 ```sh
 cd packages/ankusa_redis && docker compose up -d --wait && \
   MIX_ENV=test mix run bench/fleet_quota_drill.exs; docker compose down -v
+```
+
+`packages/ankusa_redis/bench/fleet_policy_drill.exs` is FLT-5's proof: two edge
+nodes in one VM with `rate_limits: {scope: fleet, overrides: fleet}` on one
+namespace of the compose Redis, through the real routers. An override the
+first node held before the key was switched on is offered to the store once and
+then in force on both, and stays deleted after a delete and a restart; an
+override put on the first node is the second's effective limit within 2 s; a
+suspension put on the first makes the second answer `403`, and its lift
+through the second carries a higher `revision`; three bulk writes of 600, 700
+and 900 tenants on the first are all on the second within 5 s; and after
+`FLUSHDB` neither node serves fewer overrides, the store holds them all again
+within 5 s, and a write made afterwards reaches the other node. It runs
+`FLUSHDB` on the Redis it is given, so point `REDIS_URL` at one nothing else
+uses. It prints `PASS fleet_policy: …`, or `FAIL fleet_policy: <why>` and exits
+1:
+
+```sh
+cd packages/ankusa_redis && docker compose up -d --wait && \
+  MIX_ENV=test mix run bench/fleet_policy_drill.exs; docker compose down -v
 ```
 
 `test/ankusa/sink/redis_test.exs` (6 tests) covers `Ankusa.Sink.Redis` against

@@ -267,7 +267,16 @@ read says `"scope": "node"` and `"degraded": true`, and a reset is
 ([runbook](https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/fleet-limiter.md)).
 
 Overrides and suspensions are each node's unless `rate_limits.overrides:
-fleet` (Elixir config for now; the Redis store and the YAML key come next).
+fleet`:
+
+```yaml
+rate_limits:
+  scope: fleet
+  overrides: fleet
+fleet:
+  store: {type: redis, url: "${REDIS_URL}", namespace: ankusa:fleet}
+```
+
 With it every tenant's override and suspension is one record in
 `fleet.store`, and a control plane sets a tenant's plan, or suspends it,
 with one call to any node: the store takes the write first (`503

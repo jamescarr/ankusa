@@ -95,9 +95,9 @@ is the [key reference](#ankusa-config) below.
 | `sources` | One entry per catch-URL source. See below |
 | `source_store` | `type` (`static` \| `persistent` \| `redis`; `persistent` adds API-managed sources kept in this node's store, `redis` keeps them in Redis, shared by every node with the same namespace; a `url` with no `type` means `redis`), `url`, `namespace` (`ankusa:sources:<instance>`), `tick_ms` (30000), `timeout_ms` (5000), `load_timeout_ms` (300000) — the last five only with `type: redis`. See [`multi-tenancy.md#dynamic-sources`](multi-tenancy.md#dynamic-sources) |
 | `secrets` | `kek` (a 32-byte key, base64, optionally `<id>:<base64>`; use `${VAR}`), `kek_previous` (a list, or one comma-separated string, of keys that may still decrypt). With a `kek`, the secrets of API-managed sources are encrypted before they are stored (`source_store.type: persistent` or `redis`); unset, they are stored as plain JSON. See [Encryption at rest](storage.md#encryption-at-rest). `providers.<name>` (`type: aws` or `vault`, and their settings) and `cache_ttl_ms` (`0`) name the secret managers `${sm:<name>:<ref>}` reads from; see [Secret sources](#secret-sources) |
-| `rate_limits` | `default` (`null` = unlimited; **required** with `routing: tenant_path`), `tenants` (`{tenant_id: {rate, burst, ...}}`; a limit may add `bytes_per_second`, `burst_bytes`, `max_body_bytes`, `max_queue`, `max_queue_bytes`, `quota`: `{period: day \| month \| manual, hooks, bytes}`, a period quota, and `hold`: `{max_hooks, max_bytes, days, rate, burst}`, the tenant's share of the quarantine pen's policy class, each key defaulting to the node's `quarantine.*`), `per_ip` (`{rate, burst}` or `null`), `node` (`{rate, burst}` or `null`), `sources` (`default: {bytes_per_second, burst_bytes}`; 100 MB/s, `null` = off), `scope` (`node` \| `fleet`; default `node`). Per node, except the tenant quota under `scope: fleet`. `per_ip`, `node` and `sources` are charged before the body is read; the tenant's after verification. See [Rate limits](#rate-limits) |
+| `rate_limits` | `default` (`null` = unlimited; **required** with `routing: tenant_path`), `tenants` (`{tenant_id: {rate, burst, ...}}`; a limit may add `bytes_per_second`, `burst_bytes`, `max_body_bytes`, `max_queue`, `max_queue_bytes`, `quota`: `{period: day \| month \| manual, hooks, bytes}`, a period quota, and `hold`: `{max_hooks, max_bytes, days, rate, burst}`, the tenant's share of the quarantine pen's policy class, each key defaulting to the node's `quarantine.*`), `per_ip` (`{rate, burst}` or `null`), `node` (`{rate, burst}` or `null`), `sources` (`default: {bytes_per_second, burst_bytes}`; 100 MB/s, `null` = off), `scope` (`node` \| `fleet`; default `node`), `overrides` (`node` \| `fleet`; default `node`: where the admin API's runtime overrides and suspensions live; `fleet` shares them through `fleet.store`, see [Fleet scope](#fleet-scope); not reloadable). Per node, except the tenant quota under `scope: fleet`. `per_ip`, `node` and `sources` are charged before the body is read; the tenant's after verification. See [Rate limits](#rate-limits) |
 | `dedupe` | `scope` (`node` \| `fleet`; default `node`). Where a source's provider event key (its `dedupe:`) collapses: `fleet` claims it in `fleet.store` first. Needs `fleet.store`. See [Fleet scope](#fleet-scope). `max_entries` (100000000) and `max_entries_per_tenant` (30000000), integers ≥ 1: the most live dedupe keys the node, and one tenant, holds; past either a new key is `503 dedupe_quota`, `Retry-After: 60`. `max_json_bytes` (1048576), an integer ≥ 1: the biggest body the request path decodes as JSON, for a source's `json` dedupe, `event_type` or `ordering_key`; a larger body is stored with no dedupe key, no event type and a keyless lane |
-| `fleet` | `store` (`{type: redis, url, namespace, pool_size}`; absent with both scopes `node`), `timeout_ms` (20; 1–1000), `pending_ttl_ms` (30000), `breaker_window_ms` (1000), `breaker_min_calls` (20), `breaker_failure_rate` (0.5), `breaker_open_ms` (5000). The shared store behind `rate_limits.scope: fleet` and `dedupe.scope: fleet`. See [Fleet scope](#fleet-scope) |
+| `fleet` | `store` (`{type: redis, url, namespace, pool_size}`; absent with `rate_limits.scope`, `rate_limits.overrides` and `dedupe.scope` all `node`), `timeout_ms` (20; 1–1000), `pending_ttl_ms` (30000), `breaker_window_ms` (1000), `breaker_min_calls` (20), `breaker_failure_rate` (0.5), `breaker_open_ms` (5000). The shared store behind `rate_limits.scope: fleet`, `rate_limits.overrides: fleet` and `dedupe.scope: fleet`. See [Fleet scope](#fleet-scope) |
 | `quarantine` | `burst` (100), `rate` (20 per second), `max_bytes` (1 GiB), `retention_days` (14), `hold_total_bytes` (1 GiB), `hold_max_hooks` (10000), `hold_max_bytes` (64 MiB), `hold_rate` (20 per second), `hold_burst` (100). The pen for hooks whose source has `on_verify_failure: quarantine`: one token bucket per source (over it, `429 quarantine_rate_limited`), and a byte cap (a full pen answers `503 quarantine_full`; it never evicts). The `hold_*` keys bound its second class, verified hooks held for a tenant: a ceiling of its own, each tenant's default share of it and each tenant's default write bucket into it. At most 1 000 writes may wait for the pen's disk write at once, of which at most 500 holds (fixed, not keys; past them `503 overload` with `Retry-After: 1`; gauge `ankusa_quarantine_pending`). Per node. See [`delivery.md#quarantine`](delivery.md#quarantine) |
 | `audit` | `retention_days` (365, an integer ≥ 1). How long the [audit trail](architecture.md#guarantees-by-component) keeps its rows: an hourly sweep deletes older ones, but never a row a lifecycle sink has not yet seen (`m:lifecycle_cursor`). Read with `GET /v1/audit` (scope `audit:read`). Per node |
 | `tenants` | `max` (1000000, an integer from 1 to 4294967294). How many tenants the node's store hands a dense ordinal to ([ADR 0001](https://github.com/jamescarr/ankusa/blob/main/docs/adr/0001-tenant-key-layout.md)); the hook of one past it is refused with `503 {"error":"tenant_limit"}` and `Retry-After: 300`. Tenants it already knows are never refused, and a tenant keeps its ordinal forever. Per node |
@@ -1477,7 +1477,7 @@ The gateway's listener keys are not core's: `Ankusa.Gateway.Config.new/2`
 | `rate_limits.per_ip`, `rate_limits.node` | `nil`, `nil` | `%{rate: hooks_per_second, burst: hooks}` charged before the body is read: per client address (`routes.trusted_proxies` decides whose `X-Forwarded-For` counts; an IPv6 address is its `/64`) and for the whole node. Over it: `429 ip_rate_limited` / `429 node_rate_limited`. `nil` is off. |
 | `rate_limits.sources` | `%{default: %{bytes_per_second: 100_000_000}}` | Body bytes per second for each source, charged before the body is read with its declared `Content-Length` (a body with none is charged when read): `429 source_rate_limited`. `%{default: %{bytes_per_second: n, burst_bytes: n}}` (`burst_bytes` defaults to one second's worth); `%{default: nil}` switches it off. CPU protection, not a quota. |
 | `rate_limits.scope` | `:node` | `:node` or `:fleet`. Where the tenant quota (`default`, `tenants`: hooks and bytes per second, and a limit's period `quota`) is counted. `:fleet` shares one bucket per tenant, and one count of its period quota, across every edge node through `fleet.store`; `per_ip`, `node` and `sources` stay per node. Needs `fleet.store`. See [Fleet scope](#fleet-scope). |
-| `rate_limits.overrides` | `:node` | `:node` or `:fleet`. Where the runtime overrides and suspensions (admin API) live: `:node` in this node's store, `:fleet` in `fleet.store`, mirrored on every edge node about a second after a write. Needs a `fleet.store` that implements the policy callbacks of `Ankusa.RateLimiter.Store` (`rate_limits.overrides: :fleet needs a fleet.store that implements the policy callbacks of Ankusa.RateLimiter.Store` otherwise). Not reloadable. Elixir config only for now: the YAML key and the Redis store come with ADR 0007's FLT-5. See [Fleet scope](#fleet-scope). |
+| `rate_limits.overrides` | `:node` | `:node` or `:fleet`. Where the runtime overrides and suspensions (admin API) live: `:node` in this node's store, `:fleet` in `fleet.store`, mirrored on every edge node about a second after a write. Needs a `fleet.store` that implements the policy callbacks of `Ankusa.RateLimiter.Store` (`rate_limits.overrides: :fleet needs a fleet.store that implements the policy callbacks of Ankusa.RateLimiter.Store` otherwise). Not reloadable. YAML: `rate_limits.overrides: node | fleet`; the Redis store (`ankusa_redis`) implements the callbacks. See [Fleet scope](#fleet-scope). |
 | `dedupe.scope` | `:node` | `:node` or `:fleet`. `:fleet` claims a source's provider event key in `fleet.store` before the commit, so a retry on another node is `201 duplicate` (the first hook's id) or `409 dedupe_pending`, never a second hook. Needs `fleet.store`. See [Fleet scope](#fleet-scope). |
 | `dedupe.max_entries` | `100_000_000` | The most live dedupe keys the node's index holds (about 200 B of disk each). A hook whose key would be a new one past it is refused with `503 dedupe_quota` and `Retry-After: 60` (`outcome="dedupe_quota"` on `ankusa_ingest_requests_total`); it is never stored without its key. Keys expire on their own after the source's ttl (72 h by default), swept by `Ankusa.Queue.DedupeSweeper`; `ankusa_dedupe_keys` is the live count. An integer ≥ 1. Per node. |
 | `dedupe.max_entries_per_tenant` | `30_000_000` | The same bound for one tenant, so one tenant cannot fill the node's share: a tenant at 100 hooks/s with the 72 h ttl holds about 26 M keys. An integer ≥ 1. |
@@ -2327,11 +2327,20 @@ node that dies or fails in between leaves it to be announced by the next hook
 past it, on any node, 30 s later. The pen that holds a hook past an `on_exceed:
 quarantine` quota stays per node.
 
-**Overrides and suspensions are shared** with `rate_limits.overrides: :fleet`
-(Elixir config for now; the Redis store and the YAML key are ADR 0007's FLT-5).
+**Overrides and suspensions are shared** with `rate_limits.overrides: fleet`
+(`:fleet` in Elixir; not reloadable, so a node keeps the value it booted with).
 Every tenant's runtime override and suspension is then one record in
 `fleet.store`, and a control plane makes one call to any node instead of one
 to each:
+
+```yaml
+rate_limits:
+  scope: fleet          # the quota, counted once (optional: the two keys are independent)
+  overrides: fleet      # the overrides and suspensions, shared
+  default: {rate: 10, burst: 20}
+fleet:
+  store: {type: redis, url: "${REDIS_URL}", namespace: ankusa:fleet}
+```
 
 - A write (`PUT`/`DELETE …/rate-limit`, `PUT /v1/rate-limits`,
   `PUT`/`DELETE …/suspension`) goes to the store first, within 1 s, then to
@@ -2365,7 +2374,26 @@ to each:
   store and then removes its record there; a node that has not read the
   delete by then keeps the tenant's copy until it runs the erase itself (an
   erase is per node, as before) or restarts.
-- The key is not reloadable: a node keeps the value it booted with.
+- The key is not reloadable: a node keeps the value it booted with, and a
+  config reload that changes it is `409 not_reloadable`.
+
+In Redis the records are four keys beside the quota's, under the namespace and
+one hash tag (so every script stays valid on a Redis Cluster):
+
+| Key | What |
+| --- | --- |
+| `<namespace>:{policy}:h` | hash: tenant → its record, the JSON of `{"limit": …, "suspension": …}` |
+| `<namespace>:{policy}:v` | the version counter: created at Redis's clock in milliseconds, then one step per changed tenant |
+| `<namespace>:{policy}:log` | sorted set: tenant → the version of its last change, one member per tenant, read in pages by version |
+| `<namespace>:{policy}:id` | the store's id, a random value written with the counter |
+
+A write of up to 1 000 tenants is one script that takes a version per tenant
+from the counter; a node reads the changes above the version it has with one
+script a page. A Redis that lost its data creates the counter again at its
+clock, so its versions start above the ones it handed out before (unless it
+had handed out more versions than milliseconds had passed), and a new id, which
+tells every node to offer its copy and load again. The load is an `HSCAN` with
+`ZMSCORE`: Redis 6.2 or later.
 
 **The claim is two-phase.** The key is claimed *pending* ahead of the commit and
 promoted to *committed* (with the hook's id, for the source's `dedupe.ttl_ms`)
@@ -2402,9 +2430,12 @@ costs a delay or a duplicate, never a hook. Tests:
 [`edge_fleet_test.exs`](https://github.com/jamescarr/ankusa/blob/main/packages/ankusa/test/ankusa/edge_fleet_test.exs)
 (the claim protocol, the breaker, fallback), and, against a real Redis,
 [`rate_limiter/store/redis_test.exs`](https://github.com/jamescarr/ankusa/blob/main/packages/ankusa_redis/test/ankusa/rate_limiter/store/redis_test.exs)
-(`fleet limiter`, `fleet dedupe`, `degrades without redis`, `fleet quota`), and
+(`fleet limiter`, `fleet dedupe`, `degrades without redis`, `fleet quota`,
+`fleet policy`),
 [`bench/fleet_quota_drill.exs`](https://github.com/jamescarr/ankusa/blob/main/packages/ankusa_redis/bench/fleet_quota_drill.exs)
-(two nodes, one quota, through the routers).
+(two nodes, one quota, through the routers) and
+[`bench/fleet_policy_drill.exs`](https://github.com/jamescarr/ankusa/blob/main/packages/ankusa_redis/bench/fleet_policy_drill.exs)
+(two nodes, one set of overrides and suspensions, through the routers).
 
 #### Egress
 

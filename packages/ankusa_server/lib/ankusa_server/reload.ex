@@ -23,7 +23,7 @@ defmodule AnkusaServer.Reload do
   | Key | Notes |
   | --- | --- |
   | `log` | `log.level` and `log.format`, only when the file's value changed: a level set at runtime (`PUT /v1/log-level`) survives a reload that does not touch `log` |
-  | `rate_limits` | everything but `rate_limits.scope`; a limit's `quota` included, which keeps the counts already made (a changed `period` starts a new count) |
+  | `rate_limits` | everything but `rate_limits.scope` and `rate_limits.overrides`; a limit's `quota` included, which keeps the counts already made (a changed `period` starts a new count) |
   | `sources` | with `source_store.type: static`: rotating a secret, adding or removing a source. For any other store the file's sources are seeds, and a change is logged and not applied |
   | `routes.seed` | the difference is applied through the routes API; every seed route needs an `id` |
   | `dispatch.concurrency`, `dispatch.sink_concurrency`, `dispatch.tenants` | the next scheduling step |
@@ -57,7 +57,7 @@ defmodule AnkusaServer.Reload do
 
   # …unless it starts with one of these: inside a reloadable section, but the
   # instance's shape depends on it.
-  @pinned [["rate_limits", "scope"]]
+  @pinned [["rate_limits", "scope"], ["rate_limits", "overrides"]]
 
   @typedoc "What the last good load looked like: one digest per key, never a value."
   @type state :: %{digests: %{[term()] => binary()}, secrets: Secrets.t()}

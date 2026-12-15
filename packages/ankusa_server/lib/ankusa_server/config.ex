@@ -134,7 +134,7 @@ defmodule AnkusaServer.Config do
   @routes_rule_keys ~w(action cidr)
   @routes_admin_keys ~w(port ip tls auth)
   @routes_seed_keys ~w(id tenant_id source_id path methods enabled ip_rules metadata)
-  @rate_limits_keys ~w(default tenants per_ip node sources scope)
+  @rate_limits_keys ~w(default tenants per_ip node sources scope overrides)
   @scopes ~w(node fleet)
   @dedupe_scope_keys ~w(scope max_entries max_entries_per_tenant max_json_bytes)
   @fleet_keys ~w(store timeout_ms pending_ttl_ms breaker_window_ms breaker_min_calls breaker_failure_rate breaker_open_ms)
@@ -1090,6 +1090,7 @@ defmodule AnkusaServer.Config do
         |> put_opt(:node, hook_limit_opt(rate_limits, "node", path))
         |> put_opt(:sources, rate_limit_sources(rate_limits, path))
         |> put_opt(:scope, atom_enum_opt(rate_limits, "scope", @scopes, path))
+        |> put_opt(:overrides, atom_enum_opt(rate_limits, "overrides", @scopes, path))
     ]
   end
 

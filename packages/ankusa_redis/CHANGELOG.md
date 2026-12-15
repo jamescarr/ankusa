@@ -8,6 +8,18 @@ follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`Ankusa.RateLimiter.Store.Redis` keeps a fleet's overrides and
+  suspensions (`rate_limits.overrides: fleet`, ADR 0007 §10).** It implements
+  the five policy callbacks of `Ankusa.RateLimiter.Store` over four keys under
+  one hash tag: `<ns>:{policy}:h` (tenant → record), `:v` (the version
+  counter, created at Redis's clock in milliseconds), `:log` (tenant → the
+  version of its last change, one member per tenant) and `:id` (a random id
+  written with the counter, so a Redis that lost its data answers with another
+  one). `policy_put_many/3`, `policy_changes/4` and `policy_import/3` are one
+  script each, `policy_load/3` one script per `HSCAN` page (with `ZMSCORE`:
+  Redis 6.2 or later), `policy_forget/3` one `MULTI`; every command carries
+  the caller's budget. `bench/fleet_policy_drill.exs` runs two core nodes
+  through the real routers against the compose Redis.
 - **`Ankusa.RateLimiter.Store.Redis` counts a tenant's period quota (ADR 0007
   §10).** A hash per tenant and window, `<ns>:qt:{<tenant>}:<window>`, holds
   `h` (hooks), `b` (body bytes), `c` (when the count began, Redis's clock in

@@ -47,8 +47,8 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
   `policy_load/3`, `policy_import/3`, `policy_forget/3`),
   `Ankusa.Edge.RateLimiter.apply_remote/2` and `Ankusa.Edge.PolicySync`.
   `rate_limits.overrides: :fleet` needs a `fleet.store` that implements the
-  callbacks; the Redis store and the YAML key come next (FLT-5), so until then
-  only an embedding application can turn it on.
+  callbacks: `ankusa_redis`'s `Ankusa.RateLimiter.Store.Redis` does, and the
+  server image reads the key as `rate_limits.overrides: fleet`.
 - **A quota is counted once for a fleet: `rate_limits.scope: fleet`** (ADR
   0007 §10). A limit with a `quota` now boots, and an override with one is
   accepted, under fleet scope, where the quota is counted in `fleet.store`
