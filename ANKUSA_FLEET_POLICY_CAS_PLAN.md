@@ -23,7 +23,7 @@ Proposed to the owner on 2026-12-15, who asked for this plan. A bullet does not 
 
 ## Checklist
 
-- [ ] **ADR-3 — ADR 0007 §10 amended: the fleet store takes a policy write only against the version it was computed from** [lite]
+- [x] **ADR-3 — ADR 0007 §10 amended: the fleet store takes a policy write only against the version it was computed from** [lite]
   *Why:* ground rule 14: the entries of `policy_put_many/3` and its answer are a wire format between a node and its store, and two nodes' writes to one tenant are an isolation question. FLT-3 writes a tenant's record whole from the node's copy, so a change another node made to the same tenant in the last second or so is undone by it (`docs/configuration.md:2368-2373`), and the change it undoes can be a suspension. Bullets 2 and 3 build to the amended text.
   *Change:* amend `docs/adr/0007-tenant-quotas-and-policy-quarantine.md` with the text in the fenced blocks under "1. ADR 0007 §10 amendment" in Bullet details, verbatim: the new header line after `Builds on`, the paragraphs after §10's paragraph that begins "A write on any node", the Consequences bullet, the Proof bullets. Add `, and a policy write conditional on the version it was computed from` to ADR 0007's decision cell in `docs/adr/README.md`. No code. `docs/configuration.md`'s paragraph is bullet 2's.
   *Done when:* ADR 0007 on the default branch has the two §10 paragraphs, still exactly the sections `Context`, `Decision`, `Consequences` and `Proof`, and the documentation site builds with it.
