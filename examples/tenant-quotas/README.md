@@ -130,7 +130,7 @@ spent.
    docker compose exec ankusa-a docker-entrypoint replay \
      --nodes ankusa-a:4002,ankusa-b:4002 --expect-nodes 2 \
      --kind quarantine --filter class=policy,tenant=pro-co
-   # replay 01a2… kind=quarantine nodes=2 done=2 … moved=3 scanned=3 skipped=0 delivered=3 dead=0
+   # replay 01a2… kind=quarantine nodes=2 done=2 … moved=3 scanned=3 skipped=0 …
    ```
 
    The three hooks reach the receiver with their original ids and the job's id
@@ -165,12 +165,15 @@ spent.
     event type=io.ankusa.tenant.hold_full subject=tiny-co
     ```
 
-11. **Metrics.** Each node counts what it refused and held:
+11. **Metrics.** Each node counts what it refused and held itself, so the
+    script adds the two nodes' counters: 3 holds for `pro-co`, 1 `hold_full`
+    for `tiny-co`, and at least 4 refusals for `free-co` (the probes of step 7
+    that reached node A before the suspension add theirs). Node B's, for
+    example:
 
     ```
-    ankusa_quota_exceeded_total{action="rejected",instance="default",tenant_id="free-co"} 3
     ankusa_quota_exceeded_total{action="quarantined",instance="default",tenant_id="pro-co"} 2
-    ankusa_quota_exceeded_total{action="hold_full",instance="default",tenant_id="tiny-co"} 1
+    ankusa_quota_exceeded_total{action="rejected",instance="default",tenant_id="free-co"} 3
     ```
 
 The last line `run.sh` prints:

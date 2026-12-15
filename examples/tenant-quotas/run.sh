@@ -209,10 +209,14 @@ replay_out=$(docker compose exec -T ankusa-a docker-entrypoint replay \
   || { echo "$replay_out"; fail "the fleet replay did not finish on both nodes"; }
 echo "$replay_out"
 printf '%s\n' "$replay_out" | grep -qE '^replay .* nodes=2 done=2 ' || fail "the replay's summary has no done=2"
+job_id=$(printf '%s\n' "$replay_out" | awk '/^replay .* nodes=2 /{print $2}')
 until_receiver "eight pro-co hooks, three of them replayed" at_least pro-co 8 3
 [ "$(count_hooks pro-co)" = 8 ] || fail "expected 8 pro-co hooks at the receiver, got $(count_hooks pro-co)"
 [ "$(count_replayed pro-co)" = 3 ] || fail "expected 3 replayed pro-co hooks, got $(count_replayed pro-co)"
 receiver_log | grep '^hook tenant=pro-co ' | grep -v ' replay=none$'
+if receiver_log | grep '^hook tenant=pro-co ' | grep -v ' replay=none$' | grep -qv " replay=$job_id\$"; then
+  fail "a released pro-co hook carries a replay id other than the job's, $job_id"
+fi
 call A GET /v1/tenants/pro-co/usage
 expect 200 '.held.hooks == 0'
 call B GET /v1/tenants/pro-co/usage
@@ -257,10 +261,23 @@ types=$(receiver_log | grep '^event type=io.ankusa.tenant\.' | awk '{print $2}' 
 [ "$types" = 5 ] || fail "expected 5 tenant lifecycle event types, got $types"
 
 step "11. Refusals and holds on the nodes' /metrics"
-echo "$ curl -s $ADMIN_A/metrics $ADMIN_B/metrics | grep 'ankusa_quota_exceeded_total{'"
-series=$(curl -sS "$ADMIN_A/metrics" "$ADMIN_B/metrics" | grep 'ankusa_quota_exceeded_total{' || true)
-printf '%s\n' "$series"
-[ "$(printf '%s' "$series" | grep -c .)" -ge 2 ] || fail "expected at least 2 ankusa_quota_exceeded_total series"
+series=""
+for node in A B; do
+  echo "$ curl -s $(node_url "$node")/metrics | grep 'ankusa_quota_exceeded_total{'"
+  lines=$(curl -sS "$(node_url "$node")/metrics" | grep 'ankusa_quota_exceeded_total{' || true)
+  printf '%s\n' "$lines"
+  series+="$lines"$'\n'
+done
+# total <action> <tenant>: the counter summed over both nodes.
+total() {
+  printf '%s' "$series" | grep "action=\"$1\"" | grep "tenant_id=\"$2\"" \
+    | awk '{sum += $NF} END {print sum + 0}'
+}
+[ "$(total quarantined pro-co)" = 3 ] || fail "expected 3 pro-co holds counted, got $(total quarantined pro-co)"
+[ "$(total hold_full tiny-co)" = 1 ] || fail "expected 1 tiny-co hold_full counted, got $(total hold_full tiny-co)"
+# Three in step 2 and the last answer of step 7; step 7 may count a few more
+# while the suspension reaches node A.
+[ "$(total rejected free-co)" -ge 4 ] || fail "expected at least 4 free-co refusals counted, got $(total rejected free-co)"
 
 echo
 echo "OK: free-co 5 accepted, 3 refused; pro-co 5 accepted, 3 held and released; suspension 403 then lifted; quota reset; 5 lifecycle event types"
