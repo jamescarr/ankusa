@@ -602,7 +602,7 @@ defmodule Ankusa.RateLimiter.Store.Redis do
     commands = [["HDEL", hash, tenant], ["ZREM", log, tenant]]
 
     case Redix.transaction_pipeline(pick(instance, pool_size), commands, timeout: timeout_ms) do
-      {:ok, _replies} -> :ok
+      {:ok, replies} -> first_error(replies)
       {:error, reason} -> {:error, reason}
     end
   end

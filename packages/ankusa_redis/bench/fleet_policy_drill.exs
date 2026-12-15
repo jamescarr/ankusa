@@ -117,7 +117,7 @@ defmodule FleetPolicyDrill do
       2_000
     )
 
-    suspended_on_b = 403
+    {suspended_on_b, _body} = post(b, "acme")
     {204, _} = admin(b, :delete, "/v1/tenants/acme/suspension")
 
     {200, %{"entries" => [%{"revision" => lifted}]}} =
