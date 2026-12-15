@@ -216,13 +216,20 @@ every lifecycle sink independently:
   while they were off is not announced. The trail, and the entity of each
   event, are kept for `audit.retention_days`; a sink that is offline for longer
   than that loses the older events.
-- A source in the Redis store and a route are a dual write (the change lives
-  outside the node's store). A node killed halfway leaves a pending audit row,
-  and the next boot settles it from the subject's present state, not by guess:
-  if the state is the one the change was heading to, it is announced; if it is
-  the one it started from, it is not; if it is neither (someone changed it
-  meanwhile) a state-refresh event, an `updated` (or `deleted`) one carrying
-  what is there now, is announced.
+- A source in the Redis store, a route, and a tenant's suspension under
+  `rate_limits.overrides: fleet` are a dual write (the change lives outside
+  the node's store). A node killed halfway leaves a pending audit row, and the
+  next boot settles it from the subject's present state, not by guess: if the
+  state is the one the change was heading to, it is announced; if it is the
+  one it started from, it is not; if it is neither (someone changed it
+  meanwhile) a state-refresh event carrying what is there now is announced:
+  `updated` (or `deleted`) for a source or route, `suspended` (or `resumed`)
+  for a suspension, never `io.ankusa.tenant.deleted`, which only an erase
+  sends. A suspension is read from the node's copy of the fleet store once the
+  node has loaded it (a minute at most after boot, else the row stays
+  `interrupted` with no event); a `suspended` event settled this way carries
+  the `revision` of the write that set the suspension, and a `resumed` one the
+  version of the store the node had read up to, which is at least the lift's.
 - The edge never resolves `ankusa:lifecycle`: `POST /webhooks/ankusa:lifecycle`
   is a `404`, and a configured source of that id is a boot error.
 - The event is not listed by `GET /v1/tenants/{tenant}/sources`, never passes

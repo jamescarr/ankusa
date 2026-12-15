@@ -29,7 +29,10 @@ defmodule Ankusa.Edge.PolicySync do
     4. It writes the store's id and the version from before the load.
 
   A store that does not answer leaves the cache in force; the sequence is run
-  again every second until it finishes. `loaded?/1` says whether it has.
+  again every second until it finishes. `loaded?/1` says whether it has, and
+  `version/1` up to which version of the store the rate limiter's tables are
+  current: what `Ankusa.Lifecycle.reconcile/2` waits for before it settles a
+  suspension write this node did not see finish.
 
   ## Every second
 
@@ -53,6 +56,7 @@ defmodule Ankusa.Edge.PolicySync do
   alias Ankusa.Edge.RateLimiter
   alias Ankusa.Store
   alias Ankusa.Store.Keys
+  alias Ankusa.Tenant.Suspension
 
   @tick_ms 1_000
   @page 1_000
@@ -86,6 +90,26 @@ defmodule Ankusa.Edge.PolicySync do
     :ets.lookup(table(instance), :loaded) == [{:loaded, true}]
   rescue
     ArgumentError -> false
+  end
+
+  @doc """
+  The version of the fleet store this node's mirror is current to, while it is
+  loaded into the rate limiter's tables as they are now: `:error` before the
+  first load, while it loads again, and once the rate limiter restarted (its
+  tables, read from the cache, are then the store's as of no known version
+  until this process has loaded them again).
+  """
+  @spec version(atom()) :: {:ok, pos_integer()} | :error
+  def version(instance) do
+    with [{:loaded, true}] <- :ets.lookup(table(instance), :loaded),
+         [{:mirror, version, tid}] <- :ets.lookup(table(instance), :mirror),
+         ^tid <- :ets.whereis(Suspension.table(instance)) do
+      {:ok, version}
+    else
+      _not_current -> :error
+    end
+  rescue
+    ArgumentError -> :error
   end
 
   @doc """
@@ -140,7 +164,8 @@ defmodule Ankusa.Edge.PolicySync do
       version: version,
       loaded: false,
       failed: false,
-      last_log_at: nil
+      last_log_at: nil,
+      tables: nil
     }
 
     state = boot(state, System.monotonic_time(:millisecond) + @boot_budget_ms)
@@ -168,8 +193,16 @@ defmodule Ankusa.Edge.PolicySync do
   defp boot(state, deadline) do
     case boot_once(state, deadline) do
       {:ok, state} ->
-        :ets.insert(table(state.instance), {:loaded, true})
-        %{state | loaded: true, failed: false}
+        # The rate limiter's tables this load went into: a restart of it
+        # starts them again from the cache (`version/1`).
+        tables = :ets.whereis(Suspension.table(state.instance))
+
+        :ets.insert(table(state.instance), [
+          {:mirror, state.version, tables},
+          {:loaded, true}
+        ])
+
+        %{state | loaded: true, failed: false, tables: tables}
 
       # The store's id changed between the probe and the load: it lost its
       # data meanwhile, so the offer has to be made again.
@@ -296,6 +329,7 @@ defmodule Ankusa.Edge.PolicySync do
 
     if version > state.version do
       _ = write_row(instance, state.store_id, version, sync: false)
+      :ets.insert(table(instance), {:mirror, version, state.tables})
       %{state | version: version}
     else
       state

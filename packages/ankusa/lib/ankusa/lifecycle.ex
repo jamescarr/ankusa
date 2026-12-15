@@ -102,17 +102,26 @@ defmodule Ankusa.Lifecycle do
   ## A change nobody saw finish
 
   A source in the Redis store or a route is a dual write (see `Ankusa.Audit`),
-  so a node killed in the middle leaves a *pending* row. `reconcile/2` settles
-  it from the subject's present state instead of guessing: the state hashes to
+  and so is a tenant's suspension under `rate_limits.overrides: :fleet`, so a
+  node killed in the middle leaves a *pending* row. `reconcile/2` settles it
+  from the subject's present state instead of guessing: the state hashes to
   the row's `after_hash`, the change was applied (`"ok"`, announced); to its
   `before_hash`, it was not (`"failed"`, not announced); to neither, somebody
   changed it meanwhile, and the row stays `"interrupted"` and announces a
-  state-refresh event carrying the current entity and revision.
+  state-refresh event carrying the current entity and revision: `updated` (or
+  `deleted`, when nothing is there) for a source or route, `suspended` (or
+  `resumed`) for a suspension, never `io.ankusa.tenant.deleted`, which is an
+  erase. A suspension is read from this node's mirror of the fleet store
+  (`Ankusa.Edge.PolicySync`), only once the mirror has loaded; its revision is
+  the version of the write that set it, and a lift's is the version the mirror
+  is current to, which is at least the lift's own.
   """
 
   alias Ankusa.Admin.Redact
   alias Ankusa.{Audit, Config, Envelope, Routes, Source, SourceStore, Trace}
+  alias Ankusa.Edge.PolicySync
   alias Ankusa.Routes.Route
+  alias Ankusa.Tenant.Suspension
 
   @source_id "ankusa:lifecycle"
   @content_type "application/cloudevents+json"
@@ -341,19 +350,24 @@ defmodule Ankusa.Lifecycle do
 
   # ── a change nobody saw finish ────────────────────────────────────────────
 
+  @suspension_actions ["tenant.suspend", "tenant.resume"]
+
   @doc """
-  Whether `reconcile/2` can settle a pending audit row: the change of a source
-  or a route that lives outside this node's store.
+  Whether `reconcile/2` can settle a pending audit row: the change of a source,
+  a route or a tenant's suspension that lives outside this node's store.
   """
   @spec reconcilable?(Audit.row()) :: boolean()
   def reconcilable?(%{action: "source." <> _}), do: true
   def reconcilable?(%{action: "route." <> _}), do: true
+  def reconcilable?(%{action: action}) when action in @suspension_actions, do: true
   def reconcilable?(_row), do: false
 
   @doc """
   Settle a pending row from the subject's present state: `{:ok, update}` for
   `Ankusa.Audit`'s finish, `:not_ready` while the subject's store has not
-  loaded (ask again), `:skip` for a row that is not a source or route change.
+  loaded (ask again; for a suspension, until this node's mirror of the fleet
+  store has), `:skip` for a row that is not a source, route or suspension
+  change.
   """
   @spec reconcile(atom(), Audit.row()) :: {:ok, map()} | :not_ready | :skip
   def reconcile(instance, %{action: "route." <> _} = row) do
@@ -401,6 +415,26 @@ defmodule Ankusa.Lifecycle do
     end
   end
 
+  # The mirror is checked on both sides of the read: a suspension read before
+  # it had loaded is the cache's, and a version read before the suspension
+  # could be below a lift the read already shows.
+  def reconcile(instance, %{action: action, resource: tenant} = row)
+      when action in @suspension_actions and is_binary(tenant) do
+    with {:ok, _loaded} <- PolicySync.version(instance),
+         {:ok, current} <- Suspension.fetch(instance, tenant),
+         {:ok, version} <- PolicySync.version(instance) do
+      {:ok,
+       verdict(instance, row, %{
+         hash: Suspension.digest(instance, current),
+         entity: current && Suspension.event(tenant, current),
+         revision: if(current, do: current.revision, else: version),
+         gone: %{"tenant" => tenant}
+       })}
+    else
+      :error -> :not_ready
+    end
+  end
+
   def reconcile(_instance, _row), do: :skip
 
   defp verdict(instance, row, subject) do
@@ -412,30 +446,48 @@ defmodule Ankusa.Lifecycle do
   end
 
   # A deletion has nothing left to read: the entity is the last view of the
-  # subject that the row recorded before the change.
+  # subject that the row recorded before the change. A lift's event is the
+  # tenant alone. A suspension write's pending row has no revision (the store
+  # hands it out once the write is done): it is the one the state carries.
   defp applied(instance, row, subject) do
     entity =
-      if String.ends_with?(row.action, ".delete"),
-        do: Map.get(row, :entity) || subject.gone,
-        else: subject.entity
+      cond do
+        String.ends_with?(row.action, ".delete") -> Map.get(row, :entity) || subject.gone
+        row.action == "tenant.resume" -> subject.gone
+        true -> subject.entity
+      end
 
-    publish(instance, %{result: "ok", detail: detail(row, "applied")}, entity)
+    update = %{result: "ok", detail: detail(row, "applied")}
+
+    update =
+      if row.action in @suspension_actions,
+        do: Map.put(update, :revision, subject.revision),
+        else: update
+
+    publish(instance, update, entity)
   end
 
   defp not_applied(row), do: %{result: "failed", detail: detail(row, "not_applied")}
 
   # Neither the state the change started from nor the one it was heading to:
-  # say what is there now, as an update (or a deletion, when nothing is).
+  # say what is there now, in the verb of the row's kind: an update (or a
+  # deletion, when nothing is) of a source or route, a suspension (or a
+  # resumption, when none is) of a tenant.
   defp diverged(instance, row, subject) do
     update = %{
       result: "interrupted",
       revision: subject.revision,
-      event: if(subject.entity, do: "updated", else: "deleted"),
+      event: refresh_verb(row.action, subject.entity != nil),
       detail: detail(row, "diverged")
     }
 
     publish(instance, update, subject.entity || subject.gone)
   end
+
+  defp refresh_verb(action, present?) when action in @suspension_actions,
+    do: if(present?, do: "suspended", else: "resumed")
+
+  defp refresh_verb(_action, present?), do: if(present?, do: "updated", else: "deleted")
 
   defp publish(instance, update, entity) do
     if enabled?(instance), do: Map.merge(update, %{publish: true, entity: entity}), else: update

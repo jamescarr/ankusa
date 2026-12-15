@@ -21,7 +21,7 @@ defmodule Ankusa.Audit do
   | `rate_limit.put`, `rate_limit.delete` | a tenant's rate-limit override; a `PUT` of the limit already in force writes none |
   | `rate_limit.bulk` | many tenants' overrides set or deleted in one write (`PUT /v1/rate-limits`; `Ankusa.Edge.RateLimiter.put_overrides/3`): one row for the whole write, no `tenant`, `detail` has the `put` and `deleted` counts and the `tenants` of each; a write that changes nothing writes none |
   | `quota.reset` | a tenant's quota count cleared (`POST /v1/tenants/{tenant}/quota/reset`; `Ankusa.Edge.Quota.reset/4`): `detail` has the `period` and the `hooks` and `bytes` it cleared, and `scope: fleet` when the count was the fleet store's (`rate_limits.scope: fleet`); a count of nothing writes none |
-  | `tenant.suspend`, `tenant.resume` | a tenant's suspension set or changed, and lifted (`PUT`/`DELETE /v1/tenants/{tenant}/suspension`; `Ankusa.Tenant.Suspension`): `revision` is the write's (ADR 0007 §6), and `tenant.suspend`'s `detail` has the `mode` and `reason`; with lifecycle events on, the row is the event `io.ankusa.tenant.suspended` or `resumed` |
+  | `tenant.suspend`, `tenant.resume` | a tenant's suspension set or changed, and lifted (`PUT`/`DELETE /v1/tenants/{tenant}/suspension`; `Ankusa.Tenant.Suspension`): `revision` is the write's (ADR 0007 §6), and `tenant.suspend`'s `detail` has the `mode` and `reason`; with lifecycle events on, the row is the event `io.ankusa.tenant.suspended` or `resumed`. Under `rate_limits.overrides: fleet` the write is a dual write (`begin/3`, the fleet store, `finish/3`), its row's hashes leave the revision out, and one the node did not see finish is reconciled like a route |
   | `tenant.quota_warning`, `tenant.quota_exceeded`, `tenant.hold_full` | a tenant's quota reached its `warn_percent` or its cap, or its hold share refused a hook (`Ankusa.Edge.Quota`, ADR 0007 §9): written by the node itself (`system`), only with lifecycle events on, as the event of the same name; a quota row commits with the tenant's `q:` row, which records the crossing as announced (under `rate_limits.scope: fleet` it has no ops: the fleet store records it once the row is committed) |
   | `quarantine.purge` | held hooks deleted |
   | `replay.create`, `replay.update`, `replay.cancel` | a replay job |
@@ -51,16 +51,19 @@ defmodule Ankusa.Audit do
 
     * `begin/3` + `finish/3` (or `record/4`) is for a change that lives
       somewhere else (route definitions, whose store is pluggable: ETS, or
-      Redis shared by a fleet; the Redis source store). That is a dual write,
-      and there is no transaction across the two. The row is written first, as
+      Redis shared by a fleet; the Redis source store; a tenant's suspension
+      under `rate_limits.overrides: :fleet`). That is a dual write, and there
+      is no transaction across the two. The row is written first, as
       a *pending* row (`<<?p, seq::64>>`, synced) that says what is about to
       happen; the change is applied; `finish/3` then moves it into the trail
       with the outcome, in one batch. A crash in between leaves the pending row,
       and the next boot (or the caller dying, while this node runs) settles it
       as `result: "interrupted"`: *the change may or may not have been
       applied*; `after_hash` is the hash of what was about to be written. For a
-      source or route, `Ankusa.Lifecycle.reconcile/2` does better than that: it
-      reads the subject's present state and compares its hash to the row's
+      source, a route or a suspension, `Ankusa.Lifecycle.reconcile/2` does
+      better than that: it reads the subject's present state (a suspension's
+      once this node's mirror of the fleet store has loaded) and compares its
+      hash to the row's
       `after_hash` (the change was applied: `"ok"`) and `before_hash` (it was
       not: `"failed"`); a state that is neither (someone else changed it
       meanwhile) stays `"interrupted"` and is flagged for a state-refresh
@@ -161,8 +164,9 @@ defmodule Ankusa.Audit do
     :event
   ]
 
-  # How often, and for how long after boot, a pending row of a source or route
-  # is reconciled against the subject's store, which starts after this process.
+  # How often, and for how long after boot, a pending row of a source, a route
+  # or a suspension is reconciled against the subject's store, which starts
+  # after this process.
   @reconcile_tick_ms 1_000
   @reconcile_ms 60_000
 
@@ -769,8 +773,8 @@ defmodule Ankusa.Audit do
     {:noreply, state}
   end
 
-  # The boot's pending rows of sources and routes: settle each as soon as its
-  # store has loaded, or as "interrupted" once the minute is up.
+  # The boot's pending rows of sources, routes and suspensions: settle each as
+  # soon as its store has loaded, or as "interrupted" once the minute is up.
   def handle_info(:reconcile, state) do
     expired? = System.monotonic_time(:millisecond) >= state.reconcile_until
 

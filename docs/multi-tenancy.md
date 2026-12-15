@@ -275,7 +275,13 @@ store_unavailable` and nothing changed when it cannot), and every other edge
 node has it about a second later. A node that boots while the store is down
 serves the overrides it last knew (`ankusa_fleet_limiter_degraded{kind="policy"}`
 is 1), and a store that lost its data is filled again from the nodes'
-copies. See [Fleet scope](https://github.com/jamescarr/ankusa/blob/main/docs/configuration.md#fleet-scope).
+copies. A suspension or a lift that the store took but whose node died
+before it recorded the write is settled when that node boots again, from what
+the store holds once the node has loaded it: the write that took effect is
+announced as `io.ankusa.tenant.suspended` or `resumed`, one that did not is
+not, and a suspension changed meanwhile by another node is announced as what
+it is now ([lifecycle events](asyncapi.md#lifecycle-events)). See
+[Fleet scope](https://github.com/jamescarr/ankusa/blob/main/docs/configuration.md#fleet-scope).
 
 ### Telling the product: lifecycle events
 

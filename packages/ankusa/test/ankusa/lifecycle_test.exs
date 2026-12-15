@@ -960,6 +960,197 @@ defmodule Ankusa.LifecycleTest do
     end
   end
 
+  describe "a fleet suspension write nobody saw finish" do
+    alias Ankusa.Edge.PolicySync
+    alias Ankusa.Tenant.Suspension
+    alias Ankusa.Test.PolicyStore
+
+    # Under `rate_limits.overrides: :fleet` a suspension write is the pending
+    # row, the fleet store's write, then the row's finish. These rows are left
+    # pending as a writer that died would leave them, beside a store that took
+    # the write, did not, or holds something else, and are settled from the
+    # node's mirror of the store.
+    setup do
+      agent = start_supervised!(%{id: PolicyStore, start: {PolicyStore, :start, [[]]}})
+
+      config =
+        test_config(
+          roles: [:edge],
+          source_store: {Ankusa.SourceStore.Static, sources: %{}},
+          rate_limits: %{overrides: :fleet},
+          fleet: %{store: {PolicyStore, agent: agent}},
+          lifecycle: %{sinks: [{CaptureSink, to: self()}]}
+        )
+
+      %{agent: agent, config: config}
+    end
+
+    defp boot(config) do
+      start_supervised!({Ankusa.Instance, config})
+      config.instance
+    end
+
+    defp suspension(reason),
+      do: %{mode: :reject, reason: reason, since: System.os_time(:millisecond)}
+
+    # Another node's write, as the store holds it, mirrored here: its version.
+    defp stored(inst, tenant, suspension) do
+      json =
+        suspension &&
+          JSON.encode!(%{
+            "limit" => nil,
+            "suspension" => %{
+              "mode" => Atom.to_string(suspension.mode),
+              "reason" => suspension.reason,
+              "since" => suspension.since
+            }
+          })
+
+      {:ok, [version]} = PolicyStore.policy_put_many(inst, [{tenant, json}], 1_000)
+      :ok = PolicySync.sync(inst)
+      version
+    end
+
+    defp write_row(inst, action, tenant, before, after_write) do
+      %{
+        action: action,
+        tenant: tenant,
+        resource: tenant,
+        before_hash: Suspension.digest(inst, before),
+        after_hash: Suspension.digest(inst, after_write)
+      }
+    end
+
+    defp finished(inst, action, tenant) do
+      eventually(fn -> Enum.any?(rows(inst), &(&1.action == action)) end)
+      Enum.find(rows(inst), &(&1.action == action and &1.resource == tenant))
+    end
+
+    test "a suspension the store took is applied and announced with its revision", ctx do
+      inst = boot(ctx.config)
+      unpaid = suspension("unpaid")
+      version = stored(inst, "acme", unpaid)
+
+      left_pending(inst, write_row(inst, "tenant.suspend", "acme", nil, unpaid))
+
+      assert {_ctx, _env, %{"type" => "io.ankusa.tenant.suspended"} = event} = next_event()
+      assert event["subject"] == "acme"
+      assert event["revision"] == version
+      assert event["data"] == Suspension.event("acme", unpaid)
+
+      assert %{result: "ok", publish: true, revision: ^version} =
+               row = finished(inst, "tenant.suspend", "acme")
+
+      assert row.detail["reconciled"] == "applied"
+      refute_receive {:lifecycle, _, _, _}, 300
+    end
+
+    test "a suspension the store did not take failed and is not announced", ctx do
+      inst = boot(ctx.config)
+
+      left_pending(inst, write_row(inst, "tenant.suspend", "acme", nil, suspension("unpaid")))
+
+      assert %{result: "failed", publish: false} = row = finished(inst, "tenant.suspend", "acme")
+      assert row.detail["reconciled"] == "not_applied"
+      refute_receive {:lifecycle, _, _, _}, 300
+    end
+
+    test "a lift the store took is announced as resumed, above the suspension", ctx do
+      inst = boot(ctx.config)
+      unpaid = suspension("unpaid")
+      suspended = stored(inst, "acme", unpaid)
+      stored(inst, "acme", nil)
+
+      left_pending(inst, write_row(inst, "tenant.resume", "acme", unpaid, nil))
+
+      assert {_ctx, _env, %{"type" => "io.ankusa.tenant.resumed"} = event} = next_event()
+      assert event["data"] == %{"tenant" => "acme"}
+      assert event["revision"] > suspended
+      assert %{result: "ok", publish: true} = finished(inst, "tenant.resume", "acme")
+    end
+
+    test "a lift the store did not take failed and is not announced", ctx do
+      inst = boot(ctx.config)
+      unpaid = suspension("unpaid")
+      stored(inst, "acme", unpaid)
+
+      left_pending(inst, write_row(inst, "tenant.resume", "acme", unpaid, nil))
+
+      assert %{result: "failed"} = finished(inst, "tenant.resume", "acme")
+      refute_receive {:lifecycle, _, _, _}, 300
+    end
+
+    test "a tenant resumed meanwhile is announced as resumed, never deleted", ctx do
+      inst = boot(ctx.config)
+      unpaid = suspension("unpaid")
+      suspended = stored(inst, "acme", unpaid)
+      stored(inst, "acme", nil)
+
+      change = %{unpaid | reason: "abuse"}
+      left_pending(inst, write_row(inst, "tenant.suspend", "acme", unpaid, change))
+
+      assert {_ctx, _env, %{"type" => "io.ankusa.tenant.resumed"} = event} = next_event()
+      assert event["data"] == %{"tenant" => "acme"}
+      assert event["revision"] > suspended
+
+      assert %{result: "interrupted", publish: true} =
+               row = finished(inst, "tenant.suspend", "acme")
+
+      assert row.detail["reconciled"] == "diverged"
+      refute_receive {:lifecycle, _, _, _}, 300
+    end
+
+    test "a tenant suspended otherwise meanwhile is announced with what is there now", ctx do
+      inst = boot(ctx.config)
+      unpaid = suspension("unpaid")
+      stored(inst, "acme", unpaid)
+      abuse = %{unpaid | reason: "abuse"}
+      version = stored(inst, "acme", abuse)
+
+      left_pending(inst, write_row(inst, "tenant.resume", "acme", unpaid, nil))
+
+      assert {_ctx, _env, %{"type" => "io.ankusa.tenant.suspended"} = event} = next_event()
+      assert event["data"] == Suspension.event("acme", abuse)
+      assert event["revision"] == version
+      assert %{result: "interrupted"} = finished(inst, "tenant.resume", "acme")
+    end
+
+    test "a mirror that never loaded leaves the row interrupted, with no event", ctx do
+      PolicyStore.down(ctx.agent)
+      inst = boot(ctx.config)
+      refute PolicySync.loaded?(inst)
+
+      left_pending(inst, write_row(inst, "tenant.suspend", "acme", nil, suspension("unpaid")))
+
+      assert %{result: "interrupted", publish: false} =
+               finished(inst, "tenant.suspend", "acme")
+
+      refute_receive {:lifecycle, _, _, _}, 300
+    end
+
+    test "a row a killed node left pending is settled once the restarted node has loaded",
+         ctx do
+      inst = boot(ctx.config)
+      unpaid = suspension("unpaid")
+
+      {:ok, _pending} =
+        Audit.begin(
+          inst,
+          Context.system(),
+          write_row(inst, "tenant.suspend", "acme", nil, unpaid)
+        )
+
+      version = stored(inst, "acme", unpaid)
+      stop_supervised!({Ankusa.Instance, inst})
+      boot(ctx.config)
+
+      assert {_ctx, _env, %{"type" => "io.ankusa.tenant.suspended", "revision" => ^version}} =
+               next_event(15_000)
+
+      assert %{result: "ok"} = finished(inst, "tenant.suspend", "acme")
+    end
+  end
+
   describe "a tenant's thresholds and suspension" do
     alias Ankusa.Edge.{Hold, Quota}
     alias Ankusa.Tenant.Suspension

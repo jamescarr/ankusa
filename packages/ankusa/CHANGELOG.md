@@ -13,6 +13,20 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 
 ### Added
 
+- **A fleet suspension write nobody saw finish is settled, and announced**
+  (ADR 0007 §10). Under `rate_limits.overrides: :fleet` a suspension or a
+  lift is a dual write, and a node killed between the fleet store's answer
+  and its audit row's finish used to leave the row `interrupted` with no
+  lifecycle event, while the tenant stayed suspended on every node. The
+  pending row now carries the hashes of the suspension before and after the
+  write (without its `revision`), and `Ankusa.Lifecycle.reconcile/2` settles
+  it once the node's mirror of the store has loaded
+  (`Ankusa.Edge.PolicySync.version/1`): applied is `ok` and announced as
+  `io.ankusa.tenant.suspended` (with the store's version of the write as its
+  `revision`) or `resumed`; not applied is `failed` and announced not at all;
+  changed meanwhile stays `interrupted` and announces what is there now, as
+  `suspended` or `resumed`, never `io.ankusa.tenant.deleted`. A mirror that
+  has not loaded within the minute leaves the row `interrupted`, as before.
 - **Overrides and suspensions shared by a fleet: `rate_limits.overrides:
   :fleet`, the seam in core** (ADR 0007 §10). With the new key (`:node`, the
   default, or `:fleet`; not reloadable) every tenant's runtime override and
