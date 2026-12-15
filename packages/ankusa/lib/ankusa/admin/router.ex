@@ -985,6 +985,9 @@ defmodule Ankusa.Admin.Router do
           {:error, :audit_backlog} ->
             audit_backlog(conn)
 
+          {:error, {:conflict, tenants}} ->
+            policy_conflict(conn, tenants)
+
           {:error, :store_unavailable} ->
             send_json(conn, 503, %{error: "store_unavailable"})
         end
@@ -1000,11 +1003,25 @@ defmodule Ankusa.Admin.Router do
         :ok -> Plug.Conn.send_resp(conn, 204, "")
         {:error, :not_found} -> send_json(conn, 404, %{error: "not_suspended"})
         {:error, :audit_backlog} -> audit_backlog(conn)
+        {:error, {:conflict, tenants}} -> policy_conflict(conn, tenants)
         {:error, :store_unavailable} -> send_json(conn, 503, %{error: "store_unavailable"})
       end
     else
       invalid_tenant(conn)
     end
+  end
+
+  # Under `rate_limits.overrides: :fleet`: another node changed these tenants
+  # since this node read them, and nothing was written (ADR 0007 §10). Safe to
+  # repeat once this node has read them again.
+  defp policy_conflict(conn, tenants) do
+    send_json(conn, 409, %{
+      error: "policy_conflict",
+      tenants: Enum.sort(tenants),
+      message:
+        "another node changed these tenants since this node read them; " <>
+          "read them again and repeat the write"
+    })
   end
 
   defp with_suspension_body(conn, fun) do
@@ -1100,6 +1117,9 @@ defmodule Ankusa.Admin.Router do
           {:error, :audit_backlog} ->
             audit_backlog(conn)
 
+          {:error, {:conflict, conflicting}} ->
+            policy_conflict(conn, conflicting)
+
           {:error, :store_unavailable} ->
             send_json(conn, 503, %{error: "store_unavailable"})
         end
@@ -1129,6 +1149,7 @@ defmodule Ankusa.Admin.Router do
              ) do
           {:ok, limit} -> send_json(conn, 200, rate_limit_entry(tenant, {limit, :override}))
           {:error, :invalid, message} -> invalid_rate_limit(conn, message)
+          {:error, {:conflict, tenants}} -> policy_conflict(conn, tenants)
           {:error, :store_unavailable} -> send_json(conn, 503, %{error: "store_unavailable"})
         end
       end)
@@ -1143,6 +1164,7 @@ defmodule Ankusa.Admin.Router do
         # 204 carries no body: there is nothing left to describe.
         :ok -> Plug.Conn.send_resp(conn, 204, "")
         {:error, :not_found} -> send_json(conn, 404, %{error: "rate_limit_not_found"})
+        {:error, {:conflict, tenants}} -> policy_conflict(conn, tenants)
         {:error, :store_unavailable} -> send_json(conn, 503, %{error: "store_unavailable"})
       end
     else

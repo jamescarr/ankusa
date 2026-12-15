@@ -66,11 +66,16 @@ defmodule Ankusa.Tenant.Suspension do
   request's JSON object: `"mode"` (`"reject"` or `"quarantine"`, required) and
   `"reason"` (a string of at most 256 bytes, optional). Options: `audit:`, the
   `Ankusa.Audit.Context` of the change.
+
+  Under `rate_limits.overrides: :fleet`, `{:error, {:conflict, [tenant]}}`
+  when another node changed the tenant since this node read it: nothing
+  changed (`Ankusa.Edge.RateLimiter`, "Overrides in a fleet").
   """
   @spec put(atom(), term(), term(), keyword()) ::
           {:ok, t()}
           | {:error, :invalid, String.t()}
           | {:error, :store_unavailable | :audit_backlog}
+          | {:error, {:conflict, [String.t()]}}
   def put(instance, tenant, attrs, opts \\ []) do
     if Ankusa.ClaimCheck.Ref.valid_tenant?(tenant) do
       with {:ok, parsed} <- parse(attrs, Ankusa.config(instance).wal) do
@@ -84,9 +89,15 @@ defmodule Ankusa.Tenant.Suspension do
     end
   end
 
-  @doc "Lift `tenant`'s suspension. `{:error, :not_found}` when it is not suspended. Options: `audit:`."
+  @doc """
+  Lift `tenant`'s suspension. `{:error, :not_found}` when it is not suspended.
+  Under `rate_limits.overrides: :fleet`, `{:error, {:conflict, [tenant]}}` as
+  `put/4` answers it. Options: `audit:`.
+  """
   @spec delete(atom(), term(), keyword()) ::
-          :ok | {:error, :not_found | :store_unavailable | :audit_backlog}
+          :ok
+          | {:error, :not_found | :store_unavailable | :audit_backlog}
+          | {:error, {:conflict, [String.t()]}}
   def delete(instance, tenant, opts \\ []) do
     GenServer.call(
       Ankusa.via(instance, :rate_limiter),

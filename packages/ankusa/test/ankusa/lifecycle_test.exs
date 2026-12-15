@@ -994,6 +994,7 @@ defmodule Ankusa.LifecycleTest do
       do: %{mode: :reject, reason: reason, since: System.os_time(:millisecond)}
 
     # Another node's write, as the store holds it, mirrored here: its version.
+    # It is made against what this node has read, so the store takes it.
     defp stored(inst, tenant, suspension) do
       json =
         suspension &&
@@ -1006,7 +1007,8 @@ defmodule Ankusa.LifecycleTest do
             }
           })
 
-      {:ok, [version]} = PolicyStore.policy_put_many(inst, [{tenant, json}], 1_000)
+      {:ok, expected} = PolicySync.version(inst)
+      {:ok, [version]} = PolicyStore.policy_put_many(inst, [{tenant, json, expected}], 1_000)
       :ok = PolicySync.sync(inst)
       version
     end

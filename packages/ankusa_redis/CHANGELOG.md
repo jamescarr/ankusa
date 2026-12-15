@@ -42,6 +42,13 @@ follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **`policy_put_many/3` refuses a stale write** (ADR 0007 §10). Its entries
+  carry `expected`, and its script checks every entry before it writes any:
+  a tenant whose member of `<ns>:{policy}:log` is above its `expected` (no
+  member counts as 0) makes the call `{:conflict, [{tenant, record | nil,
+  version}]}`, with nothing written and no version taken (the `INCRBY`
+  follows the check). A batch that passes is written as before. Requires the
+  `ankusa` release whose `policy_put_many/3` passes `expected`.
 - Implements core's `hit/5` (was `hit/4`) and the four quota callbacks of
   `Ankusa.RateLimiter.Store`: requires the `ankusa` release that defines them.
 

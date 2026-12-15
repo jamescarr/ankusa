@@ -74,6 +74,19 @@ defmodule Ankusa.RateLimiter.Store do
   Every edge node mirrors the records (`Ankusa.Edge.PolicySync`): one full
   `c:policy_load/3` at boot, then `c:policy_changes/4` every second.
 
+  A write is conditional on what its node has read. Each entry of
+  `c:policy_put_many/3` carries `expected`, a store version: the version the
+  node's mirror is current to or, when higher, the version of this node's own
+  last write to the tenant (`0` for none). The store checks every entry before
+  it writes any: the tenant's last change (its version, a delete's included;
+  none at all after `c:policy_forget/3` counts as `0`) must not be above
+  `expected`. A tenant the node holds no record of takes the same rule, so a
+  record or a delete another node made after the node's mirror is a conflict,
+  and so is a create that raced a create. If any entry fails, nothing is
+  written and no version is taken: the answer is `{:conflict, entries}`, each
+  conflicting tenant with the record the store holds (`nil` when it holds none)
+  and the version of its last change.
+
   ## Failure is a value
 
   A store that cannot answer within `timeout_ms` returns `{:error, reason}`. The
@@ -228,12 +241,24 @@ defmodule Ankusa.RateLimiter.Store do
   Set (`json`) or delete (`nil`) the records of up to 1 000 tenants, all of
   them or none, and answer one version per entry, in order: each entry is a
   change of its own.
+
+  Each entry is written only if the tenant's last change is not above its
+  `expected` (no change, or one removed by `c:policy_forget/3`, counts as `0`;
+  see "Overrides and suspensions"). Every entry is checked before any is
+  written: one that fails makes the call `{:conflict, entries}`, with nothing
+  written and no version taken, naming every tenant that failed with the
+  record the store holds (`nil` for none) and the version of its last change.
   """
   @callback policy_put_many(
               instance :: atom(),
-              entries :: [{tenant :: String.t(), policy_record() | nil}],
+              entries :: [
+                {tenant :: String.t(), policy_record() | nil, expected :: non_neg_integer()}
+              ],
               timeout_ms :: pos_integer()
-            ) :: {:ok, [policy_version()]} | {:error, term()}
+            ) ::
+              {:ok, [policy_version()]}
+              | {:conflict, [{String.t(), policy_record() | nil, policy_version()}]}
+              | {:error, term()}
 
   @doc """
   The tenants whose last change is above `since`, lowest version first, at most

@@ -251,6 +251,26 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 
 ### Changed
 
+- **A fleet policy write against a stale copy is refused: `409
+  policy_conflict`** (ADR 0007 §10). Under `rate_limits.overrides: :fleet` a
+  write on one node no longer undoes a change another node made to the same
+  tenant in the second before this node read it (a limit written on one node
+  could put back a suspension lifted, or remove one set, on another). Each
+  entry of `policy_put_many/3` is now `{tenant, record | nil, expected}`, and
+  the store takes the batch only if no tenant changed above its `expected`
+  (the version the node's mirror is current to, or its own last write to the
+  tenant when higher); otherwise it writes nothing and answers `{:conflict,
+  [{tenant, record | nil, version}]}`. `put_override/4`,
+  `delete_override/3`, `put_overrides/3` and `Ankusa.Tenant.Suspension.put/4`
+  and `delete/3` answer `{:error, {:conflict, tenants}}`, with nothing
+  changed and no audit row, and the admin API answers `PUT`/`DELETE
+  …/rate-limit`, `PUT /v1/rate-limits` and `PUT`/`DELETE …/suspension` with
+  `409 {"error": "policy_conflict", "tenants": [...], "message": ...}`
+  (`tenants` sorted; a bulk write is all or nothing). A node whose mirror has
+  not loaded the store writes nothing (`503 store_unavailable`); before, its
+  write went through against a store it had not caught up with. A store
+  implementing the policy callbacks must take the new entries.
+  `rate_limits.overrides: :node` is unchanged.
 - **`GET /v1/rate-limits` is paged** (ADR 0007 §8): at most `limit` tenants
   (1 000, also the default) in tenant id order, and `next_cursor`, the page's
   last tenant, to pass as `cursor` for the next page (`null` on the last). A

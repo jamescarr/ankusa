@@ -286,7 +286,12 @@ With it every tenant's override and suspension is one record in
 `fleet.store`, and a control plane sets a tenant's plan, or suspends it,
 with one call to any node: the store takes the write first (`503
 store_unavailable` and nothing changed when it cannot), and every other edge
-node has it about a second later. A node that boots while the store is down
+node has it about a second later. Two nodes that write one tenant in the same
+second do not undo each other: a write made against a copy of the tenant that
+another node has changed since is `409 policy_conflict`, naming the tenants,
+and changes nothing, so a suspension set on one node is never lost to a limit
+written on another. Read the tenant again and repeat the call. A node that
+boots while the store is down
 serves the overrides it last knew (`ankusa_fleet_limiter_degraded{kind="policy"}`
 is 1), and a store that lost its data is filled again from the nodes'
 copies. A suspension or a lift that the store took but whose node died

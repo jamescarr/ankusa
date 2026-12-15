@@ -102,7 +102,8 @@ fn ->
       })
   end
 
-  # What the writer sent the store: the tenant's record, or `nil` for none.
+  # What the writer sent the store: the tenant's record, or `nil` for none,
+  # against the tenant's last change, so the store takes it.
   write_store = fn tenant, suspension ->
     json =
       suspension &&
@@ -115,7 +116,8 @@ fn ->
           }
         })
 
-    {:ok, [version]} = PolicyStore.policy_put_many(inst, [{tenant, json}], 1_000)
+    expected = Map.get(PolicyStore.versions(agent), tenant, 0)
+    {:ok, [version]} = PolicyStore.policy_put_many(inst, [{tenant, json, expected}], 1_000)
     version
   end
 
