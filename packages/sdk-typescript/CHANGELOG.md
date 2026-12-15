@@ -8,6 +8,13 @@ this project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The generated admin types: `Error.error` gains `policy_conflict` and
+  `Error` gains `tenants` (the tenants another node changed, sorted); the
+  `409` of `putRateLimits`, `putTenantRateLimit`, `deleteTenantRateLimit`,
+  `suspendTenant` and `resumeTenant` is `PolicyWriteConflict`
+  (`role_not_enabled` or, under `rate_limits.overrides: fleet`,
+  `policy_conflict`), and the `503` of the two single-tenant rate-limit
+  operations is `PolicyStoreUnavailable`.
 - The generated admin types: `UsageQuota.scope` is `node` or `fleet` (the
   fleet's count, under `rate_limits.scope: fleet`), and `UsageQuota` gains
   `degraded`, `true` when the fleet store could not answer and the node's own
