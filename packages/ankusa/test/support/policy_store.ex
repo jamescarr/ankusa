@@ -10,10 +10,15 @@ defmodule Ankusa.Test.PolicyStore do
   each tenant's last change (a delete leaves its version with no record), a
   counter that starts at the clock in milliseconds and moves one step per
   change, and an id. `reset/1` loses everything as a flushed Redis would: a new
-  id, and a counter that starts again above every version handed out. A test
-  makes it refuse every call (`down/1`, `up/1`), counts its calls (`calls/2`),
-  reads what it holds (`records/1`, `versions/1`) and can make a load page
-  smaller (`start(page: n)`).
+  id, and a counter that starts again above every version handed out. A write
+  is checked as the Redis script checks it: every entry's `expected` against
+  its tenant's last change, all of them before any is written, and a
+  `{:conflict, …}` writes nothing and takes no version. A test makes it refuse
+  every call (`down/1`, `up/1`), counts its calls (`calls/2`), reads what it
+  holds (`records/1`, `versions/1`, `version/1`), can make a load page smaller
+  (`start(page: n)`), and can hold a node's mirror behind without a sleep:
+  after `hold_changes(agent, version)` a read of the changes answers none above
+  `version` until `release_changes/1`.
 
   It counts no quota and claims no key: a hit is admitted, so it is no
   stand-in for `rate_limits.scope: :fleet` or `dedupe.scope: :fleet`. Under
@@ -36,10 +41,17 @@ defmodule Ankusa.Test.PolicyStore do
         versions: %{},
         down: false,
         page: page,
+        hold: nil,
         calls: %{}
       }
     end)
   end
+
+  @doc "`policy_changes/4` answers no change above `version` until `release_changes/1`."
+  def hold_changes(agent, version), do: Agent.update(agent, &%{&1 | hold: version})
+
+  @doc "`policy_changes/4` answers every change again."
+  def release_changes(agent), do: Agent.update(agent, &%{&1 | hold: nil})
 
   @doc "Every later call answers `{:error, :econnrefused}`."
   def down(agent), do: Agent.update(agent, &%{&1 | down: true})
@@ -68,6 +80,9 @@ defmodule Ankusa.Test.PolicyStore do
 
   @doc "The store's id."
   def id(agent), do: Agent.get(agent, & &1.id)
+
+  @doc "The version counter: the last version handed out."
+  def version(agent), do: Agent.get(agent, & &1.version)
 
   @doc "How many times `callback` was called (refused calls included)."
   def calls(agent, callback), do: Agent.get(agent, &Map.get(&1.calls, callback, 0))
@@ -101,22 +116,36 @@ defmodule Ankusa.Test.PolicyStore do
   @impl true
   def policy_put_many(instance, entries, timeout_ms) do
     call(instance, :policy_put_many, timeout_ms, fn state ->
-      {versions, state} =
-        Enum.map_reduce(entries, state, fn {tenant, json}, state ->
-          version = state.version + 1
-          {version, state |> Map.put(:version, version) |> put_record(tenant, json, version)}
+      conflicts =
+        Enum.flat_map(entries, fn {tenant, _json, expected} ->
+          last = Map.get(state.versions, tenant, 0)
+          if last > expected, do: [{tenant, Map.get(state.records, tenant), last}], else: []
         end)
 
-      {{:ok, versions}, state}
+      if conflicts == [] do
+        {versions, state} =
+          Enum.map_reduce(entries, state, fn {tenant, json, _expected}, state ->
+            version = state.version + 1
+            {version, state |> Map.put(:version, version) |> put_record(tenant, json, version)}
+          end)
+
+        {{:ok, versions}, state}
+      else
+        {{:conflict, conflicts}, state}
+      end
     end)
   end
 
   @impl true
   def policy_changes(instance, since, limit, timeout_ms) do
     call(instance, :policy_changes, timeout_ms, fn state ->
+      held = state.hold
+
       changes =
         state.versions
-        |> Enum.filter(fn {_tenant, version} -> version > since end)
+        |> Enum.filter(fn {_tenant, version} ->
+          version > since and (held == nil or version <= held)
+        end)
         |> Enum.sort_by(&elem(&1, 1))
         |> Enum.take(limit)
         |> Enum.map(fn {tenant, version} -> {tenant, Map.get(state.records, tenant), version} end)

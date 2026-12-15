@@ -30,7 +30,7 @@ Proposed to the owner on 2026-12-15, who asked for this plan. A bullet does not 
   *Proof:* `rg -c 'policy_conflict' docs/adr/0007-tenant-quotas-and-policy-quarantine.md` → `2`; `rg -c '^## (Context|Decision|Consequences|Proof)$' docs/adr/0007-tenant-quotas-and-policy-quarantine.md` → `4`; `mise run docs:build` and `mise run check:links` exit 0.
   *Anchors:* `docs/adr/0007-tenant-quotas-and-policy-quarantine.md:1-10,628-648`, `docs/adr/README.md:13`, `docs/adr/0008-pen-deletes-are-claimed.md:1-6` (the header lines).
 
-- [ ] **CAS-1 — The store refuses a stale policy write, and a node answers it `409 policy_conflict`** (after: 1)
+- [x] **CAS-1 — The store refuses a stale policy write, and a node answers it `409 policy_conflict`** (after: 1)
   *Why:* the lost update of ADR 0007 §10 as amended: `PUT …/suspension` on one node and `PUT …/rate-limit` for the same tenant on another within the poll interval, and the second write puts back the record the first replaced. This bullet closes it; bullet 3 makes the common loser succeed instead of refusing.
   *Change:*
   - `Ankusa.RateLimiter.Store` (`rate_limiter/store.ex:232-239`): `policy_put_many/3` entries are `{tenant, policy_record() | nil, expected :: non_neg_integer()}`; the answer is `{:ok, [version]} | {:conflict, [{tenant, policy_record() | nil, policy_version()}]} | {:error, term()}`, and the callback's doc and the moduledoc's "Overrides and suspensions" paragraph say the rule of ADR §10.

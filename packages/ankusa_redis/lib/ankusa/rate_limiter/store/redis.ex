@@ -36,7 +36,7 @@ defmodule Ankusa.RateLimiter.Store.Redis do
   | `<ns>:qt:{<tenant>}:<window>` | hash | the tenant's period quota in one window (`d<day id>`, `m<month id>` or `manual`; ADR 0007 §10): `h` hooks and `b` body bytes counted, `c` when the count began (Redis's clock, milliseconds, written once by the hit that creates the key), `w` and `x` the warning's and the refusal's announcement (absent, a lease's deadline in milliseconds on Redis's clock, or `1` once announced); expires 2 days (`day`) or 32 days (`month`) after the count began, a `manual` key when it is reset |
   | `<ns>:{policy}:h` | hash | tenant → its record, the JSON of `{"limit": …, "suspension": …}` (`rate_limits.overrides: fleet`, ADR 0007 §10) |
   | `<ns>:{policy}:v` | string | the version counter: created at Redis's clock in milliseconds, then only incremented, one step per changed tenant |
-  | `<ns>:{policy}:log` | sorted set | tenant → the version of its last change (a delete included): one member per tenant |
+  | `<ns>:{policy}:log` | sorted set | tenant → the version of its last change (a delete included): one member per tenant, and what a write is checked against (its `expected`) |
   | `<ns>:{policy}:id` | string | the store's id, a random value written with the counter |
 
   Every key of one hook carries the same `{<tenant>}` hash tag, so the one script
@@ -67,10 +67,14 @@ defmodule Ankusa.RateLimiter.Store.Redis do
   (as long as it had handed out fewer of them than milliseconds have passed
   since its counter was first created).
 
-    * `policy_put_many/3` is one script: `INCRBY v n`, then the `i`-th of its
-      `n` tenants is `HSET` or `HDEL` on the hash and `ZADD` on the log at the
-      counter's old value plus `i`, so every change has a version of its own
-      whichever node made it.
+    * `policy_put_many/3` is one script. It first checks every entry: the
+      tenant's `ZSCORE` on the log (none counts as 0) must not be above the
+      entry's `expected`. When one is, it answers those tenants with their
+      versions and records (`HMGET`) and writes nothing; the `INCRBY` comes
+      after the check, so a refused write takes no version. Otherwise `INCRBY
+      v n`, then the `i`-th of its `n` tenants is `HSET` or `HDEL` on the hash
+      and `ZADD` on the log at the counter's old value plus `i`, so every
+      change has a version of its own whichever node made it.
     * `policy_changes/4` is one script: `ZRANGEBYSCORE log (since +inf
       WITHSCORES LIMIT 0 limit`, `HMGET` for those tenants, and the id. A
       tenant rewritten many times is one member of the log, at its last
@@ -266,17 +270,33 @@ defmodule Ankusa.RateLimiter.Store.Redis do
   """
 
   # ARGV after the id: `tenant`, `1` (set) or `0` (delete), `json` (empty for a
-  # delete), per entry. Returns the counter after the write: the i-th entry's
-  # version is `last - n + i`.
+  # delete), `expected` per entry. Every entry is checked before any is
+  # written: a tenant whose last change (its log score, none counting as 0) is
+  # above its `expected` is a conflict. Any conflict returns the conflicting
+  # tenants, their versions and their records (`nil` for none), with nothing
+  # written and no version taken. Otherwise returns the counter after the
+  # write: the i-th entry's version is `last - n + i`.
   @policy_put_script """
   #{@policy_prelude}
-  local n = (#ARGV - 1) / 3
+  local n = (#ARGV - 1) / 4
+  local stale, stale_versions = {}, {}
+  for i = 1, n do
+    local tenant = ARGV[4 * i - 2]
+    local score = redis.call('ZSCORE', KEYS[3], tenant)
+    if score and tonumber(score) > tonumber(ARGV[4 * i + 1]) then
+      stale[#stale + 1] = tenant
+      stale_versions[#stale_versions + 1] = string.format('%.0f', tonumber(score))
+    end
+  end
+  if #stale > 0 then
+    return {stale, stale_versions, per('HMGET', KEYS[1], stale)}
+  end
   local last = redis.call('INCRBY', KEYS[2], n)
   local first = last - n
   for i = 1, n do
-    local tenant = ARGV[3 * i - 1]
-    if ARGV[3 * i] == '1' then
-      redis.call('HSET', KEYS[1], tenant, ARGV[3 * i + 1])
+    local tenant = ARGV[4 * i - 2]
+    if ARGV[4 * i - 1] == '1' then
+      redis.call('HSET', KEYS[1], tenant, ARGV[4 * i])
     else
       redis.call('HDEL', KEYS[1], tenant)
     end
@@ -535,14 +555,20 @@ defmodule Ankusa.RateLimiter.Store.Redis do
   def policy_put_many(instance, entries, timeout_ms) do
     args =
       Enum.flat_map(entries, fn
-        {tenant, nil} -> [tenant, "0", ""]
-        {tenant, json} -> [tenant, "1", json]
+        {tenant, nil, expected} -> [tenant, "0", "", Integer.to_string(expected)]
+        {tenant, json, expected} -> [tenant, "1", json, Integer.to_string(expected)]
       end)
 
     case policy_eval(instance, @policy_put_sha, @policy_put_script, args, timeout_ms) do
       {:ok, last} when is_binary(last) ->
         last = String.to_integer(last)
         {:ok, Enum.to_list((last - length(entries) + 1)..last//1)}
+
+      {:ok, [tenants, versions, records]} when is_list(tenants) ->
+        {:conflict,
+         Enum.zip_with([tenants, records, versions], fn [tenant, record, version] ->
+           {tenant, record, String.to_integer(version)}
+         end)}
 
       other ->
         policy_error(other)

@@ -2366,10 +2366,26 @@ fleet:
   seen the delete. With the store it followed, a node's boot drops what the
   store no longer holds.
 - A tenant's record (its limit and its suspension) is written whole, from the
-  writing node's own copy: a change to the same tenant made on another node
-  in the last second or so, which this node has not read yet, is undone by
-  its write (the later write wins). Send a tenant's writes to one node, or a
-  second apart.
+  writing node's own copy, so the store takes the write only if that copy is
+  current: the tenant's last change in the store must not be above the
+  version the node has read (its mirror's, or its own last write to the
+  tenant in the last minute, when that is higher). A write that another
+  node's change to the same tenant got in ahead of, in the second or so
+  before this node read it, is `409 policy_conflict`:
+
+  ```json
+  {"error": "policy_conflict", "tenants": ["acme"],
+   "message": "another node changed these tenants since this node read them; read them again and repeat the write"}
+  ```
+
+  Nothing changed on any node and no audit row is written; `tenants` is
+  sorted and the node logs a warning naming them. Read the tenants again and
+  repeat the write: it is safe to repeat. A bulk `PUT /v1/rate-limits` is all
+  or nothing, so one stale tenant refuses the whole batch. Two writes in a
+  row through one node never conflict with each other.
+- A node that has not loaded the store yet (at boot with the store down, or
+  while it loads one that lost its data) writes nothing: `503
+  store_unavailable`.
 - A tenant erase deletes the tenant's override and suspension through the
   store and then removes its record there; a node that has not read the
   delete by then keeps the tenant's copy until it runs the erase itself (an

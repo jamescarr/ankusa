@@ -32,7 +32,9 @@ defmodule Ankusa.Edge.PolicySync do
   again every second until it finishes. `loaded?/1` says whether it has, and
   `version/1` up to which version of the store the rate limiter's tables are
   current: what `Ankusa.Lifecycle.reconcile/2` waits for before it settles a
-  suspension write this node did not see finish.
+  suspension write this node did not see finish, and what a write on this node
+  is conditional on (`Ankusa.Edge.RateLimiter`, "Overrides in a fleet"): a
+  node that has not loaded writes nothing.
 
   ## Every second
 
@@ -328,8 +330,11 @@ defmodule Ankusa.Edge.PolicySync do
     version = entries |> Enum.map(&elem(&1, 2)) |> Enum.max()
 
     if version > state.version do
-      _ = write_row(instance, state.store_id, version, sync: false)
+      # Published first: a write on this node checks its tenants against it
+      # (`version/1`), and until it moves a tenant just applied reads as
+      # unread there, so the write would be refused for nothing.
       :ets.insert(table(instance), {:mirror, version, state.tables})
+      _ = write_row(instance, state.store_id, version, sync: false)
       %{state | version: version}
     else
       state

@@ -56,6 +56,22 @@ defmodule Ankusa.Edge.PolicySyncTest do
 
   defp overrides(inst), do: RateLimiter.page(inst, nil, 10_000).tenants
 
+  # A node's later reads of the changes answer nothing written from now on:
+  # its mirror is behind every write made after this call.
+  defp hold(agent), do: PolicyStore.hold_changes(agent, PolicyStore.version(agent))
+
+  defp record(agent, tenant), do: agent |> PolicyStore.records() |> Map.get(tenant)
+
+  defp admin(config, method, path, body \\ nil) do
+    conn =
+      method
+      |> Plug.Test.conn(path, if(body, do: JSON.encode!(body), else: ""))
+      |> Plug.Conn.put_req_header("content-type", "application/json")
+      |> Ankusa.Admin.Router.call(Ankusa.Admin.Router.init(instance: config.instance))
+
+    {conn.status, if(conn.resp_body in [nil, ""], do: nil, else: JSON.decode!(conn.resp_body))}
+  end
+
   describe "config" do
     test "overrides is :node or :fleet, and :fleet needs a store with the policy callbacks" do
       needs =
@@ -206,6 +222,210 @@ defmodule Ankusa.Edge.PolicySyncTest do
       assert overrides(b.instance) == []
       PolicySync.sync(b.instance)
       assert length(overrides(b.instance)) == 1300
+    end
+  end
+
+  describe "a write against a stale copy" do
+    @policy_actions [
+      "rate_limit.put",
+      "rate_limit.delete",
+      "rate_limit.bulk",
+      "tenant.suspend",
+      "tenant.resume"
+    ]
+
+    test "a limit put on a node that has not read another node's suspension changes nothing",
+         %{agent: agent} do
+      a = start(fleet(agent))
+      b = start(fleet(agent))
+      hold(agent)
+
+      assert {:ok, suspension} = Suspension.put(b.instance, "acme", %{"mode" => "reject"})
+      suspended = record(agent, "acme")
+      PolicySync.sync(a.instance)
+
+      assert {:error, {:conflict, ["acme"]}} =
+               RateLimiter.put_override(a.instance, "acme", @limit)
+
+      assert {:error, {:conflict, ["acme"]}} =
+               Suspension.put(a.instance, "acme", %{"mode" => "reject", "reason" => "late"})
+
+      # Nothing changed anywhere: the store, either node's tables and cache.
+      assert record(agent, "acme") == suspended
+      assert {nil, :none} = RateLimiter.effective(a.instance, "acme")
+      assert Suspension.get(a.instance, "acme") == nil
+      assert :not_found = Store.get(a.instance, :default, Keys.rate_limit("acme"))
+      assert :not_found = Store.get(a.instance, :default, Keys.tenant_policy("acme"))
+      assert Suspension.get(b.instance, "acme") == suspension
+      assert audit_rows(a.instance, @policy_actions) == []
+      assert [%{action: "tenant.suspend"}] = audit_rows(b.instance, @policy_actions)
+
+      # Once the node has read the suspension the same write is taken, over it.
+      PolicyStore.release_changes(agent)
+      PolicySync.sync(a.instance)
+      assert {:ok, _} = RateLimiter.put_override(a.instance, "acme", @limit)
+
+      assert %{"limit" => %{"rate" => 100}, "suspension" => %{"mode" => "reject"}} =
+               JSON.decode!(record(agent, "acme"))
+    end
+
+    test "a delete and a lift of what another node changed since are refused",
+         %{agent: agent} do
+      a = start(fleet(agent))
+      b = start(fleet(agent))
+      assert {:ok, _} = RateLimiter.put_override(b.instance, "acme", @limit)
+      assert {:ok, _} = Suspension.put(b.instance, "acme", %{"mode" => "reject"})
+      PolicySync.sync(a.instance)
+      hold(agent)
+
+      assert {:ok, _} = RateLimiter.put_override(b.instance, "acme", %{"rate" => 5, "burst" => 5})
+      changed = record(agent, "acme")
+
+      assert {:error, {:conflict, ["acme"]}} = RateLimiter.delete_override(a.instance, "acme")
+      assert {:error, {:conflict, ["acme"]}} = Suspension.delete(a.instance, "acme")
+
+      assert record(agent, "acme") == changed
+      assert {%{rate: 100}, :override} = RateLimiter.effective(a.instance, "acme")
+      assert %{mode: :reject} = Suspension.get(a.instance, "acme")
+      assert audit_rows(a.instance, @policy_actions) == []
+    end
+
+    test "a bulk write with one stale tenant writes none of them", %{agent: agent} do
+      a = start(fleet(agent))
+      b = start(fleet(agent))
+      hold(agent)
+      assert {:ok, _} = Suspension.put(b.instance, "globex", %{"mode" => "reject"})
+      before = PolicyStore.records(agent)
+
+      assert {:error, {:conflict, ["globex"]}} =
+               RateLimiter.put_overrides(a.instance, [
+                 {"acme", @limit},
+                 {"globex", @limit},
+                 {"initech", @limit}
+               ])
+
+      assert PolicyStore.records(agent) == before
+      assert overrides(a.instance) == []
+      assert audit_rows(a.instance, @policy_actions) == []
+    end
+
+    test "a node's own writes, and writes to tenants nobody else changed, are taken while it is stale",
+         %{agent: agent} do
+      a = start(fleet(agent))
+      b = start(fleet(agent))
+      hold(agent)
+      assert {:ok, _} = Suspension.put(b.instance, "acme", %{"mode" => "reject"})
+
+      assert {:ok, _} = RateLimiter.put_override(a.instance, "globex", @limit)
+
+      assert {:ok, _} =
+               RateLimiter.put_override(a.instance, "globex", %{"rate" => 5, "burst" => 5})
+
+      assert {:ok, _} = Suspension.put(a.instance, "globex", %{"mode" => "reject"})
+      assert :ok = RateLimiter.delete_override(a.instance, "globex")
+      assert {:ok, _} = RateLimiter.put_override(a.instance, "initech", @limit)
+
+      assert %{"limit" => nil, "suspension" => %{"mode" => "reject"}} =
+               JSON.decode!(record(agent, "globex"))
+
+      assert record(agent, "initech") != nil
+    end
+
+    test "two nodes creating one tenant's override: the second is refused", %{agent: agent} do
+      a = start(fleet(agent))
+      b = start(fleet(agent))
+      hold(agent)
+
+      assert {:ok, _} = RateLimiter.put_override(a.instance, "acme", @limit)
+
+      assert {:error, {:conflict, ["acme"]}} =
+               RateLimiter.put_override(b.instance, "acme", %{"rate" => 5, "burst" => 5})
+
+      assert %{"limit" => %{"rate" => 100}} = JSON.decode!(record(agent, "acme"))
+      assert {nil, :none} = RateLimiter.effective(b.instance, "acme")
+    end
+
+    test "a node that has not loaded the store writes nothing and does not call it",
+         %{agent: agent} do
+      a = start(fleet(agent))
+      PolicyStore.down(agent)
+      a = restart(a)
+      refute PolicySync.loaded?(a.instance)
+      calls = PolicyStore.calls(agent, :policy_put_many)
+
+      assert {:error, :store_unavailable} = RateLimiter.put_override(a.instance, "acme", @limit)
+
+      assert {:error, :store_unavailable} =
+               RateLimiter.put_overrides(a.instance, [{"acme", @limit}])
+
+      assert {:error, :store_unavailable} =
+               Suspension.put(a.instance, "acme", %{"mode" => "reject"})
+
+      assert PolicyStore.calls(agent, :policy_put_many) == calls
+      assert {nil, :none} = RateLimiter.effective(a.instance, "acme")
+      assert audit_rows(a.instance, @policy_actions) == []
+    end
+
+    test "the admin API answers a refused write 409 policy_conflict, naming the tenants sorted",
+         %{agent: agent} do
+      a = start(fleet(agent, admin: %{enabled: true, port: 0}))
+      b = start(fleet(agent))
+      assert {:ok, _} = RateLimiter.put_override(b.instance, "acme", @limit)
+      assert {:ok, _} = Suspension.put(b.instance, "acme", %{"mode" => "reject"})
+      PolicySync.sync(a.instance)
+      hold(agent)
+
+      # B changes acme and creates globex after A's mirror.
+      for tenant <- ["acme", "globex"] do
+        assert {:ok, _} =
+                 RateLimiter.put_override(b.instance, tenant, %{"rate" => 5, "burst" => 5})
+      end
+
+      conflict = fn tenants ->
+        %{
+          "error" => "policy_conflict",
+          "tenants" => tenants,
+          "message" =>
+            "another node changed these tenants since this node read them; " <>
+              "read them again and repeat the write"
+        }
+      end
+
+      limit = %{"rate" => 7, "burst" => 7}
+
+      assert {409, conflict.(["acme"])} ==
+               admin(a, :put, "/v1/tenants/acme/rate-limit", limit)
+
+      assert {409, conflict.(["acme"])} == admin(a, :delete, "/v1/tenants/acme/rate-limit")
+
+      assert {409, conflict.(["acme"])} ==
+               admin(a, :put, "/v1/tenants/acme/suspension", %{
+                 "mode" => "reject",
+                 "reason" => "x"
+               })
+
+      assert {409, conflict.(["acme"])} == admin(a, :delete, "/v1/tenants/acme/suspension")
+
+      bulk = %{"tenants" => %{"initech" => limit, "globex" => limit, "acme" => limit}}
+      assert {409, conflict.(["acme", "globex"])} == admin(a, :put, "/v1/rate-limits", bulk)
+
+      assert audit_rows(a.instance, @policy_actions) == []
+      refute Map.has_key?(PolicyStore.records(agent), "initech")
+    end
+
+    test "under overrides: node a write never goes to a store and is never refused",
+         %{agent: agent} do
+      a = start(test_config(roles: [:edge], fleet: %{store: {PolicyStore, agent: agent}}))
+
+      assert {:ok, _} = RateLimiter.put_override(a.instance, "acme", @limit)
+      assert {:ok, _} = RateLimiter.put_override(a.instance, "acme", %{"rate" => 5, "burst" => 5})
+      assert {:ok, _} = Suspension.put(a.instance, "acme", %{"mode" => "reject"})
+      assert :ok = Suspension.delete(a.instance, "acme")
+      assert :ok = RateLimiter.delete_override(a.instance, "acme")
+      assert {:ok, %{put: 1}} = RateLimiter.put_overrides(a.instance, [{"globex", @limit}])
+
+      assert PolicyStore.calls(agent, :policy_put_many) == 0
+      assert PolicyStore.records(agent) == %{}
     end
   end
 

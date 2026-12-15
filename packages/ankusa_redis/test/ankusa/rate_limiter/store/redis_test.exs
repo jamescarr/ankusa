@@ -562,9 +562,22 @@ defmodule Ankusa.RateLimiter.Store.RedisTest do
 
     defp tenants(range), do: for(n <- range, do: "t#{String.pad_leading("#{n}", 5, "0")}")
 
+    # An `expected` above every version: the write of a node that has read
+    # everything, which the check never refuses.
+    @read_all 9_007_199_254_740_991
+
     defp put!(node, entries) do
+      entries = Enum.map(entries, fn {tenant, json} -> {tenant, json, @read_all} end)
       {:ok, versions} = Store.policy_put_many(node, entries, @budget)
       versions
+    end
+
+    # The hash, the counter and the log as Redis holds them.
+    defp snapshot(conn, node) do
+      %{hash: hash, counter: counter, log: log} = keys(node)
+
+      {Redix.command!(conn, ["HGETALL", hash]), Redix.command!(conn, ["GET", counter]),
+       Redix.command!(conn, ["ZRANGE", log, "0", "-1", "WITHSCORES"])}
     end
 
     # Every change above `since`, read the way a node reads them: pages of
@@ -744,6 +757,91 @@ defmodule Ankusa.RateLimiter.Store.RedisTest do
       assert next > last
     end
 
+    test "a write against a version below the tenant's last change is refused, and writes nothing" do
+      node = policy_node(namespace())
+      conn = redis()
+      [v1] = put!(node, [{"acme", record(1)}])
+      before = snapshot(conn, node)
+
+      assert {:conflict, [{"acme", record, ^v1}]} =
+               Store.policy_put_many(node, [{"acme", record(2), v1 - 1}], @budget)
+
+      assert record == record(1)
+      assert snapshot(conn, node) == before
+
+      # Against the version of the last change itself, it is taken.
+      assert {:ok, [v2]} = Store.policy_put_many(node, [{"acme", record(2), v1}], @budget)
+      assert v2 == v1 + 1
+    end
+
+    test "a create that raced a create is refused with the record the first made" do
+      ns = namespace()
+      a = policy_node(ns)
+      b = policy_node(ns)
+      # What both nodes have read: the store as it is, with no acme in it.
+      {:ok, _id, [], :done, read} = Store.policy_load(a, nil, @budget)
+
+      assert {:ok, [first]} = Store.policy_put_many(a, [{"acme", record(1), read}], @budget)
+
+      assert {:conflict, [{"acme", record, ^first}]} =
+               Store.policy_put_many(b, [{"acme", record(2), read}], @budget)
+
+      assert record == record(1)
+      assert {:ok, _id, [{"acme", ^record, ^first}]} = Store.policy_changes(b, 0, 10, @budget)
+    end
+
+    test "a delete above expected is a conflict answered with no record" do
+      node = policy_node(namespace())
+      [v1] = put!(node, [{"acme", record(1)}])
+      assert {:ok, [v2]} = Store.policy_put_many(node, [{"acme", nil, v1}], @budget)
+
+      assert {:conflict, [{"acme", nil, ^v2}]} =
+               Store.policy_put_many(node, [{"acme", record(3), v1}], @budget)
+    end
+
+    test "an erased tenant has no last change: any expected is taken" do
+      node = policy_node(namespace())
+      put!(node, [{"acme", record(1)}])
+      assert :ok = Store.policy_forget(node, "acme", @budget)
+
+      assert {:ok, [_version]} = Store.policy_put_many(node, [{"acme", record(2), 0}], @budget)
+    end
+
+    test "a batch of three with one conflict writes none of them and takes no version" do
+      ns = namespace()
+      a = policy_node(ns)
+      b = policy_node(ns)
+      conn = redis()
+      [read] = put!(a, [{"t1", record(1)}])
+      [changed] = put!(b, [{"t2", record(2)}])
+      before = snapshot(conn, a)
+
+      entries = [{"t1", record(9), read}, {"t2", record(9), read}, {"t3", record(9), read}]
+
+      assert {:conflict, [{"t2", record, ^changed}]} =
+               Store.policy_put_many(a, entries, @budget)
+
+      assert record == record(2)
+      assert snapshot(conn, a) == before
+    end
+
+    test "a batch that passes takes one version per entry, each its tenant's last change" do
+      node = policy_node(namespace())
+      conn = redis()
+      %{counter: counter, log: log} = keys(node)
+      [read] = put!(node, [{"t1", record(1)}])
+
+      entries = [{"t1", record(2), read}, {"t2", nil, read}, {"t3", record(3), read}]
+      assert {:ok, versions} = Store.policy_put_many(node, entries, @budget)
+
+      assert versions == Enum.to_list((read + 1)..(read + 3)//1)
+      assert Redix.command!(conn, ["GET", counter]) == Integer.to_string(read + 3)
+
+      for {{tenant, _json, _expected}, version} <- Enum.zip(entries, versions) do
+        assert Redix.command!(conn, ["ZSCORE", log, tenant]) == Integer.to_string(version)
+      end
+    end
+
     test "policy_forget leaves no field and no log member" do
       node = policy_node(namespace())
       conn = redis()
@@ -767,7 +865,7 @@ defmodule Ankusa.RateLimiter.Store.RedisTest do
       :atomics.put(delay, 1, 300)
 
       calls = [
-        fn -> Store.policy_put_many(node, [{"acme", record(1)}], 50) end,
+        fn -> Store.policy_put_many(node, [{"acme", record(1), 0}], 50) end,
         fn -> Store.policy_changes(node, 0, 1_000, 50) end,
         fn -> Store.policy_load(node, nil, 50) end,
         fn -> Store.policy_import(node, [{"acme", record(1)}], 50) end,

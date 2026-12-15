@@ -146,10 +146,19 @@ defmodule Ankusa.Edge.RateLimiter do
   suspension before and after it, without its revision, so a write this node
   did not see finish (it died between the store's answer and the row's
   finish) is settled from the fleet's state once this node has loaded it, and
-  announced (`Ankusa.Lifecycle.reconcile/2`). A tenant's record is written
-  whole from this node's copy, so a write here undoes a change to the same
-  tenant another node made in the last second or so, before this node read
-  it: the later write wins.
+  announced (`Ankusa.Lifecycle.reconcile/2`).
+
+  A tenant's record is written whole from this node's copy, so the write is
+  conditional on that copy being current: each tenant's entry carries the
+  version this node's mirror is current to (`Ankusa.Edge.PolicySync.version/1`)
+  or, when higher, the version of this node's own last write to the tenant in
+  the last minute, and the store refuses it if the tenant changed above that.
+  A write another node's change got in ahead of is
+  `{:error, {:conflict, tenants}}` (the tenants sorted; `409 policy_conflict`
+  on the admin API): nothing changed on any node, no audit row, and a warning
+  logged; read the tenants again and repeat it. A bulk write is all or
+  nothing. A node whose mirror is not loaded writes nothing:
+  `{:error, :store_unavailable}`.
   """
 
   use GenServer
@@ -159,6 +168,7 @@ defmodule Ankusa.Edge.RateLimiter do
   alias Ankusa.Audit
   alias Ankusa.Audit.Context
   alias Ankusa.Config
+  alias Ankusa.Edge.PolicySync
   alias Ankusa.Lifecycle
   alias Ankusa.Net
   alias Ankusa.Net.ClientIP
@@ -1327,9 +1337,16 @@ defmodule Ankusa.Edge.RateLimiter do
   included. A limit equal to the override in force changes nothing: no store
   write, no audit row, no bucket reset. Options: `audit:`, the
   `Ankusa.Audit.Context` of the change.
+
+  Under `rate_limits.overrides: :fleet`, `{:error, {:conflict, [tenant]}}`
+  when another node changed the tenant since this node read it: nothing
+  changed (see "Overrides in a fleet").
   """
   @spec put_override(atom(), term(), term(), keyword()) ::
-          {:ok, limit()} | {:error, :invalid, String.t()} | {:error, :store_unavailable}
+          {:ok, limit()}
+          | {:error, :invalid, String.t()}
+          | {:error, :store_unavailable}
+          | {:error, {:conflict, [String.t()]}}
   def put_override(instance, tenant_id, attrs, opts \\ []) do
     if Ankusa.ClaimCheck.Ref.valid_tenant?(tenant_id) do
       config = Ankusa.config(instance)
@@ -1356,9 +1373,14 @@ defmodule Ankusa.Edge.RateLimiter do
   @doc """
   Remove `tenant_id`'s runtime override, so the config's limit applies again.
   Resets the buckets too, for the same reason a `put` does. Options: `audit:`.
+  Under `rate_limits.overrides: :fleet`, `{:error, {:conflict, [tenant]}}` as
+  `put_override/4` answers it.
   """
   @spec delete_override(atom(), term(), keyword()) ::
-          :ok | {:error, :not_found} | {:error, :store_unavailable}
+          :ok
+          | {:error, :not_found}
+          | {:error, :store_unavailable}
+          | {:error, {:conflict, [String.t()]}}
   def delete_override(instance, tenant_id, opts \\ []) do
     GenServer.call(
       Ankusa.via(instance, :rate_limiter),
@@ -1379,12 +1401,18 @@ defmodule Ankusa.Edge.RateLimiter do
   and their tenants), and only those tenants' buckets are reset. An entry
   equal to the override in force, or a delete of a tenant without one, is
   `unchanged`; a call that changes nothing writes nothing. Options: `audit:`.
+
+  Under `rate_limits.overrides: :fleet` the write is all or nothing in the
+  fleet store too: when another node changed any of the tenants it changes
+  since this node read them, the call is `{:error, {:conflict, tenants}}`
+  (those tenants, sorted) and none of them is written.
   """
   @spec put_overrides(atom(), [{term(), term()}], keyword()) ::
           {:ok,
            %{put: non_neg_integer(), deleted: non_neg_integer(), unchanged: non_neg_integer()}}
           | {:error, :invalid, String.t() | nil, String.t()}
           | {:error, :store_unavailable | :audit_backlog}
+          | {:error, {:conflict, [String.t()]}}
   def put_overrides(instance, entries, opts \\ []) when is_list(entries) do
     if length(entries) > @max_bulk do
       {:error, :invalid, nil, "at most #{@max_bulk} tenants per call"}
@@ -1465,6 +1493,9 @@ defmodule Ankusa.Edge.RateLimiter do
             reset_buckets(state.instance, tenant_id)
             {:reply, {:ok, limit}, state}
 
+          {:error, {:conflict, _tenants}} = conflict ->
+            {:reply, conflict, state}
+
           {:error, reason} ->
             Logger.error("[ankusa] could not persist rate limits: #{inspect(reason)}")
             {:reply, {:error, :store_unavailable}, state}
@@ -1490,6 +1521,9 @@ defmodule Ankusa.Edge.RateLimiter do
           {:ok, state} ->
             reset_buckets(state.instance, tenant_id)
             {:reply, :ok, state}
+
+          {:error, {:conflict, _tenants}} = conflict ->
+            {:reply, conflict, state}
 
           {:error, reason} ->
             Logger.error("[ankusa] could not persist rate limits: #{inspect(reason)}")
@@ -1525,6 +1559,9 @@ defmodule Ankusa.Edge.RateLimiter do
 
       {:error, :audit_backlog} = refused ->
         {:reply, refused, state}
+
+      {:error, {:conflict, _tenants}} = conflict ->
+        {:reply, conflict, state}
 
       {:error, reason} ->
         Logger.error("[ankusa] could not persist rate limits: #{inspect(reason)}")
@@ -1779,30 +1816,72 @@ defmodule Ankusa.Edge.RateLimiter do
   # took is applied to this node's tables and cache rows before the row is
   # finished, and remembered, so a page of changes read before it cannot undo
   # it here (`apply_remote/2`).
+  #
+  # Each entry is conditional on what this node has read (`expected/3`): a
+  # tenant another node changed since is `{:conflict, …}` from the store,
+  # which wrote nothing, so this node changes nothing either and leaves no row:
+  # `{:error, {:conflict, tenants}}`. A node whose mirror is not loaded cannot
+  # say what its copy is current to, and writes nothing.
   defp fleet_commit(state, context, attrs, changes, finish) do
     %{instance: instance, policy: store} = state
 
-    entries =
-      for {tenant, limit, suspension} <- changes,
-          do: {tenant, record_json(limit, suspension)}
+    case PolicySync.version(instance) do
+      {:ok, mirror} ->
+        entries =
+          for {tenant, limit, suspension} <- changes,
+              do: {tenant, record_json(limit, suspension), expected(state, tenant, mirror)}
 
-    result =
-      Audit.record(instance, context, attrs, fn ->
-        case policy_put_many(store, instance, entries) do
-          {:ok, versions} when length(versions) == length(entries) ->
-            applied = Enum.zip_with(changes, versions, &versioned/2)
-            mirror(instance, applied)
-            {{:ok, versions}, finish.(applied, versions)}
+        instance
+        |> Audit.record(context, attrs, fn ->
+          fleet_put(state, store, changes, entries, finish)
+        end)
+        |> remember(state, changes)
 
-          refused ->
-            Logger.error(
-              "[ankusa] the fleet store did not take a policy write: #{inspect(refused)}"
-            )
+      :error ->
+        Logger.warning(
+          "[ankusa] refusing a policy write: this node has not loaded the fleet's " <>
+            "policy store, so it cannot say what its copy is current to"
+        )
 
-            {{:error, :store_unavailable}, :discard}
-        end
-      end)
+        {:error, :store_unavailable}
+    end
+  end
 
+  # The version this node's copy of `tenant` is current to: its mirror's, or
+  # the version the store gave this node's own last write to the tenant when
+  # that is higher (ADR 0007 §10).
+  defp expected(%{recent: recent}, tenant, mirror) do
+    case Map.fetch(recent, tenant) do
+      {:ok, {written, _at}} -> max(written, mirror)
+      :error -> mirror
+    end
+  end
+
+  defp fleet_put(%{instance: instance}, store, changes, entries, finish) do
+    case policy_put_many(store, instance, entries) do
+      {:ok, versions} when length(versions) == length(entries) ->
+        applied = Enum.zip_with(changes, versions, &versioned/2)
+        mirror(instance, applied)
+        {{:ok, versions}, finish.(applied, versions)}
+
+      {:conflict, [_ | _] = conflicts} ->
+        tenants = conflicts |> Enum.map(&elem(&1, 0)) |> Enum.sort()
+
+        Logger.warning(
+          "[ankusa] the fleet store refused a policy write: another node changed " <>
+            "#{Enum.join(tenants, ", ")} since this node read them"
+        )
+
+        {{:error, {:conflict, tenants}}, :discard}
+
+      refused ->
+        Logger.error("[ankusa] the fleet store did not take a policy write: #{inspect(refused)}")
+
+        {{:error, :store_unavailable}, :discard}
+    end
+  end
+
+  defp remember(result, state, changes) do
     case result do
       {:ok, versions} ->
         now = System.monotonic_time(:millisecond)

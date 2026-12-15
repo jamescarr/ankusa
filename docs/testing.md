@@ -2062,6 +2062,17 @@ cache with `ankusa_fleet_limiter_degraded{kind="policy"}` at 1 (0 once the
 store is back), a store that lost its data is filled again from both nodes,
 and an erased tenant leaves no record in it.
 `test/ankusa/edge_policy_sync_test.exs` covers the same seam case by case.
+`policy_cas` holds one node's mirror behind (the stub store answers its reads
+of the changes with nothing above a version, so no sleep makes it stale): a
+suspension put on the other node, then a `PUT …/rate-limit` for that tenant
+on the stale one, is `409 policy_conflict` naming it, the other node still
+answers `403`, the store's record keeps the suspension and has no limit, and
+neither node wrote an audit row for it; once the mirror catches up the same
+`PUT` is `200` and the record holds both. Two `PUT`s to one tenant through
+the stale node, and one for another tenant, are `200`; two nodes creating the
+same tenant's override make the second `409`; a bulk write of three tenants,
+one stale, is `409` and writes none; a node restarted while the store is down
+answers `503 store_unavailable` without calling it.
 `policy_reconcile` leaves a fleet suspension write's audit row pending, as a
 writer killed between the store's answer and the row's finish would, and
 restarts the node: a suspension the store took is settled `ok` and announced
