@@ -1,6 +1,6 @@
 # Examples
 
-Nine runnable demonstrations of the same receiver with a different last hop.
+Ten runnable demonstrations of the same receiver with a different last hop.
 Each one ends in a worker you could replace with your own service; read the
 [quickstart](quickstart/) first, then pick the transport you actually run.
 
@@ -19,6 +19,7 @@ Each one ends in a worker you could replace with your own service; read the
 | [oban-consumer](oban-consumer/) | HTTP → Oban | Elixir | docker, kind, kubectl | `./run.sh` |
 | [fleet-e2e](fleet-e2e/) | RabbitMQ, two nodes behind nginx (or, from the Helm chart, on kind) | TypeScript (Postgres) | docker (kind, kubectl, helm for `./kind.sh`) | `./run.sh` |
 | [jetstream-k8s](jetstream-k8s/) | NATS JetStream, two autoscaling fleets (kind + Helm + Istio) | TypeScript | docker, kind, kubectl, helm | `./run.sh` |
+| [tenant-quotas](tenant-quotas/) | HTTP, two nodes sharing quotas, plans and suspensions through Redis | TypeScript | docker | `docker compose up --build -d --wait && ./run.sh` |
 
 `quickstart`, `http-consumer`, and `nats-consumer` run the published image.
 `rabbitmq-consumer`, `kafka-sqs-consumer`, and `oban-consumer` build their
@@ -27,6 +28,7 @@ ingest app from this repo's Elixir source, so you can see the library in use.
 too unless you set `ANKUSA_IMAGE` to a published tag. `event-routing` builds the
 server image from this checkout too, because it uses keys newer than the last
 release; `ANKUSA_IMAGE` replaces that build with a published tag that has them.
+`tenant-quotas` builds it from the checkout for the same reason.
 
 ## quickstart
 
@@ -151,3 +153,16 @@ and lifecycle metrics at `/grafana/`.
 ![The control panel posts through the Istio gateway to a direct fleet (wal: none, scaled by HPA, 201 on JetStream's ack) or a durable fleet (wal: disk, 201 after the commit); both publish into the replicated ANKUSA stream, and a KEDA-scaled consumer acks, dead-letters to ANKUSA_DLQ and redeems claims.](../docs/diagrams/example-jetstream-k8s.png)
 
 [`jetstream-k8s/`](jetstream-k8s/)
+
+## tenant-quotas
+
+A product's control plane in front of two Ankusa nodes that share one Redis:
+each tenant's quota is counted once for the fleet, and a plan or a suspension
+written through either node is in force on both. `run.sh` gives one tenant a
+plan that refuses hooks past five a day (`429 quota_exceeded`) and another one
+that holds them (`202 quarantined`), reads the usage, releases the held hooks
+with one fleet replay once the second tenant upgrades, suspends and resumes a
+tenant, resets a quota, fills a tenant's hold share, and asserts that the
+receiver got every delivery and the five tenant lifecycle event types.
+
+[`tenant-quotas/`](tenant-quotas/)

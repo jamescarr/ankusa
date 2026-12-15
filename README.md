@@ -33,7 +33,8 @@ Each source and tenant gets the combination it needs, set in YAML:
 - **[Throttle](docs/configuration.md#rate-limits)** per tenant, per client IP,
   per source, and per node, in hooks or bytes per second, with a tenant's quota
   shared across the whole fleet when you want it. Delivery is shared fairly
-  between tenants too.
+  between tenants too. A plan's period quota refuses or holds what comes past
+  it ([two plans on two nodes](https://github.com/jamescarr/ankusa/tree/main/examples/tenant-quotas/)).
 - **[Dedupe](docs/configuration.md#sources)** provider retries on the
   provider's own event id, on one node or across the fleet.
 - **[Route](docs/multi-tenancy.md)** one catch URL per customer, pin a route to
@@ -230,6 +231,7 @@ different transport.
 | [nats-consumer](https://github.com/jamescarr/ankusa/tree/main/examples/nats-consumer/) | NATS JetStream | Rust | a consumer-owned stream, claim-check redemption with the published Rust crate |
 | [oban-consumer](https://github.com/jamescarr/ankusa/tree/main/examples/oban-consumer/) | HTTP → Oban on Kubernetes | Elixir | a fleet of independent nodes, each with its own on-disk store, load-tested with pods killed mid-run |
 | [fleet-e2e](https://github.com/jamescarr/ankusa/tree/main/examples/fleet-e2e/) | RabbitMQ, two nodes behind nginx | TypeScript | shared routes, sources, bucket prefixes, and a node killed mid-run; run nightly in CI |
+| [tenant-quotas](https://github.com/jamescarr/ankusa/tree/main/examples/tenant-quotas/) | HTTP, two nodes sharing one Redis | TypeScript | two plans past their period quota (refused, held and released), a tenant's usage, a suspension, a quota reset, the lifecycle events a control plane reads |
 | [jetstream-k8s](https://github.com/jamescarr/ankusa/tree/main/examples/jetstream-k8s/) | NATS JetStream on kind | TypeScript | an autoscaling direct-mode fleet and a durable fleet, with a browser control panel |
 
 How to pick one, and what each proves:

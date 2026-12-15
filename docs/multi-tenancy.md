@@ -232,6 +232,11 @@ second and when the node stops: a restart keeps it, and a `kill -9` loses at
 most the last second's charges, in the tenant's favour. A fleet of N edge nodes
 counts N quotas, unless it counts them in Redis ([below](#in-a-fleet)).
 
+[`examples/tenant-quotas/`](https://github.com/jamescarr/ankusa/tree/main/examples/tenant-quotas/)
+runs all of this over HTTP against two nodes and one Redis: a plan refused past
+its quota and one held, the usage read, a fleet release, a suspension, a reset
+and the lifecycle events, each answer asserted by its `run.sh`.
+
 ### In a fleet
 
 A product in front of N edge nodes sells one cap, not N. With
