@@ -1,0 +1,75 @@
+name: ankusa-tenant-quotas-example
+
+# Two plans, two nodes, one control plane: two Ankusa edge nodes count every
+# tenant's quota once, in Redis, and share the overrides and suspensions a
+# control plane writes through either node. A receiver prints every delivery
+# and every lifecycle event.
+#
+#   docker compose up --build -d --wait
+#   ./run.sh
+#   docker compose down -v
+#
+# Published on the host: the two ingest ports (4000 and 4010) and the two admin
+# ports, on loopback only (4002 and 4012). Redis and the receiver stay on the
+# compose network.
+
+x-demo-secret: &demo-secret whsec_dGVuYW50LXF1b3Rhcy1kZW1vLXNlY3JldC0zMmIhISE=
+
+# Both nodes run one image built from this checkout (the context is the repo
+# root) and one config file; each keeps its own store.
+x-ankusa: &ankusa
+  image: ${ANKUSA_IMAGE:-jamescarr/ankusa:dev}
+  build:
+    context: ../..
+    dockerfile: packages/ankusa_server/Dockerfile
+  environment:
+    SINK_WHSEC: *demo-secret
+  depends_on:
+    redis:
+      condition: service_healthy
+    receiver:
+      condition: service_started
+
+services:
+  # The fleet store: the quota counts, the overrides and the suspensions. The
+  # shared policy store needs Redis 6.2 or later.
+  redis:
+    image: redis:8-alpine@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  ankusa-a:
+    <<: *ankusa
+    ports:
+      - "${INGEST_PORT_A:-4000}:4000"               # ingest
+      - "127.0.0.1:${ADMIN_PORT_A:-4002}:4002"      # admin API and /metrics
+    volumes:
+      - ./ankusa.yml:/etc/ankusa/ankusa.yml:ro
+      - ankusa-a-data:/var/lib/ankusa
+
+  ankusa-b:
+    <<: *ankusa
+    ports:
+      - "${INGEST_PORT_B:-4010}:4000"
+      - "127.0.0.1:${ADMIN_PORT_B:-4012}:4002"
+    volumes:
+      - ./ankusa.yml:/etc/ankusa/ankusa.yml:ro
+      - ankusa-b-data:/var/lib/ankusa
+
+  # Verifies every delivery's signature with the sinks' secret, and prints one
+  # line per hook and per lifecycle event.
+  receiver:
+    build:
+      context: ../..
+      dockerfile: examples/tenant-quotas/receiver/Dockerfile
+    init: true
+    environment:
+      PORT: "3000"
+      SINK_WHSEC: *demo-secret
+
+volumes:
+  ankusa-a-data:
+  ankusa-b-data:

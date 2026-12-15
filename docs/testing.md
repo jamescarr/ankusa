@@ -1458,6 +1458,19 @@ docker compose up --build -d --wait && ./run.sh
 docker compose down -v
 ```
 
+[`examples/tenant-quotas/`](https://github.com/jamescarr/ankusa/tree/main/examples/tenant-quotas/)
+is self-checking the same way: its `run.sh` plays a control plane against two
+nodes and one Redis, and exits non-zero unless every answer is the one ADR 0007
+gives (quota refusals and holds, the fleet's usage, a fleet release, a
+suspension, a reset, the five tenant lifecycle event types, the quota metric).
+CI installs and typechecks its receiver (`mise run check:examples`); the stack
+is run by hand, on fresh volumes:
+
+```sh
+cd examples/tenant-quotas
+docker compose up --build -d --wait && ./run.sh; docker compose down -v
+```
+
 [`examples/jetstream-k8s/`](https://github.com/jamescarr/ankusa/tree/main/examples/jetstream-k8s/)
 is a manual drill on a real `kind` cluster. CI only does what
 `mise run check:examples` does for it: builds and typechecks the consumer,

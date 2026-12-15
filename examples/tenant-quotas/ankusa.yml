@@ -1,0 +1,79 @@
+# One config for both nodes of the tenant-quotas example. Every key, at its
+# default:
+# https://github.com/jamescarr/ankusa/blob/main/packages/ankusa_server/config-examples/reference.yml
+
+node:
+  data_dir: /var/lib/ankusa
+
+# POST /webhooks/<tenant>/<source>: the URL names the tenant, so one source
+# serves every customer and each customer has its own limit, quota and share
+# of the pen.
+http:
+  routing: tenant_path
+
+admin:
+  enabled: true
+  port: 4002
+  # the host's published port reaches it, and so does the other node's replay
+  ip: 0.0.0.0
+  # Demo: the host's published port is bound to 127.0.0.1 in docker-compose.yml.
+  # Real deployments set auth.mode to token, jwt or mtls (docs/configuration.md).
+  auth: {mode: none, allow_insecure: true}
+
+rate_limits:
+  # The quota is counted once for the fleet, in fleet.store: two nodes admit a
+  # tenant's quota between them, not each.
+  scope: fleet
+  # A limit or a suspension written through either node's admin API is one
+  # record in fleet.store, in force on every node about a second later.
+  overrides: fleet
+  # What every tenant starts on until the control plane PUTs its plan.
+  default: {rate: 50, burst: 100}
+
+fleet:
+  store:
+    type: redis
+    url: redis://redis:6379
+    namespace: ankusa:fleet:tenant-quotas
+  timeout_ms: 200
+
+# Short on purpose, so a failure drill takes seconds, not minutes.
+dispatch:
+  breaker_failures: 0
+  retry:
+    base_ms: 1000
+    max_ms: 4000
+    max_attempts: 6
+
+# The receiver is plain http on the compose network, at a private address, which
+# the egress policy refuses by default. A production sink is an https:// URL on
+# a public name and needs none of this (docs/configuration.md#egress).
+egress:
+  allow_insecure_http: true
+  allow_hosts: [receiver]
+
+# Quota warnings and crossings, a full hold share, suspensions and their lifts
+# reach the control plane as CloudEvents, with the tenant as `subject`.
+lifecycle:
+  sinks:
+    - type: http
+      url: http://receiver:3000/lifecycle
+      secret: ${SINK_WHSEC}
+      allow_unsigned: false
+      timeout_ms: 5000
+
+sources:
+  orders:
+    # Accepts anything, so it works before you have provider credentials. With
+    # routing: tenant_path and no verification the source must say it trusts
+    # the tenant the URL names.
+    verify: {type: none}
+    trust_url_tenant: true
+    sinks:
+      # Deliveries are signed (Standard Webhooks); the receiver verifies them
+      # with the same secret.
+      - type: http
+        url: http://receiver:3000/hooks
+        secret: ${SINK_WHSEC}
+        allow_unsigned: false
+        timeout_ms: 5000
