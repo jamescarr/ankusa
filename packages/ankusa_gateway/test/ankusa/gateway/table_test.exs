@@ -169,6 +169,17 @@ defmodule Ankusa.Gateway.Authz.TableTest do
       )
   end
 
+  # Backdate when the snapshot process built its published table, by `by_ms`.
+  defp age_build(instance, by_ms) do
+    pid = Ankusa.Gateway.whereis(instance, {:gateway_table, "team"})
+
+    :sys.replace_state(pid, fn snapshot ->
+      %{snapshot | built_ms: snapshot.built_ms - by_ms}
+    end)
+
+    :ok
+  end
+
   defp await_generation(instance, previous, deadline) do
     case generation(instance) do
       ^previous ->
@@ -321,6 +332,35 @@ defmodule Ankusa.Gateway.Authz.TableTest do
                      5_000
 
       assert {:ok, :allow, _} = decide(instance, state, alice())
+    end
+
+    test "an unchanged version is trusted for stale_after_ms at most" do
+      attach([:ankusa, :gateway, :table_refresh])
+      agent = agent([row("user:alice", "read", "docs", "")])
+
+      {instance, state} =
+        start_snapshot(state(agent, :snapshot, %{refresh_ms: 60_000, stale_after_ms: 60_000}))
+
+      assert :ok = Snapshot.await(instance, "team")
+      assert_receive {:telemetry, %{rows: 1}, %{instance: ^instance, result: :ok}}, 5_000
+      assert {:ok, :allow, _} = decide(instance, state, alice())
+
+      # The grant is revoked but the source's version did not move: what a
+      # `max(updated_at)` does for a delete.
+      Agent.update(agent, &%{&1 | rows: []})
+
+      Snapshot.refresh(instance, "team")
+
+      assert_receive {:telemetry, _measurements, %{instance: ^instance, result: :unchanged}},
+                     5_000
+
+      assert {:ok, :allow, _} = decide(instance, state, alice())
+
+      # Built stale_after_ms ago: the rows are read again, whatever the version says.
+      age_build(instance, 60_001)
+      Snapshot.refresh(instance, "team")
+      assert_receive {:telemetry, %{rows: 0}, %{instance: ^instance, result: :ok}}, 5_000
+      assert {:ok, :abstain, _} = decide(instance, state, alice())
     end
 
     test "over max_rows keeps the previous snapshot" do

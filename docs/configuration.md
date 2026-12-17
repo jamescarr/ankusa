@@ -426,7 +426,7 @@ more than 1 % bad rows is refused.
 | `ready_timeout_ms` | `60000` | `/ready` is `503` (`authorizers: {name: not_ready}`) only while no load has ever succeeded and less than this has passed; `0` = never |
 | `refresh_ms` | `30000` | a snapshot's reload period |
 | `max_rows`, `max_bytes` | `1000000`, `268435456` | a larger load is refused and the previous snapshot kept |
-| `stale_after_ms` | `300000` | a snapshot neither loaded nor confirmed unchanged (its `version/2` the same as the last load's) within this answers `503 authz_unavailable` (never a stale decision, cached or not) |
+| `stale_after_ms` | `300000` | a snapshot neither loaded nor confirmed unchanged (its `version/2` the same as the last load's) within this answers `503 authz_unavailable` (never a stale decision, cached or not); an unchanged version is trusted for this long at most, then the first refresh reads the rows again |
 
 `source.type: object` reads NDJSON: exactly one of `key` (one object) or
 `prefix` (every object under it, sorted, at most 1000), with `max_object_bytes`
@@ -434,7 +434,10 @@ more than 1 % bad rows is refused.
 `next_path` `"next"`, `cursor_param` `"cursor"`, `timeout_ms` 15000,
 `max_pages` 10000); the URL must be `https://`, or `http://` to a loopback
 host. `source.type: postgres` runs the operator's `query` (snapshot, with an
-optional `version_query` that skips an unchanged load; one that returns
+optional `version_query` that skips an unchanged load, for at most
+`stale_after_ms`; it must change on every write to every table the query
+reads, deletes included, as a trigger-maintained counter does, because a
+`max(updated_at)` does not see a revoked row; one that returns
 anything but one row of one column is logged on every refresh and the table
 reloaded) or `lookup_query` (lookup; request data arrives as `$1..$4`, never as
 SQL text) in a read-only transaction over TLS unless the host is loopback.

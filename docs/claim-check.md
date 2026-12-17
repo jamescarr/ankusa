@@ -365,7 +365,8 @@ directories; any deny wins, any allow allows, and no match abstains. In
 `mode: lookup` asks the source once per cache miss. A snapshot that has not
 loaded holds `/ready` at `503` for at most `ready_timeout_ms`, and one neither
 loaded nor confirmed unchanged within `stale_after_ms` fails closed, cached
-decisions included. Permission rows may not live under a
+decisions included, and one whose source keeps answering the same version is
+read again every `stale_after_ms`. Permission rows may not live under a
 `gateway.spaces` space: the configuration refuses the overlap.
 
 ```yaml

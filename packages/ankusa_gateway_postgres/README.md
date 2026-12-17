@@ -30,7 +30,7 @@ gateway:
           type: postgres
           url: postgres://permissions:${DB_PASSWORD}@db.internal:5432/permissions?sslmode=require
           query: SELECT * FROM gateway_permissions
-          version_query: SELECT max(updated_at) FROM role_bindings
+          version_query: SELECT version FROM gateway_permissions_version
     policies:
       documents:
         mode: first
@@ -43,7 +43,37 @@ gateway:
 
 `gateway_permissions` is a view the operator writes, one row per
 `(principal, action, space, prefix)`; see `Ankusa.Gateway.Authz.Table` for the
-row rules. `mode: lookup` instead sends one query per cache miss, with the
+row rules.
+
+`version_query` lets a refresh skip the load while its one value is the same as
+at the last load, so it has to change on every write to every table the view
+reads, deletes included. `max(updated_at)` does not: a deleted row, or a change
+to a table the view joins but the query does not name, leaves it where it was.
+A counter a statement-level trigger bumps does:
+
+```sql
+CREATE TABLE gateway_permissions_version (version bigint NOT NULL);
+INSERT INTO gateway_permissions_version VALUES (0);
+
+CREATE FUNCTION bump_gateway_permissions_version() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  UPDATE gateway_permissions_version SET version = version + 1;
+  RETURN NULL;
+END $$;
+
+-- one per table the view reads (role_bindings, memberships, groups, ...):
+CREATE TRIGGER role_bindings_version
+  AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON role_bindings
+  FOR EACH STATEMENT EXECUTE FUNCTION bump_gateway_permissions_version();
+```
+
+Writers to those tables then queue on the counter's one row, which suits a
+permissions schema and not a hot one. Whatever the query, an unchanged version
+is trusted for `stale_after_ms` (300 s by default) at most: the next refresh
+reads the rows again. Leave `version_query` out and every refresh reads them.
+
+`mode: lookup` instead sends one query per cache miss, with the
 caller's identities, the action, the space and the key as `$1..$4` (never as
 SQL text):
 

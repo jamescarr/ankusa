@@ -24,7 +24,7 @@ defmodule Ankusa.Gateway.Postgres.Source do
   | `hostname`, `port`, `database`, `username`, `password` | `port` 5432 | instead of `url` |
   | `ssl` | `true`, unless the host is loopback | TLS to the server |
   | `query` | required in `:snapshot` mode | the rows query; returns the configured columns |
-  | `version_query` | — | one row, one column: equal to the last load and nothing is read; any other shape is logged and counts as no version |
+  | `version_query` | — | one row, one column: equal to the last load and nothing is read, for `stale_after_ms` at most; it must change on every write to every table `query` reads, deletes included (a `max(updated_at)` does not see a revoked row); any other shape is logged and counts as no version |
   | `lookup_query` | required in `:lookup` mode | parameters `$1 text[]` identities, `$2 text` action, `$3 text` space, `$4 text` key |
   | `pool_size` | `4` | 1..64 |
   | `timeout_ms` | `15000` | per statement, and the connection checkout; a snapshot load's whole transaction gets the snapshot's load deadline |
