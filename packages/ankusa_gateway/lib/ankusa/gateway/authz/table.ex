@@ -31,7 +31,9 @@ defmodule Ankusa.Gateway.Authz.Table do
       the first tick past it reads the rows again, so a `version/2` that
       misses a change (a delete a `max(updated_at)` does not see, a table the
       view reads that it does not watch) delays it by `stale_after_ms`, not for
-      ever.
+      ever. A read that fails is not a confirmation: the table fails closed
+      `stale_after_ms` after its last one. (With `stale_after_ms` equal to
+      `refresh_ms`, every tick reads the rows.)
     * `:lookup` (`kind: :remote`) — every miss asks the source
       (`lookup_query`) through the authorizer's caller and decision cache, so
       freshness is bounded by `authz.cache`, not by a refresh. Use this for

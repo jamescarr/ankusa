@@ -55,8 +55,10 @@ A counter a statement-level trigger bumps does:
 CREATE TABLE gateway_permissions_version (version bigint NOT NULL);
 INSERT INTO gateway_permissions_version VALUES (0);
 
+GRANT SELECT ON gateway_permissions_version TO permissions;  -- the gateway's role
+
 CREATE FUNCTION bump_gateway_permissions_version() RETURNS trigger
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
 BEGIN
   UPDATE gateway_permissions_version SET version = version + 1;
   RETURN NULL;
@@ -68,7 +70,11 @@ CREATE TRIGGER role_bindings_version
   FOR EACH STATEMENT EXECUTE FUNCTION bump_gateway_permissions_version();
 ```
 
-Writers to those tables then queue on the counter's one row, which suits a
+A trigger runs with the privileges of the role that writes: without
+`SECURITY DEFINER`, a writer that lacks `UPDATE` on the counter has its own
+write fail with `permission denied`. With it the function runs as its owner,
+the role that created it, which must own the counter or hold `UPDATE` on it.
+Writers to those tables queue on the counter's one row, which suits a
 permissions schema and not a hot one. Whatever the query, an unchanged version
 is trusted for `stale_after_ms` (300 s by default) at most: the next refresh
 reads the rows again. Leave `version_query` out and every refresh reads them.

@@ -363,6 +363,30 @@ defmodule Ankusa.Gateway.Authz.TableTest do
       assert {:ok, :abstain, _} = decide(instance, state, alice())
     end
 
+    test "a forced reload that fails does not confirm the table: it fails closed once stale" do
+      attach([:ankusa, :gateway, :table_refresh])
+      agent = agent([row("user:alice", "read", "docs", "")])
+
+      {instance, state} =
+        start_snapshot(state(agent, :snapshot, %{refresh_ms: 60_000, stale_after_ms: 60_000}))
+
+      assert :ok = Snapshot.await(instance, "team")
+      assert_receive {:telemetry, %{rows: 1}, %{instance: ^instance, result: :ok}}, 5_000
+
+      # The version still answers the same, the rows can no longer be read, and
+      # the table was built and last confirmed stale_after_ms ago.
+      Agent.update(agent, &%{&1 | error: :boom})
+      age_build(instance, 60_001)
+      age(instance, 60_001)
+      assert {:error, {:unavailable, :stale_snapshot}} = decide(instance, state, alice())
+
+      Snapshot.refresh(instance, "team")
+      assert_receive {:telemetry, _measurements, %{instance: ^instance, result: :error}}, 5_000
+
+      # Falling back to the unchanged path would have confirmed it.
+      assert {:error, {:unavailable, :stale_snapshot}} = decide(instance, state, alice())
+    end
+
     test "over max_rows keeps the previous snapshot" do
       attach([:ankusa, :gateway, :table_refresh])
       agent = agent([row("user:alice", "read", "docs", "")])
