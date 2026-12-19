@@ -1285,8 +1285,18 @@ on the first, both requests in flight before either answers. No answer is a
 `5xx`; every suspension and every limit answered `200` is in force on both
 nodes within 2 s and in the store's record; a `409` is `policy_conflict`
 naming the tenant; and the first node's audit trail has one `rate_limit.put`
-row for each `200`. It runs `FLUSHDB` on the Redis it is given, so point
-`REDIS_URL` at one nothing else uses. It prints the race's tally (`race
+row for each `200`. Last, two records written straight to Redis as a later
+release would write them (UNR-1 of `ANKUSA_FLEET_POLICY_UNREADABLE_PLAN.md`),
+one with a top-level key this release does not know beside a suspension it can
+read, one whose suspension carries a key it does not know (`until`): once both
+nodes have read them, a `PUT …/rate-limit` for either on the first node is
+`409 policy_unreadable` naming the tenant and the record read back from Redis
+is byte-identical to the one written; both tenants' hooks are `403` on both
+nodes; a `PUT` for a third tenant is `200`; once the first record is rewritten
+without the unknown key and read, the same `PUT` is `200` and Redis holds the
+limit and the suspension; and the erase of the second tenant completes and
+leaves no key of it in Redis. It runs `FLUSHDB` on the Redis it is given, so
+point `REDIS_URL` at one nothing else uses. It prints the race's tally (`race
 fleet_policy: …`), then `PASS fleet_policy: …`, or `FAIL fleet_policy: <why>`
 and exits 1:
 
