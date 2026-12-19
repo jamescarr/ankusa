@@ -25,7 +25,7 @@ Proposed to the owner after the review of #358 raised it, and approved on 2026-1
 
 ## Checklist
 
-- [ ] **ADR-4 — ADR 0007 §10 amended: a node writes only what it has read whole** [lite]
+- [x] **ADR-4 — ADR 0007 §10 amended: a node writes only what it has read whole** [lite]
   *Why:* ground rule 14: whether a node may write a tenant's record from a copy that lacks a part of the stored one is an isolation question, and the CAS plan's ADR text says a suspension "is never lost to a limit written elsewhere", which is true only for records the node can read. Bullet 2 builds to the amended text.
   *Change:* amend `docs/adr/0007-tenant-quotas-and-policy-quarantine.md` with the text in the fenced blocks under "1. ADR 0007 §10 amendment" in Bullet details, verbatim: the header line after the `Amended:` line, the paragraph after §10's paragraph that begins "A node that has not loaded the store", the edit of the existing Consequences bullet that begins "Two nodes that write one tenant", the new Consequences bullet, the Proof bullet. Append `, and a refusal to write a tenant record the node cannot read whole` to ADR 0007's decision cell in `docs/adr/README.md`. No code.
   *Done when:* ADR 0007 on the default branch has the new §10 paragraph and Consequences bullet, still exactly the sections `Context`, `Decision`, `Consequences` and `Proof`, no longer says a suspension "is never lost", and the documentation site builds with it.
