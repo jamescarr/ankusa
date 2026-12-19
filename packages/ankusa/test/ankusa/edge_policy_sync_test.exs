@@ -573,6 +573,255 @@ defmodule Ankusa.Edge.PolicySyncTest do
 
       assert PolicyStore.calls(agent, :policy_put_many) == 0
       assert PolicyStore.records(agent) == %{}
+      assert RateLimiter.unreadable(a.instance) == %{}
+    end
+  end
+
+  describe "a record this node cannot read whole" do
+    @unreadable_message "this node cannot hold these tenants' stored records (a later release " <>
+                          "wrote them, or they hold a quota this node's wal.type cannot); send " <>
+                          "the write to a node that can, or upgrade or reconfigure this node"
+
+    # Records as another release wrote them: a map is encoded, a binary is
+    # stored as it is, `nil` deletes. Returns `%{tenant => version}`.
+    defp later_release(agent, records) do
+      entries =
+        for {tenant, record} <- records,
+            do: {tenant, if(is_map(record), do: JSON.encode!(record), else: record)}
+
+      versions = PolicyStore.write(agent, entries)
+      Map.new(Enum.zip(Enum.map(entries, &elem(&1, 0)), versions))
+    end
+
+    # The tenant's record as the store holds it, with a key this release does
+    # not know beside its parts.
+    defp with_unknown_key(agent, tenant) do
+      agent |> record(tenant) |> JSON.decode!() |> Map.put("plan", "gold")
+    end
+
+    test "each part it cannot take marks the tenant at the record's version, and what it can take is enforced",
+         %{agent: agent} do
+      a = start(fleet(agent))
+      assert {:ok, _} = RateLimiter.put_override(a.instance, "acme", @limit)
+
+      marked =
+        later_release(agent, [
+          {"acme", %{"limit" => %{"rate" => 1, "burst" => 1, "later" => true}}},
+          {"globex", %{"suspension" => %{"mode" => "pause", "since" => 1, "revision" => 1}}},
+          {"initech", %{"suspension" => %{"mode" => "reject", "since" => 1, "until" => 9}}},
+          {"umbrella",
+           %{
+             "limit" => %{"rate" => 7, "burst" => 7},
+             "suspension" => %{"mode" => "reject", "since" => 1},
+             "plan" => "gold"
+           }},
+          {"vandelay", "[1, 2]"}
+        ])
+
+      later_release(agent, [{"wayne", %{"limit" => %{"rate" => 3, "burst" => 3}}}])
+      PolicySync.sync(a.instance)
+
+      assert RateLimiter.unreadable(a.instance) == marked
+
+      # The limit it cannot parse leaves its own in force; the suspension it
+      # cannot parse is not applied; the one with a key it does not know is.
+      assert {%{rate: 100}, :override} = RateLimiter.effective(a.instance, "acme")
+      assert Suspension.get(a.instance, "globex") == nil
+      assert %{mode: :reject} = Suspension.get(a.instance, "initech")
+      assert {%{rate: 7}, :override} = RateLimiter.effective(a.instance, "umbrella")
+      assert %{mode: :reject} = Suspension.get(a.instance, "umbrella")
+      assert {nil, :none} = RateLimiter.effective(a.instance, "vandelay")
+      assert {%{rate: 3}, :override} = RateLimiter.effective(a.instance, "wayne")
+    end
+
+    test "every write of a marked tenant is refused before the store is called, and nothing changes",
+         %{agent: agent} do
+      a = start(fleet(agent, admin: %{enabled: true, port: 0}))
+      assert {:ok, _} = RateLimiter.put_override(a.instance, "acme", @limit)
+      assert {:ok, _} = Suspension.put(a.instance, "acme", %{"mode" => "reject", "reason" => "r"})
+      later_release(agent, [{"acme", with_unknown_key(agent, "acme")}])
+      PolicySync.sync(a.instance)
+
+      before = PolicyStore.records(agent)
+      calls = puts(agent)
+      rows = length(audit_rows(a.instance, @policy_actions))
+      five = %{"rate" => 5, "burst" => 5}
+      refused = {:error, {:unreadable, ["acme"]}}
+
+      assert refused == RateLimiter.put_override(a.instance, "acme", five)
+      assert refused == RateLimiter.delete_override(a.instance, "acme")
+      assert refused == Suspension.put(a.instance, "acme", %{"mode" => "reject"})
+      assert refused == Suspension.delete(a.instance, "acme")
+
+      # All or nothing: the bulk write names only the marked tenant.
+      assert refused ==
+               RateLimiter.put_overrides(a.instance, [
+                 {"globex", five},
+                 {"acme", five},
+                 {"initech", five}
+               ])
+
+      body = %{
+        "error" => "policy_unreadable",
+        "tenants" => ["acme"],
+        "message" => @unreadable_message
+      }
+
+      assert {409, body} == admin(a, :put, "/v1/tenants/acme/rate-limit", five)
+      assert {409, body} == admin(a, :delete, "/v1/tenants/acme/rate-limit")
+      assert {409, body} == admin(a, :put, "/v1/tenants/acme/suspension", %{"mode" => "reject"})
+      assert {409, body} == admin(a, :delete, "/v1/tenants/acme/suspension")
+
+      assert {409, body} ==
+               admin(a, :put, "/v1/rate-limits", %{
+                 "tenants" => %{"initech" => five, "acme" => five, "globex" => five}
+               })
+
+      assert puts(agent) == calls
+      assert PolicyStore.records(agent) == before
+      assert length(audit_rows(a.instance, @policy_actions)) == rows
+      assert {%{rate: 100}, :override} = RateLimiter.effective(a.instance, "acme")
+      assert %{mode: :reject, reason: "r"} = Suspension.get(a.instance, "acme")
+
+      # A write that changes nothing here is answered as unchanged, and a
+      # write for another tenant is made.
+      assert {:ok, %{rate: 100}} = RateLimiter.put_override(a.instance, "acme", @limit)
+      assert {:ok, _} = Suspension.put(a.instance, "acme", %{"mode" => "reject", "reason" => "r"})
+      assert {:ok, _} = RateLimiter.put_override(a.instance, "globex", five)
+      assert puts(agent) == calls + 1
+    end
+
+    test "a read at or above the mark's version clears it, one below or older than this node's write does not",
+         %{agent: agent} do
+      a = start(fleet(agent))
+      unknown = JSON.encode!(%{"limit" => nil, "suspension" => nil, "plan" => "gold"})
+      readable = JSON.encode!(%{"limit" => @limit, "suspension" => nil})
+
+      %{"acme" => v1} = later_release(agent, [{"acme", unknown}])
+      PolicySync.sync(a.instance)
+      assert RateLimiter.unreadable(a.instance) == %{"acme" => v1}
+
+      :ok = RateLimiter.apply_remote(a.instance, [{"acme", readable, v1 - 1}])
+      assert RateLimiter.unreadable(a.instance) == %{"acme" => v1}
+      :ok = RateLimiter.apply_remote(a.instance, [{"acme", readable, v1}])
+      assert RateLimiter.unreadable(a.instance) == %{}
+
+      # Marked again, then deleted by another node: a `nil` clears it.
+      %{"acme" => v2} = later_release(agent, [{"acme", unknown}])
+      PolicySync.sync(a.instance)
+      assert RateLimiter.unreadable(a.instance) == %{"acme" => v2}
+      later_release(agent, [{"acme", nil}])
+      PolicySync.sync(a.instance)
+      assert RateLimiter.unreadable(a.instance) == %{}
+
+      # A record older than this node's own write to the tenant is skipped,
+      # and marks nothing.
+      assert {:ok, _} = RateLimiter.put_override(a.instance, "globex", @limit)
+      written = PolicyStore.versions(agent)["globex"]
+      :ok = RateLimiter.apply_remote(a.instance, [{"globex", unknown, written - 1}])
+      assert RateLimiter.unreadable(a.instance) == %{}
+    end
+
+    test "a restart finds the same marks, and a store that no longer holds the records clears them",
+         %{agent: agent} do
+      a = start(fleet(agent))
+      assert {:ok, _} = RateLimiter.put_override(a.instance, "acme", @limit)
+      later_release(agent, [{"acme", with_unknown_key(agent, "acme")}])
+      later_release(agent, [{"vandelay", "not json"}])
+      PolicySync.sync(a.instance)
+      marks = RateLimiter.unreadable(a.instance)
+      assert Map.keys(marks) == ["acme", "vandelay"]
+
+      a = restart(a)
+      assert RateLimiter.unreadable(a.instance) == marks
+
+      # The store lost its data: it takes this node's copy of acme, which this
+      # node reads whole, and holds nothing of vandelay.
+      PolicyStore.reset(agent)
+      PolicySync.sync(a.instance)
+      assert RateLimiter.unreadable(a.instance) == %{}
+      assert {:ok, _} = RateLimiter.put_override(a.instance, "vandelay", @limit)
+    end
+
+    test "a conflict whose answered record it cannot read whole ends in the refusal, after one store call",
+         %{agent: agent} do
+      a = start(fleet(agent))
+      hold(agent)
+
+      unknown = %{
+        "limit" => nil,
+        "suspension" => %{"mode" => "reject", "since" => 1, "until" => 9}
+      }
+
+      later_release(agent, [{"acme", unknown}])
+      before = record(agent, "acme")
+      calls = puts(agent)
+
+      assert {:error, {:unreadable, ["acme"]}} =
+               RateLimiter.put_override(a.instance, "acme", @limit)
+
+      assert puts(agent) == calls + 1
+      assert record(agent, "acme") == before
+      assert audit_rows(a.instance, @policy_actions) == []
+      # What it could take of the answer is in force here.
+      assert %{mode: :reject} = Suspension.get(a.instance, "acme")
+    end
+
+    test "a wal: none node marks a tenant whose limit has a quarantine quota, and refuses its writes",
+         %{agent: agent} do
+      disk = start(fleet(agent))
+      none = start(fleet(agent, wal: :none))
+
+      quarantine = %{
+        "rate" => 100,
+        "burst" => 200,
+        "quota" => %{"period" => "day", "hooks" => 1_000, "on_exceed" => "quarantine"}
+      }
+
+      assert {:ok, _} = RateLimiter.put_override(disk.instance, "acme", quarantine)
+      PolicySync.sync(none.instance)
+
+      assert Map.keys(RateLimiter.unreadable(none.instance)) == ["acme"]
+
+      assert {:error, {:unreadable, ["acme"]}} =
+               RateLimiter.put_override(none.instance, "acme", @limit)
+
+      assert %{"limit" => %{"quota" => %{"on_exceed" => "quarantine"}}} =
+               JSON.decode!(record(agent, "acme"))
+
+      assert {:ok, _} = RateLimiter.put_override(disk.instance, "acme", @limit)
+      PolicySync.sync(none.instance)
+      assert RateLimiter.unreadable(none.instance) == %{}
+
+      assert {:ok, _} =
+               RateLimiter.put_override(none.instance, "acme", %{"rate" => 5, "burst" => 5})
+    end
+
+    test "an erase of a marked tenant completes, removes its record whole and drops the mark",
+         %{agent: agent} do
+      a = start(fleet(agent))
+      assert {:ok, _} = RateLimiter.put_override(a.instance, "acme", @limit)
+      assert {:ok, _} = Suspension.put(a.instance, "acme", %{"mode" => "reject"})
+      later_release(agent, [{"acme", with_unknown_key(agent, "acme")}])
+      later_release(agent, [{"vandelay", "[1, 2]"}])
+      PolicySync.sync(a.instance)
+      assert Map.keys(RateLimiter.unreadable(a.instance)) == ["acme", "vandelay"]
+
+      for {tenant, n} <- [{"acme", 1}, {"vandelay", 0}] do
+        assert {:ok, %{rate_limits: ^n}} =
+                 Erase.run(:rate_limit, %{
+                   instance: a.instance,
+                   tenant: tenant,
+                   context: Context.system()
+                 })
+
+        refute Map.has_key?(PolicyStore.records(agent), tenant)
+        refute Map.has_key?(PolicyStore.versions(agent), tenant)
+      end
+
+      assert RateLimiter.unreadable(a.instance) == %{}
+      assert Suspension.get(a.instance, "acme") == nil
+      assert {:ok, _} = RateLimiter.put_override(a.instance, "vandelay", @limit)
     end
   end
 

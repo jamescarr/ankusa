@@ -21,6 +21,9 @@ defmodule Ankusa.Test.PolicyStore do
   `version` until `release_changes/1`. After `change_on_conflict(agent,
   records)` the next write it refuses is followed at once by those records
   written as another node's, so the node's retry of that write conflicts too.
+  `write(agent, records)` stores records as they are, unchecked, each with a
+  version of its own: what another release (a key this one does not know, a
+  record that is not a JSON object) would have written.
 
   It counts no quota and claims no key: a hit is admitted, so it is no
   stand-in for `rate_limits.scope: :fleet` or `dedupe.scope: :fleet`. Under
@@ -60,6 +63,20 @@ defmodule Ankusa.Test.PolicyStore do
   what the conflict answered meets a newer change. Once.
   """
   def change_on_conflict(agent, records), do: Agent.update(agent, &%{&1 | race: records})
+
+  @doc """
+  Store `records` (`[{tenant, json | nil}]`) as given, each with a version of
+  its own, as another node or another release wrote them: no check of
+  `expected`, no check of the JSON. Returns their versions, in order.
+  """
+  def write(agent, records) do
+    Agent.get_and_update(agent, fn state ->
+      Enum.map_reduce(records, state, fn {tenant, json}, state ->
+        version = state.version + 1
+        {version, state |> Map.put(:version, version) |> put_record(tenant, json, version)}
+      end)
+    end)
+  end
 
   @doc "`policy_changes/4` answers every change again."
   def release_changes(agent), do: Agent.update(agent, &%{&1 | hold: nil})

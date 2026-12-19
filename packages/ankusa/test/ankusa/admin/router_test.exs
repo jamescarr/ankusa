@@ -3591,5 +3591,69 @@ defmodule Ankusa.Admin.RouterTest do
       assert [%{"action" => "rate_limit.bulk", "actor" => "operator"} | _] =
                json(tcall(inst, :get, "/v1/audit", "operator"))["entries"]
     end
+
+    test "a fleet write of a tenant this node cannot read whole is 401 without a credential, 403 out of scope, else 409 policy_unreadable, and never audited" do
+      alias Ankusa.Test.PolicyStore
+
+      agent = start_supervised!(%{id: PolicyStore, start: {PolicyStore, :start, [[]]}})
+
+      config =
+        start_tenant_instance(failing_sources(),
+          rate_limits: %{default: %{rate: 5, burst: 10}, overrides: :fleet},
+          fleet: %{store: {PolicyStore, agent: agent}}
+        )
+
+      inst = config.instance
+
+      # acme as a later release wrote it: a limit and a suspension this node
+      # reads, beside a key it does not know.
+      record = %{
+        "limit" => %{"rate" => 9, "burst" => 9},
+        "suspension" => %{"mode" => "reject", "since" => 1},
+        "plan" => "gold"
+      }
+
+      PolicyStore.write(agent, [{"acme", JSON.encode!(record)}])
+      Ankusa.Edge.PolicySync.sync(inst)
+      stored = PolicyStore.records(agent)
+
+      limit = ~s({"rate":2,"burst":2})
+
+      writes = [
+        {:put, "/v1/tenants/acme/rate-limit", limit},
+        {:delete, "/v1/tenants/acme/rate-limit", ""},
+        {:put, "/v1/tenants/acme/suspension", ~s({"mode":"reject","reason":"x"})},
+        {:delete, "/v1/tenants/acme/suspension", ""},
+        {:put, "/v1/rate-limits", ~s({"tenants":{"acme":{"rate":2,"burst":2}}})}
+      ]
+
+      for {method, path, body} <- writes, do: assert(call(inst, method, path, body).status == 401)
+
+      # Out of scope is 403, never a 409 that would say something of acme's record.
+      assert tcall(inst, :put, "/v1/tenants/acme/rate-limit", "globex", limit).status == 403
+      assert tcall(inst, :delete, "/v1/tenants/acme/rate-limit", "globex").status == 403
+
+      for {method, path, body} <- Enum.drop(writes, 2),
+          do: assert(tcall(inst, method, path, "acme", body).status == 403)
+
+      for {method, path, body} <- writes do
+        conn = tcall(inst, method, path, "operator", body)
+        assert conn.status == 409
+
+        assert %{"error" => "policy_unreadable", "tenants" => ["acme"], "message" => message} =
+                 json(conn)
+
+        assert message =~ "send the write to a node that can"
+      end
+
+      assert PolicyStore.records(agent) == stored
+      assert %{"entries" => entries} = json(tcall(inst, :get, "/v1/audit", "operator"))
+
+      assert Enum.filter(
+               entries,
+               &(&1["action"] in ~w(rate_limit.put rate_limit.delete rate_limit.bulk
+                                    tenant.suspend tenant.resume))
+             ) == []
+    end
   end
 end

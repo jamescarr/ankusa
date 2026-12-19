@@ -292,7 +292,11 @@ another node has changed since is retried once, over that change, so a
 suspension set on one node and a limit written on another are both kept, and
 is `409 policy_conflict`, naming the tenants and changing nothing, only when
 the tenant changed again meanwhile. Read the tenant again and repeat the
-call. A node that boots while the store is down
+call. A node that cannot read a tenant's stored record whole (a later release
+wrote a part of it, or it holds a quota with `on_exceed: quarantine` that a
+`wal.type: none` node cannot) refuses to write it, `409 policy_unreadable`,
+rather than drop what it could not read: send that call to another node
+instead of repeating it. A node that boots while the store is down
 serves the overrides it last knew (`ankusa_fleet_limiter_degraded{kind="policy"}`
 is 1), and a store that lost its data is filled again from the nodes'
 copies. A suspension or a lift that the store took but whose node died

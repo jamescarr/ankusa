@@ -286,17 +286,20 @@ defmodule Ankusa.Edge.PolicySync do
 
   # Only a store this node followed may take overrides away from it: one it
   # has not followed may be one that lost its data, and the nodes' caches are
-  # what fills it again.
-  defp prune(%{store_id: id, instance: instance}, id, seen, version) do
+  # what fills it again. Either way a tenant this node could not read whole
+  # and the store no longer holds loses its mark: with the overrides and
+  # suspensions offered first, such a tenant has none here to take away.
+  defp prune(%{store_id: followed, instance: instance}, id, seen, version) do
+    marked = Map.keys(RateLimiter.unreadable(instance))
+    held = if followed == id, do: RateLimiter.policy_tenants(instance) ++ marked, else: marked
+
     gone =
-      for tenant <- RateLimiter.policy_tenants(instance),
+      for tenant <- Enum.uniq(held),
           not MapSet.member?(seen, tenant),
           do: {tenant, nil, version}
 
     RateLimiter.apply_remote(instance, gone)
   end
-
-  defp prune(_state, _id, _seen, _version), do: :ok
 
   # ── every second ────────────────────────────────────────────────────────────
 
