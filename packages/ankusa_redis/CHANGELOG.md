@@ -52,6 +52,13 @@ follows [Semantic Versioning](https://semver.org/).
   `bench/fleet_policy_drill.exs` races a suspension on one node against a
   limit on the other for 200 rounds and fails on any suspension or limit
   answered `200` that is not in force on both nodes.
+- **`bench/fleet_policy_drill.exs` writes records a later release would
+  write** (ADR 0007 §10): one with a top-level key this release does not
+  know, one whose suspension carries a key it does not know. A limit written
+  for either is `409 policy_unreadable` and the Redis record stays
+  byte-identical; rewritten readable, the write is `200`; the erase of such a
+  tenant leaves no key of it. Requires the `ankusa` release that answers
+  `policy_unreadable`.
 - Implements core's `hit/5` (was `hit/4`) and the four quota callbacks of
   `Ankusa.RateLimiter.Store`: requires the `ankusa` release that defines them.
 

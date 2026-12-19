@@ -36,7 +36,21 @@
 #     trail has one `rate_limit.put` row for each `200`; and every round is
 #     looked at once more after all have settled, so a write undone late is
 #     seen too. Before CAS the later write replaced the record whole, and the
-#     same loop lost suspensions (`suspension_lost` above 0).
+#     same loop lost suspensions (`suspension_lost` above 0);
+#   * a record this release cannot read whole (UNR-1 of
+#     ANKUSA_FLEET_POLICY_UNREADABLE_PLAN.md, ADR 0007 §10): two tenants'
+#     records written straight through `Ankusa.RateLimiter.Store.Redis`, as a
+#     later release would, and read by both nodes: globex's with a top-level
+#     key this release does not know (`plan`) beside a suspension it can read,
+#     vandelay's with a suspension that carries a key it does not know
+#     (`until`). `PUT …/rate-limit` on the first node is `409
+#     policy_unreadable` naming the tenant for each, and the record read back
+#     from Redis is byte-identical to the one written; both tenants' hooks are
+#     `403 tenant_suspended` on both nodes; a `PUT` for a third tenant is
+#     `200`; once globex's record is rewritten without `plan` and read, the
+#     same `PUT` is `200` and Redis holds the limit and the suspension; the
+#     erase of vandelay completes and Redis holds no key of it. Before UNR-1
+#     both `PUT`s were `200` and each dropped the unknown key.
 #
 # `FLUSHDB` empties the whole Redis the drill runs against: point `REDIS_URL` at
 # one nothing else uses. Prints the race's tally, `race fleet_policy: …`, then
@@ -94,13 +108,21 @@ defmodule FleetPolicyDrill do
     check!(imported == 1, "the store holds #{imported} records after the switch, want 1")
 
     await!(
-      fn -> limit(b, "legacy")["source"] == "override" and limit(a, "legacy")["source"] == "override" end,
+      fn ->
+        limit(b, "legacy")["source"] == "override" and limit(a, "legacy")["source"] == "override"
+      end,
       "the offered override is not in force on both nodes",
       2_000
     )
 
     {204, _} = admin(b, :delete, "/v1/tenants/legacy/rate-limit")
-    await!(fn -> limit(a, "legacy")["source"] == "default" end, "the delete did not reach A", 2_000)
+
+    await!(
+      fn -> limit(a, "legacy")["source"] == "default" end,
+      "the delete did not reach A",
+      2_000
+    )
+
     :ok = Supervisor.terminate_child(sup, :a)
     {:ok, _pid} = Supervisor.restart_child(sup, :a)
     await!(fn -> PolicySync.loaded?(a.instance) end, "the restarted node never loaded the store")
@@ -151,7 +173,12 @@ defmodule FleetPolicyDrill do
       end
 
     check!(length(bulk) == 3, "the bulk writes did not all answer")
-    await!(fn -> bulk_count(b) == 2_200 end, "B holds #{bulk_count(b)} of 2200 bulk overrides", 5_000)
+
+    await!(
+      fn -> bulk_count(b) == 2_200 end,
+      "B holds #{bulk_count(b)} of 2200 bulk overrides",
+      5_000
+    )
 
     # 4. The store loses its data. Its counter restarts at Redis's clock, so
     # wait until that is past every version it handed out.
@@ -177,6 +204,9 @@ defmodule FleetPolicyDrill do
       "the store holds #{Redix.command!(conn, ["HLEN", keys.hash])} records, want #{elem(held, 0)}"
     )
 
+    # A node that has not yet loaded the store again answers a write `503
+    # store_unavailable` (§10): let both finish their reload first.
+    Enum.each([a, b], &PolicySync.sync(&1.instance))
     {200, _} = admin(b, :put, "/v1/tenants/initech/rate-limit", %{"rate" => 3, "burst" => 3})
 
     await!(
@@ -188,8 +218,163 @@ defmodule FleetPolicyDrill do
     # 5. A suspension on B and a limit on A for one tenant, written at once.
     race = race(%{a: a, b: b, conn: conn, keys: keys})
 
+    # 6. Records a later release wrote, which this one cannot read whole.
+    unreadable = unreadable(%{a: a, b: b, conn: conn, keys: keys})
+
     "override_on_b=#{override_on_b} suspended_on_b=#{suspended_on_b} revisions=rising " <>
-      "bulk=#{bulk_count(b)} imported=#{imported} flushed=reseeded " <> race
+      "bulk=#{bulk_count(b)} imported=#{imported} flushed=reseeded " <> race <> " " <> unreadable
+  end
+
+  # globex's record has a top-level key this release does not know, vandelay's
+  # suspension one; both are written straight to Redis and read by both nodes.
+  # A limit written on A for either must leave the record as it was: before
+  # UNR-1 the write put A's copy back and dropped the key.
+  defp unreadable(%{a: a, b: b, conn: conn, keys: keys}) do
+    since = redis_ms(conn)
+    suspension = %{"mode" => "reject", "reason" => "billing", "since" => since}
+    globex = %{"limit" => %{"rate" => 50, "burst" => 50}, "suspension" => suspension}
+    vandelay_suspension = Map.put(suspension, "until", since + 86_400_000)
+
+    written = %{
+      "globex" => JSON.encode!(Map.put(globex, "plan", "gold")),
+      "vandelay" => JSON.encode!(%{"limit" => nil, "suspension" => vandelay_suspension})
+    }
+
+    {:ok, [globex_version, last]} =
+      Store.policy_put_many(
+        b.instance,
+        [{"globex", written["globex"], 0}, {"vandelay", written["vandelay"], 0}],
+        5_000
+      )
+
+    read_by_both!(a, b, last)
+
+    tried =
+      Map.new(written, fn {tenant, json} ->
+        answer =
+          admin(a, :put, "/v1/tenants/#{tenant}/rate-limit", %{"rate" => 100, "burst" => 100})
+
+        {tenant,
+         %{
+           answer: answer,
+           written: json,
+           record: Redix.command!(conn, ["HGET", keys.hash, tenant])
+         }}
+      end)
+
+    check!(
+      Enum.all?(tried, fn {tenant, t} -> refused?(t.answer, tenant) and t.record == t.written end),
+      "a limit written on A dropped what A could not read: " <>
+        Enum.map_join(tried, "; ", fn {tenant, t} ->
+          "#{tenant} PUT=#{elem(t.answer, 0)} #{inspect(elem(t.answer, 1))} " <>
+            "unknown_key_kept=#{unknown_key?(tenant, t.record)} record=#{inspect(t.record)} " <>
+            "written=#{inspect(t.written)}"
+        end)
+    )
+
+    refused = {403, %{"error" => "tenant_suspended"}}
+
+    hooks =
+      for config <- [a, b],
+          tenant <- ["globex", "vandelay"],
+          do: {config.instance, tenant, post(config, tenant)}
+
+    check!(
+      Enum.all?(hooks, &(elem(&1, 2) == refused)),
+      "the suspended tenants' hooks were answered #{inspect(hooks)}"
+    )
+
+    {other, _} = admin(a, :put, "/v1/tenants/hooli/rate-limit", %{"rate" => 7, "burst" => 7})
+
+    check!(
+      other == 200,
+      "a PUT for hooli, a third tenant, answered #{other} while globex's was refused"
+    )
+
+    # globex rewritten without the key A does not know.
+    {:ok, [rewritten]} =
+      Store.policy_put_many(b.instance, [{"globex", JSON.encode!(globex), globex_version}], 5_000)
+
+    read_by_both!(a, b, rewritten)
+
+    {cleared, _} =
+      admin(a, :put, "/v1/tenants/globex/rate-limit", %{"rate" => 100, "burst" => 100})
+
+    record = Redix.command!(conn, ["HGET", keys.hash, "globex"])
+
+    check!(
+      cleared == 200 and
+        match?(
+          {:ok,
+           %{
+             "limit" => %{"rate" => 100, "burst" => 100},
+             "suspension" => %{"mode" => "reject", "reason" => "billing"}
+           } = whole}
+          when not is_map_key(whole, "plan"),
+          JSON.decode(record)
+        ),
+      "after globex's record was rewritten readable, its PUT answered #{cleared}; Redis holds #{inspect(record)}"
+    )
+
+    # The erase of a tenant A cannot read.
+    {erase, _} = admin(a, :delete, "/v1/tenants/vandelay?confirm=vandelay")
+    check!(erase == 202, "the erase of vandelay answered #{erase}")
+
+    await!(
+      fn ->
+        match?({200, %{"state" => "erased"}}, admin(a, :get, "/v1/tenants/vandelay/erase"))
+      end,
+      "the erase of vandelay did not complete: #{inspect(admin(a, :get, "/v1/tenants/vandelay/erase"))}",
+      30_000
+    )
+
+    left = %{
+      keys: Redix.command!(conn, ["KEYS", "#{keys.ns}:*vandelay*"]),
+      record: Redix.command!(conn, ["HGET", keys.hash, "vandelay"]),
+      version: Redix.command!(conn, ["ZSCORE", keys.log, "vandelay"])
+    }
+
+    erase_ok = left == %{keys: [], record: nil, version: nil}
+    check!(erase_ok, "after vandelay's erase Redis still holds #{inspect(left)}")
+
+    %{"globex" => globex_tried, "vandelay" => vandelay_tried} = tried
+
+    "unreadable=#{elem(globex_tried.answer, 0)} " <>
+      "record_intact=#{globex_tried.record == globex_tried.written} " <>
+      "suspension_key=#{elem(vandelay_tried.answer, 0)} " <>
+      "suspension_key_kept=#{unknown_key?("vandelay", vandelay_tried.record)} " <>
+      "cleared=#{cleared} erase_ok=#{erase_ok}"
+  end
+
+  # Both nodes have run a poll that read the store up to `version`.
+  defp read_by_both!(a, b, version) do
+    for config <- [a, b] do
+      PolicySync.sync(config.instance)
+
+      await!(
+        fn -> match?({:ok, read} when read >= version, PolicySync.version(config.instance)) end,
+        "#{config.instance} never read the store up to version #{version}",
+        2_000
+      )
+    end
+  end
+
+  # `409 policy_unreadable` naming the tenant, with the message a control plane
+  # acts on.
+  defp refused?(
+         {409, %{"error" => "policy_unreadable", "tenants" => [tenant], "message" => message}},
+         tenant
+       ),
+       do: String.contains?(message, "send the write to a node that can")
+
+  defp refused?(_answer, _tenant), do: false
+
+  defp unknown_key?(tenant, record) do
+    case {tenant, record && JSON.decode(record)} do
+      {"globex", {:ok, %{"plan" => "gold"}}} -> true
+      {"vandelay", {:ok, %{"suspension" => %{"until" => until}}}} -> is_integer(until)
+      _other -> false
+    end
   end
 
   # Rounds whose two writes were both in flight before either answered; an
@@ -406,7 +591,10 @@ defmodule FleetPolicyDrill do
   # A's `rate_limit.put` rows, counted by tenant.
   defp limit_rows(config, cursor \\ nil, acc \\ %{}) do
     query = "action=rate_limit.put&limit=1000" <> if(cursor, do: "&cursor=#{cursor}", else: "")
-    {200, %{"entries" => entries, "next_cursor" => next}} = admin(config, :get, "/v1/audit?" <> query)
+
+    {200, %{"entries" => entries, "next_cursor" => next}} =
+      admin(config, :get, "/v1/audit?" <> query)
+
     acc = Enum.reduce(entries, acc, &Map.update(&2, &1["tenant"], 1, fn n -> n + 1 end))
     if next, do: limit_rows(config, next, acc), else: acc
   end
@@ -481,7 +669,7 @@ end
 url = System.get_env("REDIS_URL", "redis://localhost:6399")
 ns = "ankusa:fleet:drill:#{System.unique_integer([:positive])}"
 prefix = "#{ns}:{policy}"
-keys = %{hash: "#{prefix}:h", counter: "#{prefix}:v"}
+keys = %{ns: ns, hash: "#{prefix}:h", counter: "#{prefix}:v", log: "#{prefix}:log"}
 
 base =
   Path.join(System.tmp_dir!(), "ankusa_fleet_policy_drill_#{System.unique_integer([:positive])}")
