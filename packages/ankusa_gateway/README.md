@@ -196,7 +196,9 @@ default), the action or `*`, the space or `*`, and the key or one of its
 ancestor directories; any deny wins, any allow allows, and no match abstains.
 A snapshot that has not loaded holds `/ready` at `503` for at most
 `ready_timeout_ms`; one neither loaded nor confirmed unchanged within
-`stale_after_ms` fails closed, cached decisions included.
+`stale_after_ms` fails closed, cached decisions included; a source that keeps
+answering the same version is trusted for `stale_after_ms` at most, then read
+again.
 
 An authorizer's `kind/1` says where it runs: `:inline` in the request,
 `:cached` behind the decision cache, `:remote` behind the cache and one

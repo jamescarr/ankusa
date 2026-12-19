@@ -138,15 +138,18 @@ defmodule Ankusa.Gateway.Postgres.SourceTest do
     """
   end
 
-  defp table_state(mode, extra) do
+  defp table_state(mode, extra, table_extra \\ %{}) do
     Table.init!(
-      %{
-        mode: mode,
-        source: {Source, source_opts(extra)},
-        refresh_ms: 1_000,
-        stale_after_ms: 1_200,
-        ready_timeout_ms: 0
-      },
+      Map.merge(
+        %{
+          mode: mode,
+          source: {Source, source_opts(extra)},
+          refresh_ms: 1_000,
+          stale_after_ms: 1_200,
+          ready_timeout_ms: 0
+        },
+        table_extra
+      ),
       @key
     )
   end
@@ -260,7 +263,12 @@ defmodule Ankusa.Gateway.Postgres.SourceTest do
 
     test "an unchanged version_query skips the load", %{conn: conn} do
       attach_refreshes()
-      {instance, _state} = start_snapshot(table_state(:snapshot, []))
+
+      # A stale_after_ms far past the test: an unchanged version is read again
+      # once the table is that old, which would make the `:ok` below pass
+      # whether or not the version moved.
+      {instance, _state} =
+        start_snapshot(table_state(:snapshot, [], %{stale_after_ms: 60_000}))
 
       assert :ok = Snapshot.await(instance, "team", 10_000)
       assert_receive {:table_refresh, %{rows: rows}, %{result: :ok}}, 5_000

@@ -6,6 +6,14 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A `table` snapshot trusts an unchanged `version/2` for `stale_after_ms` at
+  most: the first refresh past it reads the rows again. A source whose version
+  misses a change (a `max(updated_at)` that a delete does not move) used to
+  keep serving the rows it last read, revoked grants included, for as long as
+  it answered the same.
+
 ## [0.1.0] - 2026-12-04
 
 ### Added
