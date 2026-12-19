@@ -75,9 +75,15 @@ A trigger runs with the privileges of the role that writes: without
 write fail with `permission denied`. With it the function runs as its owner,
 the role that created it, which must own the counter or hold `UPDATE` on it.
 Writers to those tables queue on the counter's one row, which suits a
-permissions schema and not a hot one. Whatever the query, an unchanged version
-is trusted for `stale_after_ms` (300 s by default) at most: the next refresh
-reads the rows again. Leave `version_query` out and every refresh reads them.
+permissions schema and not a hot one. The trigger runs at the end of each
+statement and the row lock lasts until commit, so a transaction that writes
+several of these tables can deadlock with another writer that would otherwise
+have committed (Postgres aborts one with `40P01`): keep permission writes in
+short transactions, and retry on a deadlock.
+
+Whatever the query, an unchanged version is trusted for `stale_after_ms`
+(300 s by default) at most: the next refresh reads the rows again. Leave
+`version_query` out and every refresh reads them.
 
 `mode: lookup` instead sends one query per cache miss, with the
 caller's identities, the action, the space and the key as `$1..$4` (never as
