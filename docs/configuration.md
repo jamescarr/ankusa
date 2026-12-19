@@ -2393,6 +2393,36 @@ fleet:
 - A node that has not loaded the store yet (at boot with the store down, or
   while it loads one that lost its data) writes nothing: `503
   store_unavailable`.
+- A node writes only what it has read whole. A tenant's record is written
+  from the node's own copy, so a part of the stored record that the node did
+  not take would be dropped by the write. A node therefore marks a tenant
+  when a record it reads has a part it cannot take: a limit it cannot parse
+  (a key of a later release) or cannot hold (a quota with `on_exceed:
+  quarantine` on `wal.type: none`), a suspension it cannot parse or that
+  carries a key other than `mode`, `reason`, `since` and `revision`, a key
+  other than `limit` and `suspension`, or a record that is not a JSON object.
+  It still enforces the parts it can take, and logs a warning naming the
+  tenant, but refuses every write for the tenant (a limit or a suspension put
+  or deleted, alone or in a bulk write) before calling the store:
+
+  ```json
+  {"error": "policy_unreadable", "tenants": ["acme"],
+   "message": "this node cannot hold these tenants' stored records (a later release wrote them, or they hold a quota this node's wal.type cannot); send the write to a node that can, or upgrade or reconfigure this node"}
+  ```
+
+  Nothing is written and no audit row; a bulk write naming one such tenant
+  writes none. Unlike `policy_conflict`, repeating the call against the same
+  node cannot succeed. The remedy depends on the cause, which the node does
+  not tell apart: a part a later release wrote needs a node of that release
+  (or this node upgraded); a quarantine quota needs a node whose `wal.type` is
+  `disk` or `dual`. During a rolling upgrade to a release that adds a part to
+  the record, the tenants that upgraded nodes write can be written only
+  through upgraded nodes until every node is upgraded. A `wal.type: none`
+  node refuses writes for every tenant whose stored limit has a quarantine
+  quota, where before it took the quota out of the record on its next write.
+  The mark is cleared once the node reads the tenant's record whole (another
+  node rewrites it, or deletes it), and a restart finds the same marks. A
+  tenant's erase is not refused: it removes the record whole.
 - A tenant erase deletes the tenant's override and suspension through the
   store and then removes its record there; a node that has not read the
   delete by then keeps the tenant's copy until it runs the erase itself (an

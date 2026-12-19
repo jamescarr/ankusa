@@ -2092,6 +2092,20 @@ it does not lift the suspension; a bulk write with one stale tenant is `200`
 for all three; and a tenant changed again between the two attempts is
 `409 policy_conflict`, after two store calls, with the other change kept and
 no audit row.
+`policy_unreadable` writes records straight to the stub store as a later
+release would (`PolicyStore.write/2`): a tenant whose record holds a limit and
+a suspension beside a key this release does not know is answered `409
+policy_unreadable` on all four of its single writes, with the store's record
+byte-identical, no audit row and no store call, and both nodes still answer
+its hooks `403`; a bulk write with it among three tenants is `409` and writes
+none, without it `200`, and a `PUT` for another tenant is `200`. A record that
+is not a JSON object is refused the same way, and so is a suspension with a
+key the release does not know (`until`), which is still enforced and keeps
+the key. With the node's mirror held behind, a write whose conflict answers
+such a record ends in `409 policy_unreadable` after one store call. Once the
+record is rewritten without the unknown key the same `PUT` is `200`, and the
+erase of two marked tenants completes and leaves nothing of them in the
+store.
 `policy_reconcile` leaves a fleet suspension write's audit row pending, as a
 writer killed between the store's answer and the row's finish would, and
 restarts the node: a suspension the store took is settled `ok` and announced

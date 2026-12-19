@@ -289,6 +289,11 @@ any node: one made against a copy another node has changed since is made
 again over that change, once, and is `409 policy_conflict`, changing nothing,
 only when the tenant changed again meanwhile, so a control plane that spreads
 a tenant's writes over the nodes repeats a `409` rather than losing a change.
+A node that cannot read a tenant's stored record whole answers its writes
+`409 policy_unreadable` instead, which repeating against that node does not
+fix: upgrade every node before a release that adds a part to the record
+writes it, or send those tenants' writes to upgraded nodes until then
+([Fleet scope](configuration.md#fleet-scope)).
 
 ![A load balancer lands each hook on one of N all-role nodes; each node fsyncs to its own store and volume, publishes to the shared broker after the commit, archives under its own prefix in one bucket, optionally shares routes, sources and fleet limits through Redis, and workers redeem claims at one gateway.](diagrams/fleet.png)
 

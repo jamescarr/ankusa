@@ -251,6 +251,32 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 
 ### Changed
 
+- **A node refuses to write a tenant whose fleet record it cannot read whole:
+  `409 policy_unreadable`** (ADR 0007 §10). Under `rate_limits.overrides:
+  :fleet` a node applied the parts of a stored record it could take, kept its
+  own copy of the rest, and its next write of the tenant put that copy back
+  over the record: a suspension it could not parse was dropped by a limit
+  write, a suspension with a key it did not know was re-encoded without it, a
+  limit it could not parse was replaced by its own stale one, and a record
+  that was not a JSON object was overwritten. Such a record (a limit it
+  cannot parse or hold, a suspension it cannot parse or with a key other than
+  `mode`, `reason`, `since` and `revision`, a key other than `limit` and
+  `suspension`, or not a JSON object) now marks the tenant on that node, in
+  memory, at the record's version; the node still enforces what it can take.
+  A write for a marked tenant (`put_override/4`, `delete_override/3`,
+  `put_overrides/3`, `Ankusa.Tenant.Suspension.put/4` and `delete/3`, alone
+  or in a bulk write) is `{:error, {:unreadable, tenants}}` before the store
+  is called, with nothing written and no audit row, and the admin API answers
+  `409 {"error": "policy_unreadable", "tenants": [...], "message": ...}`:
+  send the write to a node that can read the record, or upgrade or
+  reconfigure this one; repeating it against the same node cannot succeed. A
+  later record of the tenant that the node reads whole (a rewrite, a delete)
+  clears the mark, and a restart finds the same marks. A `wal.type: none`
+  node now refuses writes for a tenant whose stored limit has a quota with
+  `on_exceed: quarantine`, where it used to take the quota out of the record.
+  A tenant's erase is not refused: `delete_override/3` and `Suspension.delete/3`
+  take `overwrite_unreadable: true`, which only the erase passes, and the
+  erase drops the mark. `rate_limits.overrides: :node` is unchanged.
 - **A fleet policy write against a stale copy is retried once over the other
   node's change** (ADR 0007 §10). Under `rate_limits.overrides: :fleet` a
   write that the fleet store refuses because another node changed one of its

@@ -351,6 +351,9 @@ export interface paths {
          *     changes since this node read them, the whole write is made again over
          *     those changes, once, and when they changed again meanwhile it is
          *     `409 policy_conflict` naming them, and none of the tenants is written.
+         *     When this node cannot read the stored record of any tenant it changes
+         *     whole, it is `409 policy_unreadable` naming those tenants, before the
+         *     store is called, and none of the tenants is written.
          */
         put: operations["putRateLimits"];
         post?: never;
@@ -389,7 +392,9 @@ export interface paths {
          *     first; when another node changed the tenant since this node read it,
          *     it is made again over that change, once (`200` with no audit row when
          *     that change already is this limit), and is `409 policy_conflict` when
-         *     the tenant changed again meanwhile.
+         *     the tenant changed again meanwhile. It is `409 policy_unreadable`, with
+         *     nothing written, when this node cannot read the tenant's stored record
+         *     whole.
          */
         put: operations["putTenantRateLimit"];
         post?: never;
@@ -401,7 +406,8 @@ export interface paths {
          *     where a delete another node's change got in ahead of is made again over
          *     that change, once (`404` when that change already removed the
          *     override), and is `409 policy_conflict` when the tenant changed again
-         *     meanwhile.
+         *     meanwhile. It is `409 policy_unreadable`, with nothing written, when
+         *     this node cannot read the tenant's stored record whole.
          */
         delete: operations["deleteTenantRateLimit"];
         options?: never;
@@ -541,7 +547,9 @@ export interface paths {
          *     unless `rate_limits.overrides: fleet`, where it is written to the fleet
          *     store first; when another node changed the tenant since this node read
          *     it, it is made again over that change, once, and is
-         *     `409 policy_conflict` when the tenant changed again meanwhile.
+         *     `409 policy_conflict` when the tenant changed again meanwhile. It is
+         *     `409 policy_unreadable`, with nothing written, when this node cannot
+         *     read the tenant's stored record whole.
          */
         put: operations["suspendTenant"];
         post?: never;
@@ -554,7 +562,9 @@ export interface paths {
          *     `tenant:*`. Under `rate_limits.overrides: fleet` a lift another node's
          *     change got in ahead of is made again over that change, once (`404`
          *     when that change already lifted it), and is `409 policy_conflict` when
-         *     the tenant changed again meanwhile.
+         *     the tenant changed again meanwhile. It is `409 policy_unreadable`, with
+         *     nothing written, when this node cannot read the tenant's stored record
+         *     whole.
          */
         delete: operations["resumeTenant"];
         options?: never;
@@ -1693,18 +1703,18 @@ export interface components {
         /** @description The error shape every endpoint answers with, on every listener. */
         Error: {
             /** @enum {string} */
-            error: "not_found" | "invalid_filter" | "role_not_enabled" | "invalid_route" | "duplicate_route" | "too_many_routes" | "invalid_query" | "invalid_ip_rules" | "invalid_request" | "invalid_body" | "invalid_tenant" | "invalid_rate_limit" | "rate_limit_not_found" | "no_quota" | "store_unavailable" | "audit_backlog" | "policy_conflict" | "wal_disabled" | "unauthenticated" | "forbidden";
+            error: "not_found" | "invalid_filter" | "role_not_enabled" | "invalid_route" | "duplicate_route" | "too_many_routes" | "invalid_query" | "invalid_ip_rules" | "invalid_request" | "invalid_body" | "invalid_tenant" | "invalid_rate_limit" | "rate_limit_not_found" | "no_quota" | "store_unavailable" | "audit_backlog" | "policy_conflict" | "policy_unreadable" | "wal_disabled" | "unauthenticated" | "forbidden";
             /**
              * @description The offending field: on `invalid_filter` the parameter or `body`; on
              *     the route errors the route field (`path`, `ip_rules`, …), the
              *     parameter (`enabled`, `limit`), or the dry-run field.
              */
             field?: string;
-            /** @description Human-readable reason, on the `invalid_*` codes that carry one, and on `policy_conflict`. */
+            /** @description Human-readable reason, on the `invalid_*` codes that carry one, and on `policy_conflict` and `policy_unreadable`. */
             message?: string;
             /** @description Present on an `invalid_rate_limit` of `PUT /v1/rate-limits` that one tenant's entry caused; the tenant whose limit was refused. */
             tenant?: string;
-            /** @description Present on `policy_conflict`; the tenants another node changed since this node read them, sorted. */
+            /** @description Present on `policy_conflict`, the tenants another node changed since this node read them, and on `policy_unreadable`, the tenants whose stored records this node cannot read whole; sorted. */
             tenants?: string[];
             /** @description Present on `role_not_enabled`; the role this node does not run. */
             role?: string;
@@ -1756,7 +1766,7 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description `409`. `role_not_enabled`: this node does not run the role the route needs; ask another node. `policy_conflict` (`rate_limits.overrides: fleet` only): another node changed the tenants in `tenants` since this node read them, and changed them again while this node made the write once more over that change, so the fleet store refused the write twice and nothing changed on any node, with no audit row. Safe to repeat: read the tenants again (this node has another node's change about a second after it was made) and repeat the write. */
+        /** @description `409`. `role_not_enabled`: this node does not run the role the route needs; ask another node. `policy_conflict` (`rate_limits.overrides: fleet` only): another node changed the tenants in `tenants` since this node read them, and changed them again while this node made the write once more over that change, so the fleet store refused the write twice and nothing changed on any node, with no audit row. Safe to repeat: read the tenants again (this node has another node's change about a second after it was made) and repeat the write. `policy_unreadable` (`rate_limits.overrides: fleet` only): this node cannot read the stored records of the tenants in `tenants` whole (a later release wrote a part of them, or they hold a quota with `on_exceed: quarantine` that a `wal.type: none` node cannot), and a write from its copy would drop what it could not read, so nothing was written and no audit row either. Do not repeat it against this node, where it cannot succeed: send the write to a node that can read the records (a later release, or one whose `wal.type` is `disk` or `dual`), or upgrade or reconfigure this node. */
         PolicyWriteConflict: {
             headers: {
                 [name: string]: unknown;

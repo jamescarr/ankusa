@@ -70,13 +70,15 @@ defmodule Ankusa.Tenant.Suspension do
   Under `rate_limits.overrides: :fleet`, a write another node's change to the
   tenant got in ahead of is made again over that change, once;
   `{:error, {:conflict, [tenant]}}` when the tenant changed again meanwhile:
-  nothing changed (`Ankusa.Edge.RateLimiter`, "Overrides in a fleet").
+  nothing changed. `{:error, {:unreadable, [tenant]}}` when this node cannot
+  read the tenant's stored record whole: nothing changed, and the same call on
+  this node cannot succeed (`Ankusa.Edge.RateLimiter`, "Overrides in a fleet").
   """
   @spec put(atom(), term(), term(), keyword()) ::
           {:ok, t()}
           | {:error, :invalid, String.t()}
           | {:error, :store_unavailable | :audit_backlog}
-          | {:error, {:conflict, [String.t()]}}
+          | {:error, {:conflict | :unreadable, [String.t()]}}
   def put(instance, tenant, attrs, opts \\ []) do
     if Ankusa.ClaimCheck.Ref.valid_tenant?(tenant) do
       with {:ok, parsed} <- parse(attrs, Ankusa.config(instance).wal) do
@@ -92,17 +94,20 @@ defmodule Ankusa.Tenant.Suspension do
 
   @doc """
   Lift `tenant`'s suspension. `{:error, :not_found}` when it is not suspended.
-  Under `rate_limits.overrides: :fleet`, `{:error, {:conflict, [tenant]}}` as
-  `put/4` answers it. Options: `audit:`.
+  Under `rate_limits.overrides: :fleet`, `{:error, {:conflict, [tenant]}}` and
+  `{:error, {:unreadable, [tenant]}}` as `put/4` answers them. Options:
+  `audit:`; `overwrite_unreadable: true`, which only a tenant's erase passes,
+  writes the tenant even when this node cannot read its stored record whole
+  (the erase removes that record next).
   """
   @spec delete(atom(), term(), keyword()) ::
           :ok
           | {:error, :not_found | :store_unavailable | :audit_backlog}
-          | {:error, {:conflict, [String.t()]}}
+          | {:error, {:conflict | :unreadable, [String.t()]}}
   def delete(instance, tenant, opts \\ []) do
     GenServer.call(
       Ankusa.via(instance, :rate_limiter),
-      {:resume, tenant, Context.from_opts(opts)}
+      {:resume, tenant, Context.from_opts(opts), Keyword.get(opts, :overwrite_unreadable, false)}
     )
   end
 
@@ -207,6 +212,12 @@ defmodule Ankusa.Tenant.Suspension do
       "since" => since |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()
     }
   end
+
+  @doc false
+  # The keys `to_stored/1` writes: a stored suspension with any other is one a
+  # write of this node's copy would drop a key of (ADR 0007 §10).
+  @spec stored_keys() :: [String.t()]
+  def stored_keys, do: ["mode", "reason", "since", "revision"]
 
   @doc false
   # The `p:` row's `suspension` key read back: `{:error, why}` for a value this
