@@ -988,6 +988,9 @@ defmodule Ankusa.Admin.Router do
           {:error, {:conflict, tenants}} ->
             policy_conflict(conn, tenants)
 
+          {:error, {:unreadable, tenants}} ->
+            policy_unreadable(conn, tenants)
+
           {:error, :store_unavailable} ->
             send_json(conn, 503, %{error: "store_unavailable"})
         end
@@ -1004,11 +1007,29 @@ defmodule Ankusa.Admin.Router do
         {:error, :not_found} -> send_json(conn, 404, %{error: "not_suspended"})
         {:error, :audit_backlog} -> audit_backlog(conn)
         {:error, {:conflict, tenants}} -> policy_conflict(conn, tenants)
+        {:error, {:unreadable, tenants}} -> policy_unreadable(conn, tenants)
         {:error, :store_unavailable} -> send_json(conn, 503, %{error: "store_unavailable"})
       end
     else
       invalid_tenant(conn)
     end
+  end
+
+  # Under `rate_limits.overrides: :fleet`: this node cannot read these tenants'
+  # stored records whole (a later release wrote a part of them, or they hold a
+  # quota its `wal.type` cannot), so a write from its copy would drop what it
+  # could not read, and nothing was written (ADR 0007 §10). Not to be repeated
+  # against this node: unlike `policy_conflict`, the same call here cannot
+  # succeed.
+  defp policy_unreadable(conn, tenants) do
+    send_json(conn, 409, %{
+      error: "policy_unreadable",
+      tenants: Enum.sort(tenants),
+      message:
+        "this node cannot hold these tenants' stored records (a later release wrote " <>
+          "them, or they hold a quota this node's wal.type cannot); send the write to a " <>
+          "node that can, or upgrade or reconfigure this node"
+    })
   end
 
   # Under `rate_limits.overrides: :fleet`: another node changed these tenants
@@ -1121,6 +1142,9 @@ defmodule Ankusa.Admin.Router do
           {:error, {:conflict, conflicting}} ->
             policy_conflict(conn, conflicting)
 
+          {:error, {:unreadable, unreadable}} ->
+            policy_unreadable(conn, unreadable)
+
           {:error, :store_unavailable} ->
             send_json(conn, 503, %{error: "store_unavailable"})
         end
@@ -1151,6 +1175,7 @@ defmodule Ankusa.Admin.Router do
           {:ok, limit} -> send_json(conn, 200, rate_limit_entry(tenant, {limit, :override}))
           {:error, :invalid, message} -> invalid_rate_limit(conn, message)
           {:error, {:conflict, tenants}} -> policy_conflict(conn, tenants)
+          {:error, {:unreadable, tenants}} -> policy_unreadable(conn, tenants)
           {:error, :store_unavailable} -> send_json(conn, 503, %{error: "store_unavailable"})
         end
       end)
@@ -1166,6 +1191,7 @@ defmodule Ankusa.Admin.Router do
         :ok -> Plug.Conn.send_resp(conn, 204, "")
         {:error, :not_found} -> send_json(conn, 404, %{error: "rate_limit_not_found"})
         {:error, {:conflict, tenants}} -> policy_conflict(conn, tenants)
+        {:error, {:unreadable, tenants}} -> policy_unreadable(conn, tenants)
         {:error, :store_unavailable} -> send_json(conn, 503, %{error: "store_unavailable"})
       end
     else

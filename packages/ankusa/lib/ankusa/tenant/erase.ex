@@ -88,7 +88,10 @@ defmodule Ankusa.Tenant.Erase do
 
     override =
       if limiter? do
-        case RateLimiter.delete_override(instance, tenant, audit: context) do
+        case RateLimiter.delete_override(instance, tenant,
+               audit: context,
+               overwrite_unreadable: true
+             ) do
           :ok -> {:ok, 1}
           {:error, :not_found} -> {:ok, 0}
           {:error, reason} -> {:error, reason}
@@ -109,7 +112,9 @@ defmodule Ankusa.Tenant.Erase do
     # the override and the suspension were deleted through the fleet store, and
     # its record of the tenant goes too (`PolicySync.forget/2`), so no node
     # mirrors it again; only where the limiter runs, which is where the store
-    # does.
+    # does. The record goes whole, so what this node could not read of it is
+    # not kept by these deletes either: they are not refused, and the tenant's
+    # mark goes with the record (ADR 0007 §10).
     with {:ok, n} <- override,
          :ok <- lift_suspension(instance, tenant, context, limiter?),
          :ok <- Quota.forget(instance, tenant),
@@ -312,14 +317,18 @@ defmodule Ankusa.Tenant.Erase do
   # ── rate limit ─────────────────────────────────────────────────────────────
 
   defp forget_policy(_instance, _tenant, false), do: :ok
-  defp forget_policy(instance, tenant, true), do: PolicySync.forget(instance, tenant)
+
+  defp forget_policy(instance, tenant, true) do
+    with :ok <- PolicySync.forget(instance, tenant),
+         do: RateLimiter.forget_unreadable(instance, tenant)
+  end
 
   # A suspension is lifted like any other (its own `tenant.resume` row), so the
   # limiter's table forgets it before the `p:` row goes.
   defp lift_suspension(_instance, _tenant, _context, false), do: :ok
 
   defp lift_suspension(instance, tenant, context, true) do
-    case Suspension.delete(instance, tenant, audit: context) do
+    case Suspension.delete(instance, tenant, audit: context, overwrite_unreadable: true) do
       :ok -> :ok
       {:error, :not_found} -> :ok
       {:error, reason} -> {:error, reason}

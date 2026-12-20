@@ -164,6 +164,28 @@ defmodule Ankusa.Edge.RateLimiter do
   node, no audit row, and a warning logged; read the tenants again and repeat
   it. A bulk write is all or nothing, its retry too. A node whose mirror is
   not loaded writes nothing: `{:error, :store_unavailable}`.
+
+  A node writes only what it has read whole. A record it reads from the store
+  (a page of the changes, the boot load, or a conflict's answer) that has a
+  part it cannot take marks the tenant *unreadable* here: a limit it cannot
+  parse or that its configuration cannot hold (`quota.on_exceed: quarantine`
+  on `wal: :none`), a suspension it cannot parse or that carries a key other
+  than `mode`, `reason`, `since` and `revision`, a key other than `limit` and
+  `suspension`, or a record that is not a JSON object. It applies the parts it
+  can, as before, so what it enforces does not change, but a write for a
+  marked tenant (any of the five, alone or in a bulk write) is refused before
+  the store is called: `{:error, {:unreadable, tenants}}` (sorted; `409
+  policy_unreadable` on the admin API), with nothing written, no audit row and
+  no retry, because the same call on this node cannot succeed. A write that
+  changes nothing here answers as unchanged, as before. The mark is held in
+  memory at the version of the record that set it: a later read of the tenant
+  at that version or above that takes whole (a rewritten record, a deleted
+  one) clears it, a read below it changes nothing, and a record skipped as
+  older than this node's own write neither sets nor clears it. The boot load
+  reads every record, so a restart finds the same marks. A tenant's erase
+  deletes the record whole: its `delete_override/3` and
+  `Ankusa.Tenant.Suspension.delete/3` pass `overwrite_unreadable: true`, and
+  it drops the mark (ADR 0007 §10).
   """
 
   use GenServer
@@ -367,7 +389,10 @@ defmodule Ankusa.Edge.RateLimiter do
            timer: timer,
            revision: revision,
            policy: policy_store(config),
-           recent: %{}
+           recent: %{},
+           # `%{tenant => version}`: the tenants whose fleet record this node
+           # cannot read whole, at the version that set each (ADR 0007 §10).
+           unreadable: %{}
          }}
 
       {:error, reason} ->
@@ -1350,13 +1375,15 @@ defmodule Ankusa.Edge.RateLimiter do
   Under `rate_limits.overrides: :fleet`, a write another node's change to the
   tenant got in ahead of is made again over that change, once;
   `{:error, {:conflict, [tenant]}}` when the tenant changed again meanwhile:
-  nothing changed (see "Overrides in a fleet").
+  nothing changed. `{:error, {:unreadable, [tenant]}}` when this node cannot
+  read the tenant's stored record whole: nothing changed, and the same call on
+  this node cannot succeed (see "Overrides in a fleet").
   """
   @spec put_override(atom(), term(), term(), keyword()) ::
           {:ok, limit()}
           | {:error, :invalid, String.t()}
           | {:error, :store_unavailable}
-          | {:error, {:conflict, [String.t()]}}
+          | {:error, {:conflict | :unreadable, [String.t()]}}
   def put_override(instance, tenant_id, attrs, opts \\ []) do
     if Ankusa.ClaimCheck.Ref.valid_tenant?(tenant_id) do
       config = Ankusa.config(instance)
@@ -1382,19 +1409,23 @@ defmodule Ankusa.Edge.RateLimiter do
 
   @doc """
   Remove `tenant_id`'s runtime override, so the config's limit applies again.
-  Resets the buckets too, for the same reason a `put` does. Options: `audit:`.
-  Under `rate_limits.overrides: :fleet`, `{:error, {:conflict, [tenant]}}` as
-  `put_override/4` answers it.
+  Resets the buckets too, for the same reason a `put` does. Options: `audit:`;
+  `overwrite_unreadable: true`, which only a tenant's erase passes, writes the
+  tenant even when this node cannot read its stored record whole (the erase
+  removes that record next). Under `rate_limits.overrides: :fleet`,
+  `{:error, {:conflict, [tenant]}}` and `{:error, {:unreadable, [tenant]}}` as
+  `put_override/4` answers them.
   """
   @spec delete_override(atom(), term(), keyword()) ::
           :ok
           | {:error, :not_found}
           | {:error, :store_unavailable}
-          | {:error, {:conflict, [String.t()]}}
+          | {:error, {:conflict | :unreadable, [String.t()]}}
   def delete_override(instance, tenant_id, opts \\ []) do
     GenServer.call(
       Ankusa.via(instance, :rate_limiter),
-      {:delete, tenant_id, Context.from_opts(opts)}
+      {:delete, tenant_id, Context.from_opts(opts),
+       Keyword.get(opts, :overwrite_unreadable, false)}
     )
   end
 
@@ -1417,14 +1448,16 @@ defmodule Ankusa.Edge.RateLimiter do
   since this node read them, the whole call is made again over those changes,
   once, and when they changed again meanwhile it is
   `{:error, {:conflict, tenants}}` (those tenants, sorted) and none of them is
-  written.
+  written. When this node cannot read the stored record of any tenant it
+  changes whole, it is `{:error, {:unreadable, tenants}}` (those tenants,
+  sorted), before the store is called, and none of them is written.
   """
   @spec put_overrides(atom(), [{term(), term()}], keyword()) ::
           {:ok,
            %{put: non_neg_integer(), deleted: non_neg_integer(), unchanged: non_neg_integer()}}
           | {:error, :invalid, String.t() | nil, String.t()}
           | {:error, :store_unavailable | :audit_backlog}
-          | {:error, {:conflict, [String.t()]}}
+          | {:error, {:conflict | :unreadable, [String.t()]}}
   def put_overrides(instance, entries, opts \\ []) when is_list(entries) do
     if length(entries) > @max_bulk do
       {:error, :invalid, nil, "at most #{@max_bulk} tenants per call"}
@@ -1497,9 +1530,13 @@ defmodule Ankusa.Edge.RateLimiter do
   end
 
   def handle_call({:apply_remote, entries}, _from, state) do
-    apply_records(state, entries)
-    {:reply, :ok, state}
+    {:reply, :ok, apply_records(state, entries)}
   end
+
+  def handle_call(:unreadable, _from, state), do: {:reply, state.unreadable, state}
+
+  def handle_call({:forget_unreadable, tenant}, _from, state),
+    do: {:reply, :ok, %{state | unreadable: Map.delete(state.unreadable, tenant)}}
 
   defp write({:put, tenant_id, limit, context}, state) do
     case override(state.instance, tenant_id) do
@@ -1526,6 +1563,9 @@ defmodule Ankusa.Edge.RateLimiter do
           {:conflict, _tenants, _state} = conflict ->
             conflict
 
+          {:error, {:unreadable, _tenants}} = refused ->
+            {:reply, refused, state}
+
           {:error, reason} ->
             Logger.error("[ankusa] could not persist rate limits: #{inspect(reason)}")
             {:reply, {:error, :store_unavailable}, state}
@@ -1533,7 +1573,7 @@ defmodule Ankusa.Edge.RateLimiter do
     end
   end
 
-  defp write({:delete, tenant_id, context}, state) do
+  defp write({:delete, tenant_id, context, overwrite?}, state) do
     case override(state.instance, tenant_id) do
       nil ->
         {:reply, {:error, :not_found}, state}
@@ -1547,13 +1587,16 @@ defmodule Ankusa.Edge.RateLimiter do
           detail: limit_detail(current)
         }
 
-        case write_overrides(state, context, attrs, [{tenant_id, nil}]) do
+        case write_overrides(state, context, attrs, [{tenant_id, nil}], overwrite?) do
           {:ok, state} ->
             reset_buckets(state.instance, tenant_id)
             {:reply, :ok, state}
 
           {:conflict, _tenants, _state} = conflict ->
             conflict
+
+          {:error, {:unreadable, _tenants}} = refused ->
+            {:reply, refused, state}
 
           {:error, reason} ->
             Logger.error("[ankusa] could not persist rate limits: #{inspect(reason)}")
@@ -1590,6 +1633,9 @@ defmodule Ankusa.Edge.RateLimiter do
       {:error, :audit_backlog} = refused ->
         {:reply, refused, state}
 
+      {:error, {:unreadable, _tenants}} = refused ->
+        {:reply, refused, state}
+
       {:conflict, _tenants, _state} = conflict ->
         conflict
 
@@ -1613,7 +1659,8 @@ defmodule Ankusa.Edge.RateLimiter do
     end
   end
 
-  defp write({:resume, tenant_id, context}, %{policy: store} = state) when store != nil do
+  defp write({:resume, tenant_id, context, overwrite?}, %{policy: store} = state)
+       when store != nil do
     %{instance: instance} = state
 
     case Suspension.get(instance, tenant_id) do
@@ -1637,7 +1684,7 @@ defmodule Ankusa.Edge.RateLimiter do
 
         changes = [{tenant_id, override(instance, tenant_id), nil}]
 
-        case fleet_commit(state, context, attrs, changes, finish) do
+        case fleet_commit(state, context, attrs, changes, finish, overwrite?) do
           {:ok, state, [version]} ->
             {:reply, :ok, %{state | revision: max(state.revision, version)}}
 
@@ -1650,7 +1697,7 @@ defmodule Ankusa.Edge.RateLimiter do
     end
   end
 
-  defp write({:resume, tenant_id, context}, state) do
+  defp write({:resume, tenant_id, context, _overwrite?}, state) do
     %{instance: instance} = state
 
     case Suspension.get(instance, tenant_id) do
@@ -1803,8 +1850,11 @@ defmodule Ankusa.Edge.RateLimiter do
 
   # `changes` is `[{tenant, limit | nil}]`: the overrides after the write, each
   # tenant's suspension unchanged. On this node: the rows and the audit row in
-  # one synced batch, then the tables. In a fleet: `fleet_commit/5`.
-  defp write_overrides(%{policy: nil, instance: instance} = state, context, attrs, changes) do
+  # one synced batch, then the tables. In a fleet: `fleet_commit/6`, which
+  # `overwrite?` (an erase's) lets write a tenant this node cannot read whole.
+  defp write_overrides(state, context, attrs, changes, overwrite? \\ false)
+
+  defp write_overrides(%{policy: nil, instance: instance} = state, context, attrs, changes, _) do
     ops = Enum.flat_map(changes, fn {tenant, limit} -> override_ops(instance, tenant, limit) end)
 
     with :ok <- Audit.commit(instance, context, attrs, ops) do
@@ -1817,14 +1867,14 @@ defmodule Ankusa.Edge.RateLimiter do
     end
   end
 
-  defp write_overrides(%{instance: instance} = state, context, attrs, changes) do
+  defp write_overrides(%{instance: instance} = state, context, attrs, changes, overwrite?) do
     changes =
       for {tenant, limit} <- changes, do: {tenant, limit, Suspension.get(instance, tenant)}
 
+    finish = fn _applied, _versions -> %{result: "ok"} end
+
     with {:ok, state, _versions} <-
-           fleet_commit(state, context, attrs, changes, fn _applied, _versions ->
-             %{result: "ok"}
-           end) do
+           fleet_commit(state, context, attrs, changes, finish, overwrite?) do
       {:ok, state}
     end
   end
@@ -1847,28 +1897,55 @@ defmodule Ankusa.Edge.RateLimiter do
   # (`apply_conflict/2`), and the answer is `{:conflict, tenants, state}`, for
   # `handle_call/3` to run the request again over them. A node whose mirror is
   # not loaded cannot say what its copy is current to, and writes nothing.
-  defp fleet_commit(state, context, attrs, changes, finish) do
+  #
+  # A tenant whose stored record this node could not read whole (its mark in
+  # `unreadable`) would lose what it could not read to this write, which is
+  # made from this node's copy: the write is `{:error, {:unreadable, tenants}}`
+  # before the store is called, and leaves no row. Only an erase passes
+  # `overwrite?`: it removes the record whole next.
+  defp fleet_commit(state, context, attrs, changes, finish, overwrite? \\ false) do
     %{instance: instance, policy: store} = state
 
-    case PolicySync.version(instance) do
-      {:ok, mirror} ->
-        entries =
-          for {tenant, limit, suspension} <- changes,
-              do: {tenant, record_json(limit, suspension), expected(state, tenant, mirror)}
+    with {:ok, mirror} <- mirror_version(instance),
+         :ok <- readable(state, changes, overwrite?) do
+      entries =
+        for {tenant, limit, suspension} <- changes,
+            do: {tenant, record_json(limit, suspension), expected(state, tenant, mirror)}
 
-        instance
-        |> Audit.record(context, attrs, fn ->
-          fleet_put(state, store, changes, entries, finish)
-        end)
-        |> remember(state, changes)
+      instance
+      |> Audit.record(context, attrs, fn ->
+        fleet_put(state, store, changes, entries, finish)
+      end)
+      |> remember(state, changes)
+    end
+  end
 
-      :error ->
+  defp mirror_version(instance) do
+    with :error <- PolicySync.version(instance) do
+      Logger.warning(
+        "[ankusa] refusing a policy write: this node has not loaded the fleet's " <>
+          "policy store, so it cannot say what its copy is current to"
+      )
+
+      {:error, :store_unavailable}
+    end
+  end
+
+  defp readable(_state, _changes, true), do: :ok
+
+  defp readable(%{unreadable: marks}, changes, false) do
+    case Enum.sort(for {tenant, _, _} <- changes, is_map_key(marks, tenant), do: tenant) do
+      [] ->
+        :ok
+
+      tenants ->
         Logger.warning(
-          "[ankusa] refusing a policy write: this node has not loaded the fleet's " <>
-            "policy store, so it cannot say what its copy is current to"
+          "[ankusa] refusing a policy write: this node cannot read the fleet's records " <>
+            "of #{Enum.join(tenants, ", ")} whole, and the write would drop what it " <>
+            "could not read; send it to a node that can"
         )
 
-        {:error, :store_unavailable}
+        {:error, {:unreadable, tenants}}
     end
   end
 
@@ -1928,12 +2005,13 @@ defmodule Ankusa.Edge.RateLimiter do
   end
 
   # The records a conflict answered, `[{tenant, json | nil, version}]`, made
-  # this node's as a read of the changes is (`apply_records/2`), and their
-  # versions remembered as this node's own writes are: the next write to the
-  # tenants is conditional on them (`expected/3`), and a page of changes read
-  # before them cannot put an older record back here (`superseded?/3`).
+  # this node's as a read of the changes is (`apply_records/2`, marks
+  # included), and their versions remembered as this node's own writes are:
+  # the next write to the tenants is conditional on them (`expected/3`), and a
+  # page of changes read before them cannot put an older record back here
+  # (`superseded?/3`).
   defp apply_conflict(state, conflicts) do
-    apply_records(state, conflicts)
+    state = apply_records(state, conflicts)
     now = System.monotonic_time(:millisecond)
 
     recent =
@@ -1974,18 +2052,29 @@ defmodule Ankusa.Edge.RateLimiter do
 
   defp suspension_json(suspension), do: Suspension.to_stored(suspension)
 
-  # A record read from the fleet store, as `{limit, suspension}` over what this
-  # node has now: a part this release cannot take (a key it does not know, a
-  # quota `wal: :none` cannot hold) is left as it is here, with a warning.
-  # `:error` for a record that is not a JSON object.
-  defp decode_record(_instance, _tenant, nil, _version, _config), do: {:ok, nil, nil}
+  # A record read from the fleet store, as `{limit, suspension, whole?}` over
+  # what this node has now: a part this release cannot take (a key it does not
+  # know, a quota `wal: :none` cannot hold) is left as it is here, with a
+  # warning. `whole?` is `false` when the record holds anything this node did
+  # not take (a part left as it is here, a suspension key `to_stored/1` does
+  # not write, a key beside `limit` and `suspension`): a write of the tenant
+  # from this node's copy would drop it (ADR 0007 §10). `:error` for a record
+  # that is not a JSON object.
+  defp decode_record(_instance, _tenant, nil, _version, _config), do: {:ok, nil, nil, true}
 
   defp decode_record(instance, tenant, json, version, config) do
     case JSON.decode(json) do
       {:ok, %{} = record} ->
-        limit = decode_limit(instance, tenant, Map.get(record, "limit"), config)
-        suspension = decode_suspension(instance, tenant, Map.get(record, "suspension"), version)
-        {:ok, limit, suspension}
+        {limit, limit_whole?} = decode_limit(instance, tenant, Map.get(record, "limit"), config)
+
+        {suspension, suspension_whole?} =
+          decode_suspension(instance, tenant, Map.get(record, "suspension"), version)
+
+        whole? =
+          limit_whole? and suspension_whole? and
+            known_keys?(tenant, "record", record, ["limit", "suspension"])
+
+        {:ok, limit, suspension, whole?}
 
       _other ->
         Logger.warning(
@@ -1996,12 +2085,12 @@ defmodule Ankusa.Edge.RateLimiter do
     end
   end
 
-  defp decode_limit(_instance, _tenant, nil, _config), do: nil
+  defp decode_limit(_instance, _tenant, nil, _config), do: {nil, true}
 
   defp decode_limit(instance, tenant, attrs, config) do
     with {:ok, limit} <- parse_limit(attrs, config.max_body_bytes),
          :ok <- node_allows(limit, config) do
-      limit
+      {limit, true}
     else
       {:error, :invalid, message} ->
         Logger.warning(
@@ -2009,18 +2098,18 @@ defmodule Ankusa.Edge.RateLimiter do
             "the fleet's cannot be applied here: #{message}"
         )
 
-        override(instance, tenant)
+        {override(instance, tenant), false}
     end
   end
 
-  defp decode_suspension(_instance, _tenant, nil, _version), do: nil
+  defp decode_suspension(_instance, _tenant, nil, _version), do: {nil, true}
 
   defp decode_suspension(instance, tenant, stored, version) do
     stored = if is_map(stored), do: Map.put_new(stored, "revision", version), else: stored
 
     case Suspension.from_stored(stored) do
       {:ok, suspension} ->
-        suspension
+        {suspension, known_keys?(tenant, "suspension", stored, Suspension.stored_keys())}
 
       {:error, why} ->
         Logger.warning(
@@ -2028,7 +2117,22 @@ defmodule Ankusa.Edge.RateLimiter do
             "the fleet's cannot be applied here: #{why}"
         )
 
-        Suspension.get(instance, tenant)
+        {Suspension.get(instance, tenant), false}
+    end
+  end
+
+  defp known_keys?(tenant, what, map, known) do
+    case Enum.sort(Map.keys(map) -- known) do
+      [] ->
+        true
+
+      unknown ->
+        Logger.warning(
+          "[ankusa] the fleet's #{what} for tenant #{inspect(tenant)} has keys this " <>
+            "node does not know (#{Enum.join(unknown, ", ")}): it refuses to write the tenant"
+        )
+
+        false
     end
   end
 
@@ -2080,6 +2184,20 @@ defmodule Ankusa.Edge.RateLimiter do
   end
 
   @doc false
+  # `%{tenant => version}`: the tenants whose fleet record this node cannot
+  # read whole, and the version of the record that marked each (see "Overrides
+  # in a fleet").
+  @spec unreadable(atom()) :: %{String.t() => pos_integer()}
+  def unreadable(instance),
+    do: GenServer.call(Ankusa.via(instance, :rate_limiter), :unreadable)
+
+  @doc false
+  # Drop `tenant`'s mark: its erase removed the record whole.
+  @spec forget_unreadable(atom(), String.t()) :: :ok
+  def forget_unreadable(instance, tenant),
+    do: GenServer.call(Ankusa.via(instance, :rate_limiter), {:forget_unreadable, tenant})
+
+  @doc false
   # Every tenant with an override or a suspension on this node, in name order:
   # what `Ankusa.Edge.PolicySync` offers a store it has not followed before.
   @spec policy_tenants(atom()) :: [String.t()]
@@ -2096,10 +2214,11 @@ defmodule Ankusa.Edge.RateLimiter do
     do: record_json(override(instance, tenant), Suspension.get(instance, tenant))
 
   # The fleet's records made this node's (`apply_remote/2`, and a conflict's
-  # answer): the tables and cache rows of the tenants they change, and the
-  # buckets of the ones whose limit changed.
+  # answer): the tables and cache rows of the tenants they change, the buckets
+  # of the ones whose limit changed, and the marks of the tenants this node
+  # cannot read whole. Returns the state with its marks.
   defp apply_records(%{instance: instance} = state, entries) do
-    changes = remote_changes(state, entries)
+    {changes, marks} = remote_changes(state, entries)
 
     mirror(
       instance,
@@ -2107,28 +2226,53 @@ defmodule Ankusa.Edge.RateLimiter do
     )
 
     for {tenant, _limit, _suspension, true} <- changes, do: reset_local_buckets(instance, tenant)
-    :ok
+    %{state | unreadable: marks}
   end
 
-  # What the tenants' records change here: `[{tenant, limit, suspension,
-  # limit_changed?}]`, without the ones this node already has or wrote later.
+  # What the tenants' records change here: `{[{tenant, limit, suspension,
+  # limit_changed?}], marks}`, without the ones this node already has or wrote
+  # later. Every record read that is not older than this node's own write sets
+  # or clears its tenant's mark (`mark/4`), whether it changes anything here or
+  # not.
   defp remote_changes(state, entries) do
-    %{instance: instance, recent: recent} = state
+    %{instance: instance, recent: recent, unreadable: marks} = state
     config = Ankusa.config(instance)
 
-    Enum.flat_map(entries, fn {tenant, json, version} ->
+    Enum.flat_map_reduce(entries, marks, fn {tenant, json, version}, marks ->
       with false <- superseded?(recent, tenant, version),
-           :ok <- remote_tenant(tenant),
-           {:ok, limit, suspension} <- decode_record(instance, tenant, json, version, config) do
-        current = override(instance, tenant)
+           :ok <- remote_tenant(tenant) do
+        case decode_record(instance, tenant, json, version, config) do
+          {:ok, limit, suspension, whole?} ->
+            {remote_change(instance, tenant, limit, suspension),
+             mark(marks, tenant, version, whole?)}
 
-        if limit == current and suspension == Suspension.get(instance, tenant),
-          do: [],
-          else: [{tenant, limit, suspension, limit != current}]
+          :error ->
+            {[], mark(marks, tenant, version, false)}
+        end
       else
-        _skipped -> []
+        _skipped -> {[], marks}
       end
     end)
+  end
+
+  defp remote_change(instance, tenant, limit, suspension) do
+    current = override(instance, tenant)
+
+    if limit == current and suspension == Suspension.get(instance, tenant),
+      do: [],
+      else: [{tenant, limit, suspension, limit != current}]
+  end
+
+  # A tenant's mark, `%{tenant => version}` (ADR 0007 §10): set by a record
+  # this node cannot read whole, cleared by one it can (a deleted tenant's
+  # `nil` included), and changed by neither when the record is older than the
+  # one that set it.
+  defp mark(marks, tenant, version, whole?) do
+    case marks do
+      %{^tenant => marked} when marked > version -> marks
+      _marks when whole? -> Map.delete(marks, tenant)
+      _marks -> Map.put(marks, tenant, version)
+    end
   end
 
   defp superseded?(recent, tenant, version) do

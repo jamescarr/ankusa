@@ -1285,8 +1285,18 @@ on the first, both requests in flight before either answers. No answer is a
 `5xx`; every suspension and every limit answered `200` is in force on both
 nodes within 2 s and in the store's record; a `409` is `policy_conflict`
 naming the tenant; and the first node's audit trail has one `rate_limit.put`
-row for each `200`. It runs `FLUSHDB` on the Redis it is given, so point
-`REDIS_URL` at one nothing else uses. It prints the race's tally (`race
+row for each `200`. Last, two records written straight to Redis as a later
+release would write them (UNR-1 of `ANKUSA_FLEET_POLICY_UNREADABLE_PLAN.md`),
+one with a top-level key this release does not know beside a suspension it can
+read, one whose suspension carries a key it does not know (`until`): once both
+nodes have read them, a `PUT …/rate-limit` for either on the first node is
+`409 policy_unreadable` naming the tenant and the record read back from Redis
+is byte-identical to the one written; both tenants' hooks are `403` on both
+nodes; a `PUT` for a third tenant is `200`; once the first record is rewritten
+without the unknown key and read, the same `PUT` is `200` and Redis holds the
+limit and the suspension; and the erase of the second tenant completes and
+leaves no key of it in Redis. It runs `FLUSHDB` on the Redis it is given, so
+point `REDIS_URL` at one nothing else uses. It prints the race's tally (`race
 fleet_policy: …`), then `PASS fleet_policy: …`, or `FAIL fleet_policy: <why>`
 and exits 1:
 
@@ -2092,6 +2102,20 @@ it does not lift the suspension; a bulk write with one stale tenant is `200`
 for all three; and a tenant changed again between the two attempts is
 `409 policy_conflict`, after two store calls, with the other change kept and
 no audit row.
+`policy_unreadable` writes records straight to the stub store as a later
+release would (`PolicyStore.write/2`): a tenant whose record holds a limit and
+a suspension beside a key this release does not know is answered `409
+policy_unreadable` on all four of its single writes, with the store's record
+byte-identical, no audit row and no store call, and both nodes still answer
+its hooks `403`; a bulk write with it among three tenants is `409` and writes
+none, without it `200`, and a `PUT` for another tenant is `200`. A record that
+is not a JSON object is refused the same way, and so is a suspension with a
+key the release does not know (`until`), which is still enforced and keeps
+the key. With the node's mirror held behind, a write whose conflict answers
+such a record ends in `409 policy_unreadable` after one store call. Once the
+record is rewritten without the unknown key the same `PUT` is `200`, and the
+erase of two marked tenants completes and leaves nothing of them in the
+store.
 `policy_reconcile` leaves a fleet suspension write's audit row pending, as a
 writer killed between the store's answer and the row's finish would, and
 restarts the node: a suspension the store took is settled `ok` and announced

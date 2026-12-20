@@ -8,6 +8,13 @@ this project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The generated admin types: `Error.error` gains `policy_unreadable` (under
+  `rate_limits.overrides: fleet`, the node cannot read the stored records of
+  the tenants in `tenants` whole and wrote nothing; send the write to another
+  node rather than repeat it), and the descriptions of `putRateLimits`,
+  `putTenantRateLimit`, `deleteTenantRateLimit`, `suspendTenant`,
+  `resumeTenant`, `PolicyWriteConflict`, `Error.message` and `Error.tenants`
+  name it.
 - The generated admin types: `Error.error` gains `policy_conflict` and
   `Error` gains `tenants` (the tenants another node changed, sorted); the
   `409` of `putRateLimits`, `putTenantRateLimit`, `deleteTenantRateLimit`,
