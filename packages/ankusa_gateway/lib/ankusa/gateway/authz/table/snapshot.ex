@@ -8,6 +8,12 @@ defmodule Ankusa.Gateway.Authz.Table.Snapshot do
   creates and the authorizer's decision reads; a tick whose version is
   unchanged rewrites `loaded_at_ms`, the table being as current as that check.
 
+  An unchanged version is trusted for `stale_after_ms` at most: the first tick
+  that finds the table built that long ago reads the rows again whatever
+  `version/2` says. A version that misses a change (a `max(updated_at)` that a
+  delete does not move, a view over tables it does not watch) therefore delays
+  that change by `stale_after_ms`, not for ever.
+
   A load that exceeds `max_rows` or `max_bytes`, has more than 1 % bad rows,
   or fails is discarded: the previous table keeps serving until the next
   tick. The previous generation is deleted one second after a new one is
@@ -107,7 +113,14 @@ defmodule Ankusa.Gateway.Authz.Table.Snapshot do
     send(self(), :load)
 
     {:ok,
-     %{state: state, started_ms: started_ms, last_version: :unknown, published: nil, markers: 0}}
+     %{
+       state: state,
+       started_ms: started_ms,
+       last_version: :unknown,
+       published: nil,
+       built_ms: nil,
+       markers: 0
+     }}
   end
 
   @impl true
@@ -161,7 +174,7 @@ defmodule Ankusa.Gateway.Authz.Table.Snapshot do
 
     case version(state.source, ctx) do
       {:ok, version} ->
-        if version == snapshot.last_version and snapshot.published != nil do
+        if unchanged?(snapshot, version, started_ms) do
           confirm(snapshot)
           emit(snapshot, started_ms, :unchanged)
           snapshot
@@ -176,6 +189,16 @@ defmodule Ankusa.Gateway.Authz.Table.Snapshot do
         emit(snapshot, started_ms, :error)
         snapshot
     end
+  end
+
+  # The version shortcut holds while the published table was built less than
+  # `stale_after_ms` ago. `built_ms` is the publish time, so a tick one
+  # `refresh_ms` after a build sees `refresh_ms` plus timer skew.
+  defp unchanged?(%{published: nil}, _version, _now_ms), do: false
+
+  defp unchanged?(snapshot, version, now_ms) do
+    version == snapshot.last_version and
+      now_ms - snapshot.built_ms < snapshot.state.stale_after_ms
   end
 
   defp version(%{module: module} = source, ctx) do
@@ -313,6 +336,7 @@ defmodule Ankusa.Gateway.Authz.Table.Snapshot do
           snapshot
           | last_version: version,
             published: {generation, tid},
+            built_ms: loaded_ms,
             markers: acc.markers
         }
     end
@@ -351,7 +375,8 @@ defmodule Ankusa.Gateway.Authz.Table.Snapshot do
   # An unchanged version says the published table is current as of this tick:
   # its `loaded_at_ms` restarts the `stale_after_ms` clock. Otherwise a table
   # whose rows hold still for longer than that would fail closed from a healthy
-  # source. The row is this process's own, written by `publish/5`; a missing row
+  # source. `unchanged?/3` bounds how often this can stand in for a load. The
+  # row is this process's own, written by `publish/5`; a missing row
   # (`false`) is a table being torn down, and nothing to do.
   defp confirm(%{state: state}) do
     _ =

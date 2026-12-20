@@ -995,7 +995,8 @@ gateway:
   #     # group, each tenant), the action or "*", the space or "*", and the key
   #     # or one of its ancestor directories; any deny wins, any allow allows,
   #     # no match abstains. `stale_after_ms` past its last load a snapshot
-  #     # fails closed (503 authz_unavailable).
+  #     # fails closed (503 authz_unavailable), and a source whose version stays
+  #     # the same is read again every `stale_after_ms` regardless.
   #     teamie:
   #       type: table
   #       mode: snapshot               # snapshot | lookup

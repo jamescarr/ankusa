@@ -30,7 +30,7 @@ gateway:
           type: postgres
           url: postgres://permissions:${DB_PASSWORD}@db.internal:5432/permissions?sslmode=require
           query: SELECT * FROM gateway_permissions
-          version_query: SELECT max(updated_at) FROM role_bindings
+          version_query: SELECT version FROM gateway_permissions_version
     policies:
       documents:
         mode: first
@@ -43,7 +43,63 @@ gateway:
 
 `gateway_permissions` is a view the operator writes, one row per
 `(principal, action, space, prefix)`; see `Ankusa.Gateway.Authz.Table` for the
-row rules. `mode: lookup` instead sends one query per cache miss, with the
+row rules.
+
+`version_query` lets a refresh skip the load while its one value is the same as
+at the last load, so it has to change on every write to every table the view
+reads, deletes included. `max(updated_at)` does not: a deleted row, or a change
+to a table the view joins but the query does not name, leaves it where it was.
+A counter that a trigger bumps when the transaction commits does:
+
+```sql
+CREATE TABLE gateway_permissions_version (version bigint NOT NULL);
+INSERT INTO gateway_permissions_version VALUES (0);
+
+GRANT SELECT ON gateway_permissions_version TO permissions;  -- the gateway's role
+
+CREATE FUNCTION bump_gateway_permissions_version() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+BEGIN
+  -- once per transaction, however many rows and tables it wrote
+  IF current_setting('gateway.bumped', true) IS DISTINCT FROM 'on' THEN
+    UPDATE gateway_permissions_version SET version = version + 1;
+    PERFORM set_config('gateway.bumped', 'on', true);
+  END IF;
+  RETURN NULL;
+END $$;
+
+-- two per table the view reads (role_bindings, memberships, groups, ...):
+CREATE CONSTRAINT TRIGGER role_bindings_version
+  AFTER INSERT OR UPDATE OR DELETE ON role_bindings
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+  EXECUTE FUNCTION bump_gateway_permissions_version();
+
+CREATE TRIGGER role_bindings_truncate_version
+  AFTER TRUNCATE ON role_bindings
+  FOR EACH STATEMENT EXECUTE FUNCTION bump_gateway_permissions_version();
+```
+
+The constraint trigger is deferred, so it fires at commit and the counter's row
+lock is the last one a transaction takes. A statement-level trigger would take
+it after each statement's own rows and hold it to commit, and two transactions
+writing the same tables in different orders could then deadlock where they
+would not without it. The counter moves when the data does, never before, which
+is why it is a row and not a sequence (`nextval` is visible before the writer
+commits). A `TRUNCATE` cannot fire a constraint trigger, so it has its own
+statement-level one; it is rare, and the one write that locks the counter early.
+
+A trigger runs with the privileges of the role that writes: without
+`SECURITY DEFINER`, a writer that lacks `UPDATE` on the counter has its own
+write fail with `permission denied`. With it the function runs as its owner,
+the role that created it, which must own the counter or hold `UPDATE` on it.
+Writers to those tables queue on the counter's one row for the length of their
+commit, which suits a permissions schema and not a hot one.
+
+Whatever the query, an unchanged version is trusted for `stale_after_ms`
+(300 s by default) at most: the next refresh reads the rows again. Leave
+`version_query` out and every refresh reads them.
+
+`mode: lookup` instead sends one query per cache miss, with the
 caller's identities, the action, the space and the key as `$1..$4` (never as
 SQL text):
 

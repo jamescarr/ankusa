@@ -27,7 +27,13 @@ defmodule Ankusa.Gateway.Authz.Table do
       sits in the request path. A snapshot neither loaded nor confirmed
       unchanged within `stale_after_ms` fails closed (`{:error, {:unavailable,
       :stale_snapshot}}`) until a load succeeds or a tick finds the version
-      unchanged.
+      unchanged. An unchanged version is trusted for `stale_after_ms` at most:
+      the first tick past it reads the rows again, so a `version/2` that
+      misses a change (a delete a `max(updated_at)` does not see, a table the
+      view reads that it does not watch) delays it by `stale_after_ms`, not for
+      ever. A read that fails is not a confirmation: the table fails closed
+      `stale_after_ms` after its last one. (With `stale_after_ms` equal to
+      `refresh_ms`, every tick reads the rows.)
     * `:lookup` (`kind: :remote`) — every miss asks the source
       (`lookup_query`) through the authorizer's caller and decision cache, so
       freshness is bounded by `authz.cache`, not by a refresh. Use this for
@@ -52,7 +58,7 @@ defmodule Ankusa.Gateway.Authz.Table do
   | `refresh_ms` | `30000` | a snapshot's reload period |
   | `max_rows` | `1000000` | a larger load is refused and the previous table kept |
   | `max_bytes` | `268435456` | likewise, in ETS bytes |
-  | `stale_after_ms` | `300000` | a snapshot neither loaded nor confirmed unchanged within this is unavailable |
+  | `stale_after_ms` | `300000` | a snapshot neither loaded nor confirmed unchanged within this is unavailable; also the longest an unchanged `version/2` stands in for reading the rows |
 
   plus the common `:remote` options (`Ankusa.Gateway.Authz.Remote`), used by
   `mode: :lookup`.
