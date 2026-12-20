@@ -14,7 +14,11 @@ defmodule Ankusa.Gateway.Postgres.Source do
               type: postgres
               url: postgres://permissions:${DB_PASSWORD}@db.internal:5432/permissions?sslmode=require
               query: SELECT * FROM gateway_permissions
-              version_query: SELECT max(updated_at) FROM role_bindings
+              version_query: SELECT version FROM gateway_permissions_version
+
+  `gateway_permissions_version` is a counter the operator's triggers bump on
+  every INSERT, UPDATE, DELETE and TRUNCATE of every table `query` reads; the
+  package README has the recipe.
 
   ## Options
 
