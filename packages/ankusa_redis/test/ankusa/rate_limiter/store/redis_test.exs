@@ -982,4 +982,36 @@ defmodule Ankusa.RateLimiter.Store.RedisTest do
       assert length(stored(node)) == 200
     end
   end
+
+  describe "restart" do
+    test "a store started while an old connection still holds its name waits for it to exit" do
+      config =
+        build_config(
+          instance: :"fleet_#{System.unique_integer([:positive])}",
+          fleet: %{store: {Ankusa.RateLimiter.Store.Redis, url: @url, pool_size: 2}}
+        )
+
+      Ankusa.put_config(config)
+      test = self()
+
+      # What a killed supervisor leaves behind: a connection that has not yet
+      # exited, still holding its name.
+      holder =
+        spawn(fn ->
+          {:ok, _owner} =
+            Registry.register(Ankusa.Registry, {config.instance, {:fleet_redis, 1}}, nil)
+
+          send(test, :holding)
+          Process.sleep(200)
+        end)
+
+      assert_receive :holding
+
+      start_supervised!({Ankusa.RateLimiter.Store.Redis, instance: config.instance})
+
+      refute Process.alive?(holder)
+      conn = Ankusa.whereis(config.instance, {:fleet_redis, 1})
+      assert is_pid(conn) and conn != holder
+    end
+  end
 end
