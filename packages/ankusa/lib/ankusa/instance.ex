@@ -443,6 +443,8 @@ defmodule Ankusa.Instance do
 
   defp storage_children(config, opts) do
     if Config.role?(config, :storage) do
+      warn_archive_unbounded(config)
+
       isolated(
         config,
         :storage,
@@ -451,6 +453,21 @@ defmodule Ankusa.Instance do
     else
       []
     end
+  end
+
+  # The archive on this node's own disk with no retention only grows: said once
+  # per start, under the condition `/ready`'s `archive` label reports.
+  defp warn_archive_unbounded(config) do
+    if Ankusa.Health.Check.Archive.applies?(config) and
+         Ankusa.Health.Check.Archive.run(config) != :ok do
+      Logger.warning(
+        "[ankusa] the archive is on this node's disk (storage.blob_store: LocalFS) and " <>
+          "archive.retention_days is not set: segments are kept until someone deletes them. " <>
+          "Set archive.retention_days, or archive to an object store."
+      )
+    end
+
+    :ok
   end
 
   # The claim sweeper: one per node, in the `:storage` subtree when the node has

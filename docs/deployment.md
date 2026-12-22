@@ -167,7 +167,7 @@ that applies to its config and listing each one's state:
 
 ```json
 {"status": "ready", "instance": "default", "store": "ok", "backlog": "failing",
- "reasons": {"backlog": "over_threshold"}}
+ "archive": "failing", "reasons": {"backlog": "over_threshold", "archive": "no_retention"}}
 ```
 
 A state is `ok`, `failing` or `draining`; `reasons` appears only while a check
@@ -185,6 +185,7 @@ store, no threshold set, another `wal` mode) has no key. The node answers `503`
 | `disk` | `node.min_free_bytes` is set | `below_floor` (the file system holding `data_dir` has fewer bytes free; the node drains before the store hits `ENOSPC`) or `unmeasured` (no `:os_mon`, or `df` took over 2 s) | yes |
 | `backlog` | `queue.max_oldest_due_ms` is set | `over_threshold`: the oldest due delivery has waited longer. A label, so a node that is behind stays in the load balancer and the alert (`ankusa_queue_oldest_due_age_seconds`) says so | no |
 | `backup` | `backup.enabled` and `backup.max_age_ms` | `stale`: the last successful backup is older than `max_age_ms` | only with `backup.require_fresh` |
+| `archive` | the `storage` role, archiving to the node's own disk (`storage.type: local`, the default) | `no_retention`: `archive.retention_days` is not set, so the archive keeps every segment and only grows ([storage](storage.md#the-archive-on-the-nodes-own-disk)); the node also warns once at boot. A label: set `archive.retention_days`, or archive to an object store | no |
 
 A node with none of these checks (a claim-check-only gateway: no store)
 is ready while it runs; the gateway's own `GET /ready` (on 4001, no

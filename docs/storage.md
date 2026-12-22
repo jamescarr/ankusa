@@ -354,6 +354,33 @@ unarchived hook`, `quarantine retention`, `catalogue retention`),
 `admin/audit_test.exs` (`outbox ceiling`), `admin/router_test.exs`
 (`DELETE /v1/dlq`, `audit_backlog`).
 
+#### The archive on the node's own disk
+
+The archive is the one thing in the table above with no ceiling. On a default
+install it is the node's own disk (`storage.blob_store: {Ankusa.BlobStore.LocalFS,
+[]}`, `segments/` under `data_dir`), and only `archive.retention_days` bounds it:
+it is `nil` by default, which keeps every segment until someone deletes it.
+The DLQ, the pen, the dedupe index and the audit trail are capped, so on such a
+node the archive is what only grows, and evicting dead letters frees nothing
+there. A node with the `:storage` role in that state says so twice:
+
+- once at boot, a warning: `[ankusa] the archive is on this node's disk
+  (storage.blob_store: LocalFS) and archive.retention_days is not set: segments
+  are kept until someone deletes them. Set archive.retention_days, or archive
+  to an object store.`
+- in every `GET /ready`, `"archive": "failing"` with reason `"no_retention"`
+  (`Ankusa.Health.Check.Archive`). A label, like `backlog`: the node stays
+  ready (`200`); the `disk` check (`node.min_free_bytes`) is what takes it out
+  of the load balancer before the volume fills.
+
+Set `archive.retention_days` and the label reads `"ok"`; archive to an object
+store (S3, GCS, Azure, OCI: a bucket lifecycle rule can bound it there) and the
+node has no `archive` key and no warning. A node without the `:storage` role
+writes no segments and has neither.
+
+Tests: `health_test.exs` (`archive, on the node's own disk`); the drill case
+`bench/tenant_drill/case_archive_label.exs`.
+
 #### Claim leases: a pack outlives its hook's last delivery
 
 Store format 6 added the claim leases (`?l`, one row per pack and hook, value

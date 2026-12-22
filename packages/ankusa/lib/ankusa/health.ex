@@ -9,7 +9,8 @@ defmodule Ankusa.Health do
   in the body:
 
       {"status": "ready", "instance": "default",
-       "store": "ok", "backlog": "failing", "reasons": {"backlog": "over_threshold"}}
+       "store": "ok", "backlog": "failing", "archive": "failing",
+       "reasons": {"backlog": "over_threshold", "archive": "no_retention"}}
 
   A check's state is `"ok"`, `"failing"` or `"draining"`. A check that does not
   apply to the node (no store, no threshold set, another `wal` mode) has no key.
@@ -27,6 +28,9 @@ defmodule Ankusa.Health do
     * `disk` (`listener.ready_min_free_bytes`): `"below_floor"` or `"unmeasured"`.
     * `backlog` (`queue.max_oldest_due_ms`): `"over_threshold"` or `"unavailable"`.
     * `backup` (`backup.max_age_ms`): `"stale"`.
+    * `archive` (the `:storage` role archiving to the node's own disk,
+      `storage.blob_store: LocalFS`): `"no_retention"`, while
+      `archive.retention_days` is not set and the archive only grows.
     * `drain` (only while the node is being stopped): `"shutting_down"`.
 
   A stop is announced first: `drain/1` adds a `drain` key (`"draining"`, reason
@@ -34,9 +38,10 @@ defmodule Ankusa.Health do
   listener closes (`Ankusa.Health.Check.Drain`). The answer is `503` with
   `status: "draining"` while it lasts, and `503` with `status: "unavailable"`
   when any other check that *gates* is not ok: `store`, `intake`, `sinks` and
-  `disk` always, `backup` with `backup.require_fresh`. `backlog` never does: it
-  is a label, so a node that is behind stays in the load balancer and the
-  alert, not the probe, says so. A node with none of these checks (one that
+  `disk` always, `backup` with `backup.require_fresh`. `backlog` and `archive`
+  never do: they are labels, so a node that is behind, or whose archive has no
+  retention, stays in the load balancer and the alert or the boot warning, not
+  the probe, says so. A node with none of these checks (one that
   runs only the claim-check gateway, `roles: []`, so no store) is ready while it
   runs.
   """
