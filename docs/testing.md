@@ -2167,6 +2167,15 @@ the edge router is `200` with `"status":"ready"`, `"archive":"failing"` and
 `archive: %{retention_days: 30}` the key is `"ok"` and nothing is logged; a node
 without the `:storage` role, and one archiving to another blob store
 (`Ankusa.Test.CountingBlobStore`), have no `archive` key and no warning.
+`dead_letter_message` boots no node: it calls `Ankusa.Sink.Message.encode/4`
+with a `ctx.dead_letter` and without one, and the first decodes to a
+`dead_letter` of exactly `attempts`, `dead_lettered_at`, `error_class`,
+`reason` and `sink` while the second has no such key and is otherwise the same
+message; a 5 000-byte reason arrives as 1 024. Then one
+`Ankusa.Sink.Http.deliver/3` to a Bandit listener the case starts on loopback,
+under an egress policy that admits `127.0.0.0/8` over plain http, carries the
+five `x-ankusa-dead-*` headers, and a reason holding a newline and non-ASCII
+characters arrives as printable ASCII.
 
 CI runs the gate as three jobs in `ci.yml` (a fourth, `bench-gateway`, has a scope
 output of its own: [below](#the-gateways-budgets-mise-run-benchgateway)), and

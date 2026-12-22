@@ -52,7 +52,11 @@ defmodule Ankusa.Sink.Http do
   `x-ankusa-tenant` are always added, plus `x-ankusa-verification-flagged: true`
   when a failed check was let through by `on_verify_failure: accept_flag` (treat
   that hook as unverified), `x-ankusa-dedupe-key` and `x-ankusa-replay-id` when
-  the hook carries them, `traceparent` (and `tracestate`) when it carries a
+  the hook carries them, on a dead letter (`ctx.dead_letter`, ADR 0009 §2)
+  `x-ankusa-dead-sink`, `x-ankusa-dead-error-class` (absent for a row with no
+  class), `x-ankusa-dead-reason` (bytes outside `0x20`–`0x7E` replaced by `?`,
+  then cut to 1 024 bytes), `x-ankusa-dead-attempts` and
+  `x-ankusa-dead-lettered-at` (milliseconds), `traceparent` (and `tracestate`) when it carries a
   trace context (`Ankusa.Trace`: the provider's own, or the ingest span's with an
   OpenTelemetry SDK; a provider's header is replaced, not forwarded beside it),
   and `webhook-id`/`webhook-timestamp`/`webhook-signature`
@@ -478,6 +482,7 @@ defmodule Ankusa.Sink.Http do
         replay_header(ctx[:replay_id]) ++
         ordering_header(ctx[:ordering_key]) ++
         event_type_header(env.event_type) ++
+        dead_letter_headers(ctx[:dead_letter]) ++
         trace_headers(env.trace) ++
         signature
 
@@ -636,6 +641,39 @@ defmodule Ankusa.Sink.Http do
     do: [{"x-ankusa-event-type", event_type}]
 
   defp event_type_header(_), do: []
+
+  @dead_reason_max_bytes 1024
+
+  # What a dead letter died with (ADR 0009 §2), set only when the hook is
+  # published as one: the sink, the class (absent for a row with none), the
+  # reason as printable ASCII, the attempts and when it died.
+  defp dead_letter_headers(%{
+         sink: sink,
+         error_class: class,
+         reason: reason,
+         attempts: attempts,
+         dead_lettered_at: at
+       })
+       when is_binary(reason) do
+    [{"x-ankusa-dead-sink", Integer.to_string(sink)}] ++
+      if(is_nil(class), do: [], else: [{"x-ankusa-dead-error-class", Atom.to_string(class)}]) ++
+      [
+        {"x-ankusa-dead-reason", header_reason(reason)},
+        {"x-ankusa-dead-attempts", Integer.to_string(attempts)},
+        {"x-ankusa-dead-lettered-at", Integer.to_string(at)}
+      ]
+  end
+
+  defp dead_letter_headers(_), do: []
+
+  # Every byte outside `0x20`–`0x7E` becomes `?`, then the value is cut to 1 024
+  # bytes. The replacement is byte for byte, so cutting first gives the same
+  # value and reads at most 1 024 bytes.
+  defp header_reason(reason) do
+    for <<byte <- binary_part(reason, 0, min(byte_size(reason), @dead_reason_max_bytes))>>,
+      into: "",
+      do: if(byte in 0x20..0x7E, do: <<byte>>, else: "?")
+  end
 
   # The hook's W3C trace context (`Ankusa.Trace`), as the standard headers. Owned
   # like the identity headers: a provider's own `traceparent` is not forwarded

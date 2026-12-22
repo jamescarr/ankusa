@@ -29,7 +29,8 @@ defmodule Ankusa.ConformanceGenTest do
     %{"cases" => cases} = JSON.decode!(File.read!(@vectors))
 
     assert Enum.map(cases, & &1["id"]) ==
-             ~w(producer.inline_full producer.claim producer.replay_ordered producer.flagged)
+             ~w(producer.inline_full producer.claim producer.replay_ordered producer.flagged
+                producer.dead_letter)
 
     for %{"feature" => "message.producer", "operation" => "decode_message"} = test_case <- cases do
       message = JSON.decode!(test_case["input"]["message"])
@@ -59,5 +60,26 @@ defmodule Ankusa.ConformanceGenTest do
 
     assert %{"event_type" => "invoice.paid"} = by_id["producer.inline_full"]
     assert %{"event_type" => nil} = by_id["producer.flagged"]
+  end
+
+  test "only the dead letter's message carries dead_letter, which no SDK decodes" do
+    %{"cases" => cases} = JSON.decode!(File.read!(@vectors))
+
+    messages =
+      Map.new(cases, &{&1["id"], JSON.decode!(&1["input"]["message"])})
+
+    assert %{
+             "sink" => 1,
+             "error_class" => "permanent",
+             "reason" => "{:sink, Ankusa.Sink.Http, {:status, 410}}",
+             "attempts" => 3,
+             "dead_lettered_at" => 1_737_500_000_500
+           } == messages["producer.dead_letter"]["dead_letter"]
+
+    for {id, message} <- messages, id != "producer.dead_letter" do
+      refute Map.has_key?(message, "dead_letter"), id
+    end
+
+    for test_case <- cases, do: refute(Map.has_key?(test_case["expect"]["ok"], "dead_letter"))
   end
 end

@@ -40,7 +40,11 @@ sinks: [{Ankusa.Sink.Http, url: "https://jobs.internal/deliveries", secret: Syst
   `x-ankusa-verification` (`ok`, `failed` or `skipped`: how the hook was
   verified at ingest), `x-ankusa-tenant` (when the source has a tenant), and
   `content-type`; `x-ankusa-dedupe-key` and `x-ankusa-replay-id` when the hook
-  carries them. `x-ankusa-verification-flagged: true` marks a hook its source
+  carries them; on a dead letter (a hook published because its delivery died),
+  `x-ankusa-dead-sink`, `x-ankusa-dead-error-class`, `x-ankusa-dead-reason`,
+  `x-ankusa-dead-attempts` and `x-ankusa-dead-lettered-at`
+  ([`delivery.md`](delivery.md#dead-letters-on-the-wire)).
+  `x-ankusa-verification-flagged: true` marks a hook its source
   accepted despite a failed check (`on_verify_failure: accept_flag`): treat it
   as unverified. `x-ankusa-received-at` (unix milliseconds the edge accepted
   the hook, the queue message's `received_at`) and `x-ankusa-body-sha256` (the

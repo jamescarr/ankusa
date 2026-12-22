@@ -137,7 +137,10 @@ then runs every registered SDK's native runner.
   6. Claim: `tenant_id` non-null and the claim ref's tenant ≠ `tenant_id` →
      `tenant_mismatch`.
 
-  Unknown keys are ignored. Absent `dedupe_key`, `replay_id`, `idempotency_key`
+  Unknown keys are ignored. A dead letter's message (a hook published because
+  its delivery died) carries one such key, `dead_letter` (`producer.dead_letter`):
+  an SDK ignores it like any key it does not know, and none has an accessor for
+  it yet. Absent `dedupe_key`, `replay_id`, `idempotency_key`
   and `sha256` decode to `null`; absent `headers` decodes to `{}`. Absent
   `instance`, `region` and `event_type` decode to `null`.
 - `idempotency_key`: `{"message": string}` or `{"headers": {…}}`, plus an

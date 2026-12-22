@@ -63,6 +63,10 @@ defmodule Ankusa.Sink do
           # absent means 64 and 16 KiB
           optional(:max_headers) => pos_integer(),
           optional(:forward_headers_max_bytes) => pos_integer(),
+          # what a delivery died with, set when the hook is published as a dead
+          # letter (ADR 0009 §2): `Ankusa.Sink.Message.dead_letter/1` writes it
+          # into a queue message, `Ankusa.Sink.Http` as `x-ankusa-dead-*` headers
+          optional(:dead_letter) => Ankusa.Sink.Message.dead_letter(),
           optional(atom()) => term()
         }
 
