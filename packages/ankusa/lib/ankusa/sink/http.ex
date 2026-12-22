@@ -56,9 +56,10 @@ defmodule Ankusa.Sink.Http do
   `x-ankusa-dead-sink`, `x-ankusa-dead-error-class` (absent for a row with no
   class), `x-ankusa-dead-reason` (bytes outside `0x20`–`0x7E` replaced by `?`,
   then cut to 1 024 bytes), `x-ankusa-dead-attempts` and
-  `x-ankusa-dead-lettered-at` (milliseconds), `traceparent` (and `tracestate`) when it carries a
-  trace context (`Ankusa.Trace`: the provider's own, or the ingest span's with an
-  OpenTelemetry SDK; a provider's header is replaced, not forwarded beside it),
+  `x-ankusa-dead-lettered-at` (milliseconds), `traceparent` (and `tracestate`)
+  when it carries a trace context (`Ankusa.Trace`: the provider's own, or the
+  ingest span's with an OpenTelemetry SDK; a provider's header is replaced, not
+  forwarded beside it),
   and `webhook-id`/`webhook-timestamp`/`webhook-signature`
   with a `:secret` (always, unless `allow_unsigned: true`).
   Provider request headers are forwarded per the source's `forward_headers`

@@ -622,10 +622,11 @@ the body sent) and (when set) `x-ankusa-tenant`, `x-ankusa-dedupe-key`,
 `x-ankusa-replay-id` and `x-ankusa-event-type` (the hook's event type, when the
 source has an [`event_type`](configuration.md#sources) and the hook carries
 one), and on a dead letter the five `x-ankusa-dead-*` headers
-([Dead letters on the wire](#dead-letters-on-the-wire)); a message carries `id`, `source_id`, `tenant_id`,
-`received_at`, `content_type`, `size`, `sha256`, `dedupe_key`, `event_type`,
-`replay_id`, `idempotency_key`, `verification`, `headers` and the body (or claim),
-and a dead letter's message also `dead_letter`.
+([Dead letters on the wire](#dead-letters-on-the-wire)); a message carries
+`id`, `source_id`, `tenant_id`, `received_at`, `content_type`, `size`,
+`sha256`, `dedupe_key`, `event_type`, `replay_id`, `idempotency_key`,
+`verification`, `headers` and the body (or claim), and a dead letter's message
+also `dead_letter`.
 
 **Trace context travels with the hook.** A request's W3C `traceparent` (and
 `tracestate`) is stored on the hook and delivered by every sink: the
