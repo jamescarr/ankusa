@@ -152,7 +152,8 @@ attempt, so replay delivers `evt_4` once and never again.
 curl localhost:4002/health
 # => {"status":"ok","instance":"default","version":"…","roles":["dispatch","edge","storage"]}
 curl localhost:4002/ready
-# => {"status":"ready","instance":"default","store":"ok"}
+# => {"status":"ready","instance":"default","store":"ok","archive":"failing","reasons":{"archive":"no_retention"}}
+#    (a label: the archive is on this node's disk and archive.retention_days is not set)
 curl -s localhost:4002/metrics | grep ankusa_ingest_requests_total
 curl localhost:4002/v1/config      # the effective config, secrets redacted
 curl localhost:4002/v1/quarantine  # hooks held after a failed verification

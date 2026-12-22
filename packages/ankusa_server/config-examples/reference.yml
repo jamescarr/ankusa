@@ -683,6 +683,17 @@ wal:
 #   recover_on_boot: true           # false: run `recover` by hand (docker run ... recover) before the node serves
 #   verify_topic: true              # false: do not check the topic's settings (the startup line says UNVERIFIED)
 
+# How long the archive keeps a segment (and its index). null keeps every one;
+# an integer >= 1 deletes a segment, its index and its catalogue row once the
+# newest hook in it is that many days old, at most
+# storage.catalogue_retention_days. An S3/GCS bucket can take a lifecycle rule
+# instead. On the node's own disk (storage.type: local, the default) nothing
+# else bounds the archive: a storage node with null says so in a warning at
+# boot and as `archive: failing` (reason `no_retention`) in `GET /ready`, a
+# label that never makes the node unready.
+archive:
+  retention_days: null
+
 storage:
   # [env ANKUSA_STORAGE_TYPE] local | s3 | gcs
   type: local

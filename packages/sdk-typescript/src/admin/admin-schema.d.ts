@@ -41,10 +41,13 @@ export interface paths {
          *     synced write to the local store succeeds; the answer is cached for 1 s),
          *     `intake` (`wal.type: dual`), `sinks` (`wal.type: none`: no sink failed its
          *     last publish within `health.sink_error_window_ms`), `disk`
-         *     (`node.min_free_bytes`), `backlog` (`queue.max_oldest_due_ms`) and
-         *     `backup` (`backup.max_age_ms`). `503` with `Retry-After: 1` while a check
-         *     that gates is not `ok`: `store`, `intake`, `sinks` and `disk` always,
-         *     `backup` only with `backup.require_fresh`, `backlog` never (a label).
+         *     (`node.min_free_bytes`), `backlog` (`queue.max_oldest_due_ms`),
+         *     `backup` (`backup.max_age_ms`) and `archive` (the `storage` role
+         *     archiving to the node's own disk: `no_retention` while
+         *     `archive.retention_days` is not set). `503` with `Retry-After: 1` while
+         *     a check that gates is not `ok`: `store`, `intake`, `sinks` and `disk`
+         *     always, `backup` only with `backup.require_fresh`, `backlog` and
+         *     `archive` never (labels).
          *     A node with none of these checks is always ready. A node that is being
          *     stopped (SIGTERM) answers `503` with `status: draining` and a `drain`
          *     key from that moment until it exits, still serving the requests it
@@ -863,6 +866,14 @@ export interface components {
              */
             backup?: components["schemas"]["CheckState"];
             /**
+             * @description Present on a node with the `storage` role whose archive is its own
+             *     disk (`storage.blob_store: LocalFS`, the default): `failing`
+             *     (`no_retention`) while `archive.retention_days` is not set, so
+             *     segments are kept until someone deletes them. A label: never makes
+             *     the node unready.
+             */
+            archive?: components["schemas"]["CheckState"];
+            /**
              * @description Present only while the node is being stopped (SIGTERM): `draining`,
              *     and `status` is `draining`. Stop sending the node requests.
              */
@@ -881,6 +892,8 @@ export interface components {
                 backlog?: "over_threshold" | "unavailable" | "error";
                 /** @enum {string} */
                 backup?: "stale" | "error";
+                /** @enum {string} */
+                archive?: "no_retention" | "error";
                 /** @enum {string} */
                 drain?: "shutting_down";
             };
@@ -1980,8 +1993,10 @@ export interface operations {
                      *       "instance": "default",
                      *       "store": "ok",
                      *       "backlog": "failing",
+                     *       "archive": "failing",
                      *       "reasons": {
-                     *         "backlog": "over_threshold"
+                     *         "backlog": "over_threshold",
+                     *         "archive": "no_retention"
                      *       }
                      *     }
                      */

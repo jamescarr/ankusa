@@ -13,6 +13,19 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 
 ### Added
 
+- **An archive on the node's own disk with no retention says so.** A node
+  with the `:storage` role whose `storage.blob_store` is `LocalFS` (the
+  default) and whose `archive.retention_days` is `nil` (the default) keeps
+  every segment for ever, the one thing on a default install's disk that only
+  grows. It now logs a warning once at boot (`[ankusa] the archive is on this
+  node's disk (storage.blob_store: LocalFS) and archive.retention_days is not
+  set: …`), and `GET /ready` carries a new check, `archive`
+  (`Ankusa.Health.Check.Archive`): `"failing"` with reason `"no_retention"`,
+  `"ok"` once `archive.retention_days` is set. A label like `backlog`: it never
+  makes the node unready, so the answer stays `200`. A node without the role,
+  or archiving to an object store, has no `archive` key and no warning.
+  `ingest.v1.yaml` and `admin.v1.yaml` document the key and its reason; the
+  drill case `bench/tenant_drill/case_archive_label.exs` proves it.
 - **A fleet suspension write nobody saw finish is settled, and announced**
   (ADR 0007 §10). Under `rate_limits.overrides: :fleet` a suspension or a
   lift is a dual write, and a node killed between the fleet store's answer

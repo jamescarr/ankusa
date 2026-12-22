@@ -8,6 +8,10 @@ this project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The generated admin types: `Readiness` gains `archive` (present on a
+  storage node archiving to its own disk; a label that never makes it
+  unready) and `reasons.archive` (`no_retention` or `error`); the `getReady`
+  description and example name it.
 - The generated admin types: `Error.error` gains `policy_unreadable` (under
   `rate_limits.overrides: fleet`, the node cannot read the stored records of
   the tenants in `tenants` whole and wrote nothing; send the write to another

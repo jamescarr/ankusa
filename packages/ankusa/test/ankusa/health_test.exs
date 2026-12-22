@@ -3,7 +3,8 @@ defmodule Ankusa.HealthTest do
   `Ankusa.Health.ready/1` and `GET /ready`: every check that applies to a node
   lists its state, and the ones that gate make it `503`. Covers the store, the
   `wal: :dual` intake log, a direct-mode (`wal: :none`) node whose sink fails, a
-  data dir under its free-space floor, and a backlog over its threshold.
+  data dir under its free-space floor, a backlog over its threshold, and a
+  `:storage` node whose archive on its own disk has no retention.
   """
   use ExUnit.Case, async: false
 
@@ -362,6 +363,76 @@ defmodule Ankusa.HealthTest do
     end
   end
 
+  describe "archive, on the node's own disk" do
+    @unbounded "archive.retention_days is not set"
+
+    # Boots the instance and returns it with the log its boot wrote.
+    defp boot_logged(config) do
+      log =
+        ExUnit.CaptureLog.capture_log([level: :warning], fn ->
+          start_supervised!({Ankusa.Instance, config})
+        end)
+
+      {config, log}
+    end
+
+    defp warnings(log), do: log |> String.split(@unbounded) |> length() |> Kernel.-(1)
+
+    test "the default storage with no retention is a label: failing, no_retention, still 200, and warned once" do
+      {config, log} = boot_logged(test_config(roles: [:edge, :storage]))
+
+      assert {:ok,
+              %{
+                status: "ready",
+                store: "ok",
+                archive: "failing",
+                reasons: %{archive: "no_retention"}
+              }} = Health.ready(config.instance)
+
+      ready = get_ready(config)
+      assert ready.status == 200
+
+      assert %{
+               "status" => "ready",
+               "archive" => "failing",
+               "reasons" => %{"archive" => "no_retention"}
+             } =
+               JSON.decode!(ready.resp_body)
+
+      assert warnings(log) == 1
+      assert log =~ "the archive is on this node's disk (storage.blob_store: LocalFS)"
+    end
+
+    test "archive.retention_days set is ok, with no reason and no warning" do
+      {config, log} =
+        boot_logged(test_config(roles: [:edge, :storage], archive: %{retention_days: 30}))
+
+      assert {:ok, %{status: "ready", archive: "ok"} = body} = Health.ready(config.instance)
+      refute Map.has_key?(body, :reasons)
+      assert warnings(log) == 0
+    end
+
+    test "a node without the :storage role, or archiving to another store, has no key and no warning" do
+      {edge_only, edge_log} = boot_logged(test_config(roles: [:edge]))
+      assert {:ok, body} = Health.ready(edge_only.instance)
+      refute Map.has_key?(body, :archive)
+      assert warnings(edge_log) == 0
+
+      {object_store, object_log} =
+        boot_logged(
+          test_config(
+            roles: [:edge, :storage],
+            storage: %{blob_store: {Ankusa.Test.CountingBlobStore, []}}
+          )
+        )
+
+      refute Health.Check.Archive.applies?(object_store)
+      assert {:ok, body} = Health.ready(object_store.instance)
+      refute Map.has_key?(body, :archive)
+      assert warnings(object_log) == 0
+    end
+  end
+
   describe "the registry" do
     setup do
       config = start_dual()
@@ -386,7 +457,7 @@ defmodule Ankusa.HealthTest do
     test "every registered check has a distinct body key" do
       names = Enum.map(Ankusa.Health.Check.all(), & &1.name())
       assert names == Enum.uniq(names)
-      assert names == [:drain, :store, :intake, :sinks, :disk, :backlog, :backup]
+      assert names == [:drain, :store, :intake, :sinks, :disk, :backlog, :backup, :archive]
     end
 
     test "Health.drain/1 adds the drain check: /ready is 503 draining until the instance restarts",

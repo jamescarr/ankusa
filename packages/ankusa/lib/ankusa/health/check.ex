@@ -19,6 +19,9 @@ defmodule Ankusa.Health.Check do
       `queue.max_oldest_due_ms`. A label: never makes the node unready.
     * `Ankusa.Health.Check.Backup`: the last backup is younger than
       `backup.max_age_ms`. Gates only with `backup.require_fresh`.
+    * `Ankusa.Health.Check.Archive`: a `:storage` node that archives to its own
+      disk (`LocalFS`) has `archive.retention_days` set. A label: never makes
+      the node unready.
 
   `run/1` answers `:ok`, `{:failing, reason}` or `{:draining, reason}`, the
   `reason` an atom from a fixed set per check (it reaches the `/ready` body, so
@@ -53,7 +56,8 @@ defmodule Ankusa.Health.Check do
       __MODULE__.Sinks,
       __MODULE__.Disk,
       __MODULE__.Backlog,
-      __MODULE__.Backup
+      __MODULE__.Backup,
+      __MODULE__.Archive
     ]
   end
 
