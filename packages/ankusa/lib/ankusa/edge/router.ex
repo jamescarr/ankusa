@@ -395,6 +395,15 @@ defmodule Ankusa.Edge.Router do
     |> send_json(503, %{error: "dlq_full"})
   end
 
+  # This hook's tenant is over its share of the dead-letter queue
+  # (`queue.dlq.max_rows_per_tenant`/`max_bytes_per_tenant`) with nothing more
+  # evicted for it: only its hooks are refused, until a pass finds it under.
+  defp respond(conn, {:error, :dlq_tenant_full}) do
+    conn
+    |> Plug.Conn.put_resp_header("retry-after", "60")
+    |> send_json(503, %{error: "dlq_tenant_full"})
+  end
+
   defp respond(conn, {:error, reason}) when reason in [:overload, :store_unavailable] do
     conn
     |> Plug.Conn.put_resp_header("retry-after", "1")

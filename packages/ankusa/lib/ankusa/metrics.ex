@@ -66,7 +66,7 @@ defmodule Ankusa.Metrics do
   one of a fixed set (`:committed`, `:duplicate`, `:filtered`, `:quarantined`, `:rejected`,
   `:rate_limited`, `:quota_exceeded`, `:tenant_suspended`, `:tenant_overload`,
   `:quarantine_rate_limited`, `:dedupe_pending`, `:quarantine_full`, `:overload`, `:tenant_limit`,
-  `:dedupe_quota`, `:tenant_erasing`, `:store_unavailable`, and under `wal: :dual`
+  `:dedupe_quota`, `:dlq_full`, `:dlq_tenant_full`, `:tenant_erasing`, `:store_unavailable`, and under `wal: :dual`
   `:intake_unavailable` or `:intake_pending`) because `Ankusa.Edge.Ingest` tags it before emitting.
   A request for a source that does not exist is counted on
   `ankusa.ingest.refused.total`, whose `:reason` is one of `:unknown_source`,
@@ -713,6 +713,7 @@ defmodule Ankusa.Metrics do
           {"ankusa.dlq.rows", [:ankusa, :queue, :state], :dead, :unit},
           {"ankusa.dlq.bytes", [:ankusa, :queue, :state], :dead_bytes, :byte},
           {"ankusa.dlq.full", [:ankusa, :queue, :state], :dlq_full, :unit},
+          {"ankusa.dlq.tenants.full", [:ankusa, :queue, :state], :dlq_tenants_full, :unit},
           {"ankusa.claim.leases", [:ankusa, :queue, :state], :claim_leases, :unit},
           {"ankusa.dispatch.lanes", [:ankusa, :queue, :state], :lanes, :unit},
           {"ankusa.dispatch.lanes_blocked", [:ankusa, :queue, :state], :lanes_blocked, :unit},

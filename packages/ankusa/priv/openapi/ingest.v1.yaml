@@ -254,6 +254,8 @@ components:
             - source_rate_limited
             - quarantine_rate_limited
             - quarantine_full
+            - dlq_full
+            - dlq_tenant_full
         reason:
           type: string
           description: Present on `verification_failed` and `body_read_failed`.
@@ -459,6 +461,16 @@ components:
           byte cap (`quarantine.max_bytes`). Nothing was stored — a full pen
           refuses, it never evicts a held hook. It clears only when an operator
           releases or purges entries, so `Retry-After` is `60`.
+        - `dlq_full`: the node's dead-letter queue is over `queue.dlq.max_rows`
+          or `max_bytes` with no row whose hook is archived left to evict. An
+          acked hook is never deleted to make room, so new hooks are refused
+          until the archive drains; `Retry-After` is `60`.
+        - `dlq_tenant_full`: this hook's tenant is over its share of the
+          dead-letter queue (`queue.dlq.max_rows_per_tenant` or
+          `max_bytes_per_tenant`) with nothing more evicted for it. Only that
+          tenant's hooks are refused, until a pass of the reaper finds it under
+          its share (its dead letters replayed, purged or archived and
+          evicted); `Retry-After` is `60`.
       headers:
         Retry-After:
           $ref: '#/components/headers/RetryAfter'

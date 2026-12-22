@@ -173,7 +173,13 @@ defmodule Ankusa.Config do
             # rows or `max_bytes` stored bytes, but only once its hook is archived
             # and the catalogue can find it. A DLQ over a ceiling with nothing
             # archived refuses new hooks with `503 dlq_full` instead of deleting
-            # an acked one. Integers >= 1.
+            # an acked one. `max_rows_per_tenant` / `max_bytes_per_tenant` are
+            # one tenant's share of it (ADR 0009 §1, 30 % of the node's by
+            # default): a tenant over its share loses its own oldest rows that
+            # may go, and while it stays over, its hooks alone are refused with
+            # `503 dlq_tenant_full`. Each share is at most the node's ceiling of
+            # its kind; a node whose hooks all belong to one tenant sets both to
+            # the node's ceilings to keep what 0.8 did. Integers >= 1.
             #
             # `max_oldest_due_ms` is the readiness threshold on the backlog: once
             # the oldest due row has waited longer, `GET /ready` says
@@ -203,7 +209,13 @@ defmodule Ankusa.Config do
             # memtable of each column family (at least 65 536). Not secrets:
             # `/v1/config` shows the section as it is.
             queue: %{
-              dlq: %{retention_days: 30, max_rows: 10_000_000, max_bytes: 53_687_091_200},
+              dlq: %{
+                retention_days: 30,
+                max_rows: 10_000_000,
+                max_bytes: 53_687_091_200,
+                max_rows_per_tenant: 3_000_000,
+                max_bytes_per_tenant: 16_106_127_360
+              },
               max_oldest_due_ms: nil,
               rocksdb: %{
                 block_cache_bytes: 64 * 1024 * 1024,
@@ -994,6 +1006,8 @@ defmodule Ankusa.Config do
           {[:queue, :dlq, :retention_days], "queue.dlq.retention_days"},
           {[:queue, :dlq, :max_rows], "queue.dlq.max_rows"},
           {[:queue, :dlq, :max_bytes], "queue.dlq.max_bytes"},
+          {[:queue, :dlq, :max_rows_per_tenant], "queue.dlq.max_rows_per_tenant"},
+          {[:queue, :dlq, :max_bytes_per_tenant], "queue.dlq.max_bytes_per_tenant"},
           {[:storage, :catalogue_retention_days], "storage.catalogue_retention_days"},
           {[:quarantine, :retention_days], "quarantine.retention_days"},
           {[:audit, :max_rows], "audit.max_rows"},
@@ -1001,6 +1015,17 @@ defmodule Ankusa.Config do
           {[:audit, :outbox_max_backlog], "audit.outbox_max_backlog"}
         ] do
       check!(config, path, key, "an integer >= 1", &(is_integer(&1) and &1 >= 1))
+    end
+
+    # A tenant's share of the DLQ is at most the node's ceiling of its kind.
+    for {share, ceiling} <- [max_rows_per_tenant: :max_rows, max_bytes_per_tenant: :max_bytes] do
+      check!(
+        config,
+        [:queue, :dlq, share],
+        "queue.dlq.#{share}",
+        "at most queue.dlq.#{ceiling}",
+        &(&1 <= Map.fetch!(config.queue.dlq, ceiling))
+      )
     end
 
     check!(

@@ -3666,6 +3666,20 @@ defmodule AnkusaServer.ConfigTest do
              Ankusa.Config.new().queue
   end
 
+  test "queue.dlq takes a tenant's share of the DLQ" do
+    path =
+      tmp_config("""
+      queue:
+        dlq:
+          max_rows: 100
+          max_rows_per_tenant: 40
+          max_bytes_per_tenant: 1073741824
+      """)
+
+    assert %{max_rows: 100, max_rows_per_tenant: 40, max_bytes_per_tenant: 1_073_741_824} =
+             Config.load!(path: path, env: %{}).config.queue.dlq
+  end
+
   test "a bad queue.rocksdb key names it, and core's ranges come back as core's message" do
     for {yaml, message} <- [
           {"queue: {rocks: {}}", ~s(queue: unknown key "rocks")},
@@ -3681,7 +3695,9 @@ defmodule AnkusaServer.ConfigTest do
           {"queue: {rocksdb: {bloom_bits_per_key: 99}}",
            "queue.rocksdb.bloom_bits_per_key must be 0 (off) or an integer from 1 to 32, got 99"},
           {"queue: {rocksdb: {write_buffer_bytes: {hooks: 1}}}",
-           "queue.rocksdb.write_buffer_bytes.hooks must be an integer >= 65536, got 1"}
+           "queue.rocksdb.write_buffer_bytes.hooks must be an integer >= 65536, got 1"},
+          {"queue: {dlq: {max_rows: 10, max_rows_per_tenant: 11}}",
+           "queue.dlq.max_rows_per_tenant must be at most queue.dlq.max_rows, got 11"}
         ] do
       path = tmp_config(yaml <> "\n")
       error = assert_raise ConfigError, fn -> Config.load!(path: path, env: %{}) end

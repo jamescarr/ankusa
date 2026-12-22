@@ -344,7 +344,7 @@ migration sums the delivery rows of the `?x` keys, resumable in batches of 500).
 
 | | Cap | Sweep | Refusal |
 | --- | --- | --- | --- |
-| **DLQ** | `queue.dlq.max_rows`, `max_bytes`, `retention_days` | `Ankusa.Queue.DlqReaper`, only archived rows (an `?a` obligation is gone and a segment index holds the id) | `503 dlq_full` + `Retry-After: 60` ingest back-pressure, never a delete |
+| **DLQ** | `queue.dlq.max_rows`, `max_bytes`, `retention_days`; each tenant's share (`max_rows_per_tenant`, `max_bytes_per_tenant`) | `Ankusa.Queue.DlqReaper` every 10 s (the shares, then the ceilings, then retention), only archived rows (an `?a` obligation is gone and a segment index holds the id) | `503 dlq_full` + `Retry-After: 60` ingest back-pressure, never a delete; a tenant over its share alone gets `503 dlq_tenant_full` (`ankusa_dlq_tenants_full`) |
 | **Quarantine** | `quarantine.max_bytes`, `retention_days`; for hooks held for a tenant `quarantine.hold_total_bytes`, each tenant's share (`hold_max_hooks`, `hold_max_bytes`) and its write bucket (`hold_rate`, `hold_burst`) | hourly, skipping what a live replay job reaches | `503 quarantine_full`; a hold the share or the ceiling has no room for is refused with its reason's answer |
 | **Catalogue** (`?S`, `?L`) | `storage.catalogue_retention_days`, `archive.retention_days` | hourly in the compactor's sibling process | none; a segment with an owed delivery row or a live archive replay stays |
 | **Audit** (+ `?o` entities) | `audit.max_rows`, `max_bytes`, `outbox_max_backlog` | hourly, and before a change is accepted; never past `m:lifecycle_cursor` | `503 audit_backlog` + `Retry-After: 60` on admin mutations |
