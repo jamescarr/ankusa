@@ -770,6 +770,32 @@ defmodule Ankusa.Queue.DeliveriesTest do
                Ankusa.Audit.list(inst, action: "dlq.evict")
     end
 
+    test "dlq reaper: a tenant over its byte share loses just enough of its oldest rows" do
+      inst = start_instance()
+      enqueue(inst, "acme", 3)
+      enqueue(inst, "globex", 1)
+      kill_all(inst)
+      archive_all(inst)
+      {:ok, ord} = Tenants.ord(inst, "acme")
+      {:ok, %{dead: 6, dead_bytes: bytes}} = Counters.read(inst, ord)
+
+      # A share one byte under what acme holds: one row has to go.
+      config = Ankusa.config(inst)
+      put_config(put_in(config.queue.dlq.max_bytes_per_tenant, bytes - 1))
+      listen([:ankusa, :dlq, :evicted])
+      start_supervised!({DlqReaper, instance: inst})
+
+      assert {:ok, %{evicted: 1, tenants_full: 0}} = DlqReaper.reap(inst)
+
+      assert_receive {[:ankusa, :dlq, :evicted], %{count: 1},
+                      %{reason: "max_bytes_per_tenant", tenant_id: "acme"}}
+
+      assert dead_of(inst, "acme") == 5
+      assert dead_of(inst, "globex") == 2
+      refute DlqReaper.full?(inst, "acme")
+      assert_counters_equal_fold(inst)
+    end
+
     test "dlq reaper: a tenant past the ordinals one pass reads is found by a later one, and the cursor wraps" do
       inst = start_instance(roles: [:edge], queue: %{dlq: %{max_rows_per_tenant: 2}})
       enqueue(inst, "t1", 1)
