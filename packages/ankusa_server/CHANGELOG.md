@@ -9,6 +9,12 @@ own ([`docs/releasing.md`](../../docs/releasing.md)).
 
 ### Added
 
+- A storage node archiving to its own disk (`storage.type: local`, the
+  default) with no `archive.retention_days` logs a warning once at boot, and
+  `GET /ready` says `"archive": "failing"` (reason `"no_retention"`): a label,
+  the node stays ready (`200`). With `archive.retention_days` set it reads
+  `"ok"`; with `s3` or `gcs` there is no key. `config-examples/reference.yml`
+  now shows `archive.retention_days`.
 - `rate_limits.overrides` (`node`, the default, or `fleet`): with `fleet` the
   runtime overrides and suspensions set through the admin API live in
   `fleet.store` (Redis) and are in force on every edge node about a second

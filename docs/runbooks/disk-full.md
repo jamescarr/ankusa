@@ -15,10 +15,11 @@ The file system holding `data_dir` has less than 10 % free. At zero the store ca
 
 ## Action
 
-1. **Find what grows.** A backlog: [backlog-age](backlog-age.md). Archive not draining (the compactor cannot write segments to the object store): `ankusa_compact_failures_total{stage="segment"}`, see [dlq-growth](dlq-growth.md) and [storage](../storage.md). DLQ: [dlq-growth](dlq-growth.md). Quarantine: `DELETE /v1/quarantine` (scope `quarantine:write`) after replaying what matters.
-2. **Make room first, cleanly.** Grow the volume (resize the PVC or the disk), or move the store to a bigger one with the node stopped. Never delete files from `data_dir` by hand: RocksDB's files are not independent, and `segments/` under `LocalFS` is the archive.
-3. **Do not wait for zero.** Set `node.min_free_bytes` so `/ready` flips at the floor, before the store hits `ENOSPC`: the node leaves the load balancer with its data intact ([deployment](../deployment.md#running-the-container)).
-4. A full disk heals itself: commits fail with `503` and resume once space frees; the store closes and reopens (at most every 5 s, then backing off to 60 s) to clear a latched write error ([storage](../storage.md#durability-corruption-full-disk)). No restart is needed.
+1. **Read `archive` in `GET /ready`.** `"archive": "failing"` with reason `"no_retention"` means the archive is on this disk (`storage.blob_store: LocalFS`) and `archive.retention_days` is not set: every segment in `segments/` under `data_dir` is kept, and evicting dead letters frees nothing there. Set `archive.retention_days` (the compactor's hourly sweep then deletes older segments), or archive to an object store ([storage](../storage.md#the-archive-on-the-nodes-own-disk)).
+2. **Find what grows.** A backlog: [backlog-age](backlog-age.md). Archive not draining (the compactor cannot write segments to the object store): `ankusa_compact_failures_total{stage="segment"}`, see [dlq-growth](dlq-growth.md) and [storage](../storage.md). DLQ: [dlq-growth](dlq-growth.md). Quarantine: `DELETE /v1/quarantine` (scope `quarantine:write`) after replaying what matters.
+3. **Make room first, cleanly.** Grow the volume (resize the PVC or the disk), or move the store to a bigger one with the node stopped. Never delete files from `data_dir` by hand: RocksDB's files are not independent, and `segments/` under `LocalFS` is the archive.
+4. **Do not wait for zero.** Set `node.min_free_bytes` so `/ready` flips at the floor, before the store hits `ENOSPC`: the node leaves the load balancer with its data intact ([deployment](../deployment.md#running-the-container)).
+5. A full disk heals itself: commits fail with `503` and resume once space frees; the store closes and reopens (at most every 5 s, then backing off to 60 s) to clear a latched write error ([storage](../storage.md#durability-corruption-full-disk)). No restart is needed.
 
 ## Verification
 

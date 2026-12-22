@@ -129,6 +129,7 @@ defmodule Ankusa.MixProject do
           Ankusa.HttpClient,
           Ankusa.Instance.Isolated,
           Ankusa.Instance.RegistryWatch,
+          Ankusa.Health.Check.Archive,
           Ankusa.UUIDv7
         ]
       ]

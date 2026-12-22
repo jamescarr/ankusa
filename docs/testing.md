@@ -1660,7 +1660,11 @@ sink's deliveries, the log's records):
   failing` and ready again once the sink publishes (or after
   `listener.ready_sink_error_window_ms`); a data dir under `listener.ready_min_free_bytes` is
   `503` with `disk: failing` (`unmeasured` without `:os_mon`); a backlog over
-  `queue.max_oldest_due_ms` is `backlog: failing` with a `200`; a check that
+  `queue.max_oldest_due_ms` is `backlog: failing` with a `200`; a `:storage`
+  node archiving to its own disk with no `archive.retention_days` is
+  `archive: failing` (`no_retention`) with a `200` and warns once at boot,
+  `ok` with a retention, and has no key (and no warning) without the role or on
+  another blob store; a check that
   reports `draining` gates and makes the body's `status` `draining` (and
   `Health.drain/1` adds the `drain` check that does), and one that raises is `failing` (reason `error`)
   without crashing the probe. `backup_test.exs` covers `backup` ok/failing and
@@ -2155,6 +2159,14 @@ four hooks announce a new warning with a later `counted_since`;
 `GET /asyncapi.json` lists the five types; the tenant's erase deletes the
 events' entities; and a node without lifecycle sinks writes no
 `tenant.quota_*` row while its usage still reads `warning`.
+`archive_label` boots the drill's default node (the `:storage` role, the
+archive on its own disk, `archive.retention_days` unset): `GET /ready` through
+the edge router is `200` with `"status":"ready"`, `"archive":"failing"` and
+`"reasons":{"archive":"no_retention"}`, and its boot logged the warning once
+(a `:logger` handler of the case's own counts it). With
+`archive: %{retention_days: 30}` the key is `"ok"` and nothing is logged; a node
+without the `:storage` role, and one archiving to another blob store
+(`Ankusa.Test.CountingBlobStore`), have no `archive` key and no warning.
 
 CI runs the gate as three jobs in `ci.yml` (a fourth, `bench-gateway`, has a scope
 output of its own: [below](#the-gateways-budgets-mise-run-benchgateway)), and
