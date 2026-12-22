@@ -218,6 +218,14 @@ defmodule Ankusa.SourceStore.Redis.Connections do
   @impl true
   def init(opts) do
     instance = Keyword.fetch!(opts, :instance)
+    # A killed predecessor's children may still hold the names this one's need
+    # (`Ankusa.Redis.Predecessors`).
+    Ankusa.Redis.Predecessors.await_exit(instance, [
+      :source_redis,
+      :source_redis_pubsub,
+      :source_store
+    ])
+
     {_mod, store_opts} = Ankusa.config(instance).source_store
 
     url = Keyword.fetch!(store_opts, :url)

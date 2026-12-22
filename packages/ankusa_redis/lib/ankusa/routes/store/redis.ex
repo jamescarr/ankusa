@@ -132,6 +132,14 @@ defmodule Ankusa.Routes.Store.Redis do
   @impl true
   def init(opts) do
     instance = Keyword.fetch!(opts, :instance)
+    # A killed predecessor's children may still hold the names this one's need
+    # (`Ankusa.Redis.Predecessors`).
+    Ankusa.Redis.Predecessors.await_exit(instance, [
+      :routes_redis,
+      :routes_redis_pubsub,
+      :routes_store
+    ])
+
     config = Ankusa.config(instance)
     {_mod, store_opts} = config.routes.store
 

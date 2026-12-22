@@ -62,6 +62,16 @@ follows [Semantic Versioning](https://semver.org/).
 - Implements core's `hit/5` (was `hit/4`) and the four quota callbacks of
   `Ankusa.RateLimiter.Store`: requires the `ankusa` release that defines them.
 
+### Fixed
+
+- **A route or source store whose supervisor is killed restarts.** The new
+  connections and state process waited for nothing, so they could find their
+  names still held by the old ones, fail to start, and spend the restarts of
+  the store's parent; three in a row stopped it, and during a Redis outage the
+  node then booted the store as if for the first time, which needs Redis. They
+  now wait (up to 5 s) for the old processes to exit, and the store resumes
+  from its mirror as documented.
+
 ## [0.8.0] - 2026-12-04
 
 ### Changed
