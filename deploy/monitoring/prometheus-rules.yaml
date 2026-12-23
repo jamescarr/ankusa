@@ -344,6 +344,35 @@ groups:
             with no archived row left to evict, so new hooks get 503 dlq_full.
           runbook_url: https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/dlq-growth.md
 
+      - alert: AnkusaDLQTenantFull
+        expr: max by (job, instance, exported_instance) (ankusa_dlq_tenants_full) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} refuses the hooks of {{ $value }} tenant(s) over their share of the DLQ"
+          description: >-
+            For 10 minutes at least one tenant on {{ $labels.instance }} has been over
+            queue.dlq.max_rows_per_tenant or max_bytes_per_tenant with nothing more evicted for it,
+            so its new hooks get 503 dlq_tenant_full. No other tenant is refused.
+          runbook_url: https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/dlq-growth.md
+
+      - alert: AnkusaDLQOverflowFailing
+        expr: |
+          sum by (job, instance, exported_instance) (
+            rate(ankusa_dlq_overflow_total{result="failed"}[5m])
+          ) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} cannot publish dead letters to its overflow sink"
+          description: >-
+            For 15 minutes queue.dlq.overflow_sink on {{ $labels.instance }} has failed to confirm
+            dead letters: archived rows leave the DLQ without their dead letter and rows that are
+            not archived stay.
+          runbook_url: https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/dlq-growth.md
+
   - name: ankusa.store
     rules:
       - alert: AnkusaDiskLow

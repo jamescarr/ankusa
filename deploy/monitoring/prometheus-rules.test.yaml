@@ -528,6 +528,66 @@ tests:
         alertname: AnkusaDLQFull
         exp_alerts: []
 
+  - name: "DLQ: a tenant at its share for 10 minutes fires alone; an overflow sink that publishes, with one old failure, does not"
+    interval: 1m
+    input_series:
+      - series: "ankusa_dlq_tenants_full{job=\"ankusa\",instance=\"node-a:4002\",exported_instance=\"default\"}"
+        values: "0x4 2x30"
+      - series: "ankusa_dlq_overflow_total{job=\"ankusa\",instance=\"node-a:4002\",exported_instance=\"default\",result=\"published\"}"
+        values: "0+30x34"
+      - series: "ankusa_dlq_overflow_total{job=\"ankusa\",instance=\"node-a:4002\",exported_instance=\"default\",result=\"failed\"}"
+        values: "3x34"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AnkusaDLQTenantFull
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: AnkusaDLQTenantFull
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              job: "ankusa"
+              instance: "node-a:4002"
+              exported_instance: "default"
+            exp_annotations:
+              summary: "node-a:4002 refuses the hooks of 2 tenant(s) over their share of the DLQ"
+              description: "For 10 minutes at least one tenant on node-a:4002 has been over queue.dlq.max_rows_per_tenant or max_bytes_per_tenant with nothing more evicted for it, so its new hooks get 503 dlq_tenant_full. No other tenant is refused."
+              runbook_url: "https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/dlq-growth.md"
+      - eval_time: 20m
+        alertname: AnkusaDLQOverflowFailing
+        exp_alerts: []
+
+  - name: "DLQ: an overflow sink failing for 15 minutes is one alert for the node; no tenant is at its share"
+    interval: 1m
+    input_series:
+      - series: "ankusa_dlq_overflow_total{job=\"ankusa\",instance=\"node-a:4002\",exported_instance=\"default\",tenant_id=\"acme\",result=\"failed\"}"
+        values: "0+8x40"
+      - series: "ankusa_dlq_overflow_total{job=\"ankusa\",instance=\"node-a:4002\",exported_instance=\"default\",tenant_id=\"beta\",result=\"failed\"}"
+        values: "0+4x40"
+      - series: "ankusa_dlq_overflow_total{job=\"ankusa\",instance=\"node-a:4002\",exported_instance=\"default\",result=\"published\"}"
+        values: "5x40"
+      - series: "ankusa_dlq_tenants_full{job=\"ankusa\",instance=\"node-a:4002\",exported_instance=\"default\"}"
+        values: "0x40"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AnkusaDLQOverflowFailing
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: AnkusaDLQOverflowFailing
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              job: "ankusa"
+              instance: "node-a:4002"
+              exported_instance: "default"
+            exp_annotations:
+              summary: "node-a:4002 cannot publish dead letters to its overflow sink"
+              description: "For 15 minutes queue.dlq.overflow_sink on node-a:4002 has failed to confirm dead letters: archived rows leave the DLQ without their dead letter and rows that are not archived stay."
+              runbook_url: "https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/dlq-growth.md"
+      - eval_time: 30m
+        alertname: AnkusaDLQTenantFull
+        exp_alerts: []
+
   - name: "disk: under 10 % free on one node"
     interval: 1m
     input_series:

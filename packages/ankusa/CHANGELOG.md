@@ -79,6 +79,17 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
   a {module, opts} sink, got …` (the opts are never printed). Elixir config
   only: the YAML key comes with the image's loader. The drill case
   `bench/tenant_drill/case_dlq_overflow.exs` proves it. No store format change.
+- **Alerts, runbook actions and panels for a tenant's DLQ share and the
+  overflow sink.** `deploy/monitoring/prometheus-rules.yaml` gains
+  `AnkusaDLQTenantFull` (warning: `ankusa_dlq_tenants_full` above 0 for 10
+  minutes) and `AnkusaDLQOverflowFailing` (warning: dead letters the overflow
+  sink failed to confirm, `ankusa_dlq_overflow_total{result="failed"}`, for 15
+  minutes), each with a `promtool` unit test. `docs/runbooks/dlq-growth.md`
+  covers both: a tenant at its share (find it, fix its destination and replay,
+  or configure `queue.dlq.overflow_sink`, and only then raise its share), a
+  failing overflow sink, and rows the sink refuses for good. The dashboard's
+  Delivery row gains "Tenants at their DLQ share" and "Dead letters leaving the
+  node" (evictions by reason, overflow publishes by result).
 - **An archive on the node's own disk with no retention says so.** A node
   with the `:storage` role whose `storage.blob_store` is `LocalFS` (the
   default) and whose `archive.retention_days` is `nil` (the default) keeps
