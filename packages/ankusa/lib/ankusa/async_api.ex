@@ -16,7 +16,10 @@ defmodule Ankusa.AsyncApi do
   describes a destination that carries the provider's raw body (`payload:
   :body`), not the envelope this document describes: both are left out. When
   lifecycle events are on (`Ankusa.Lifecycle`), their
-  sinks contribute entries too, carrying `LifecycleEventV1`.
+  sinks contribute entries too, carrying `LifecycleEventV1`. So does the DLQ's
+  overflow sink (`queue.dlq.overflow_sink`, ADR 0009 §3): its message is
+  `SinkMessageV1` with `dead_letter` required, under the source id
+  `ankusa:dead-letters` (each dead letter's own `source_id` is its hook's).
 
   Entries become document parts like so:
 
@@ -66,11 +69,14 @@ defmodule Ankusa.AsyncApi do
   alias Ankusa.{Lifecycle, Sink, SourceStore}
   alias AsyncApiSpex.{Channel, Document, Info, Message, Operation, Reference, Server}
 
+  # The name the overflow sink is described under: it has no source.
+  @overflow_source_id "ankusa:dead-letters"
+
   @doc "Build the document for `instance` from its current configuration."
   @spec document(atom()) :: Document.t()
   def document(instance) do
     entries =
-      (hook_entries(instance) ++ lifecycle_entries(instance))
+      (hook_entries(instance) ++ lifecycle_entries(instance) ++ overflow_entries(instance))
       |> Enum.with_index()
       |> Enum.map(fn {entry, index} -> Map.put(entry, :index, index) end)
 
@@ -127,7 +133,7 @@ defmodule Ankusa.AsyncApi do
             source.filters,
             source_id,
             tenant_for(resolver, source),
-            false
+            :hook
           )
 
         # A miss, or a store that cannot answer right now: nothing to describe.
@@ -139,8 +145,15 @@ defmodule Ankusa.AsyncApi do
 
   defp lifecycle_entries(instance) do
     case Lifecycle.source(instance) do
-      {:ok, source} -> describe_all(source.sinks, nil, source.id, nil, true)
+      {:ok, source} -> describe_all(source.sinks, nil, source.id, nil, :lifecycle)
       :error -> []
+    end
+  end
+
+  defp overflow_entries(instance) do
+    case Ankusa.config(instance).queue.dlq.overflow_sink do
+      nil -> []
+      sink -> describe_all([sink], nil, @overflow_source_id, nil, :overflow)
     end
   end
 
@@ -149,7 +162,7 @@ defmodule Ankusa.AsyncApi do
   defp tenant_for({Ankusa.RouteResolver.Path, _opts}, source), do: source.tenant_id
   defp tenant_for(_resolver, _source), do: nil
 
-  defp describe_all(sinks, filters, source_id, tenant_id, lifecycle?) do
+  defp describe_all(sinks, filters, source_id, tenant_id, kind) do
     subject = %{source_id: source_id, tenant_id: tenant_id}
     filters = filters || List.duplicate(nil, length(sinks))
 
@@ -159,7 +172,7 @@ defmodule Ankusa.AsyncApi do
       %{
         source_id: source_id,
         tenant_id: tenant_id,
-        lifecycle?: lifecycle?,
+        kind: kind,
         d: description,
         filter: filter
       }
@@ -242,14 +255,19 @@ defmodule Ankusa.AsyncApi do
     do: %Reference{ref: "#/channels/#{channel_id}/messages/#{message_key}"}
 
   defp description(entries) do
-    {lifecycle, hooks} = Enum.split_with(entries, & &1.lifecycle?)
+    hooks = Enum.filter(entries, &(&1.kind == :hook))
 
     [
       if(hooks != [], do: "Hooks from: " <> source_list(hooks)),
-      if(lifecycle != [],
+      if(Enum.any?(entries, &(&1.kind == :lifecycle)),
         do:
           "Ankusa lifecycle events (CloudEvents 1.0, structured), read from the audit trail: " <>
             "durable, in commit order, at least once, replayable"
+      ),
+      if(Enum.any?(entries, &(&1.kind == :overflow)),
+        do:
+          "Dead letters the DLQ reaper evicted (queue.dlq.overflow_sink): the hook with " <>
+            "dead_letter, at least once; dedupe on idempotency_key and dead_letter.sink"
       ),
       if(Enum.any?(entries, &(&1.d.address == nil)),
         do:
@@ -288,26 +306,34 @@ defmodule Ankusa.AsyncApi do
     entries |> Enum.find(&(&1.index == index)) |> Map.fetch!(:source_id) |> sanitize()
   end
 
-  defp message(%{lifecycle?: lifecycle?, d: d} = entry) do
+  defp message(%{kind: kind, d: d} = entry) do
     %Message{
       name: entry.source_id,
-      title:
-        if(lifecycle?, do: "Ankusa lifecycle event", else: "Hook from source #{entry.source_id}"),
+      title: title(entry),
       content_type: "application/json",
-      payload: %{
-        "allOf" => [SinkMessage, %{"type" => "object", "properties" => narrowing(entry)}]
-      },
+      payload: %{"allOf" => [SinkMessage, narrowing(entry)]},
       headers: if(d.ankusa_headers, do: SinkMessageHeaders),
       bindings: nilify(d.message_bindings),
-      extensions: if(lifecycle?, do: lifecycle_extension(), else: %{})
+      extensions: if(kind == :lifecycle, do: lifecycle_extension(), else: %{})
     }
   end
 
+  defp title(%{kind: :hook, source_id: source_id}), do: "Hook from source #{source_id}"
+  defp title(%{kind: :lifecycle}), do: "Ankusa lifecycle event"
+  defp title(%{kind: :overflow}), do: "Dead letter"
+
+  # A dead letter carries its hook's source and tenant, and always `dead_letter`.
+  defp narrowing(%{kind: :overflow}),
+    do: %{"type" => "object", "required" => ["dead_letter"]}
+
   # What is fixed about this source's messages, beyond the envelope's shape.
-  defp narrowing(%{source_id: source_id, tenant_id: tenant_id, lifecycle?: lifecycle?}) do
-    %{"source_id" => %{"const" => source_id}}
-    |> put_if(is_binary(tenant_id), "tenant_id", %{"const" => tenant_id})
-    |> put_if(lifecycle?, "content_type", %{"const" => "application/cloudevents+json"})
+  defp narrowing(%{source_id: source_id, tenant_id: tenant_id, kind: kind}) do
+    properties =
+      %{"source_id" => %{"const" => source_id}}
+      |> put_if(is_binary(tenant_id), "tenant_id", %{"const" => tenant_id})
+      |> put_if(kind == :lifecycle, "content_type", %{"const" => "application/cloudevents+json"})
+
+    %{"type" => "object", "properties" => properties}
   end
 
   defp put_if(map, true, key, value), do: Map.put(map, key, value)

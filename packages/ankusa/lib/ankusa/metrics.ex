@@ -303,6 +303,14 @@ defmodule Ankusa.Metrics do
         )
       ),
       sum(
+        "ankusa.dlq.overflow.total",
+        scoped(own,
+          event_name: [:ankusa, :dlq, :overflow],
+          measurement: :count,
+          tags: [:instance] ++ ids ++ [:result]
+        )
+      ),
+      sum(
         "ankusa.quarantine.pruned.total",
         scoped(own,
           event_name: [:ankusa, :quarantine, :pruned],
@@ -714,6 +722,8 @@ defmodule Ankusa.Metrics do
           {"ankusa.dlq.bytes", [:ankusa, :queue, :state], :dead_bytes, :byte},
           {"ankusa.dlq.full", [:ankusa, :queue, :state], :dlq_full, :unit},
           {"ankusa.dlq.tenants.full", [:ankusa, :queue, :state], :dlq_tenants_full, :unit},
+          {"ankusa.dlq.overflow.refused", [:ankusa, :queue, :state], :dlq_overflow_refused,
+           :unit},
           {"ankusa.claim.leases", [:ankusa, :queue, :state], :claim_leases, :unit},
           {"ankusa.dispatch.lanes", [:ankusa, :queue, :state], :lanes, :unit},
           {"ankusa.dispatch.lanes_blocked", [:ankusa, :queue, :state], :lanes_blocked, :unit},

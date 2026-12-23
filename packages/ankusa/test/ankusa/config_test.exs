@@ -1766,7 +1766,8 @@ defmodule Ankusa.ConfigTest do
                max_rows: 10_000_000,
                max_bytes: 53_687_091_200,
                max_rows_per_tenant: 3_000_000,
-               max_bytes_per_tenant: 16_106_127_360
+               max_bytes_per_tenant: 16_106_127_360,
+               overflow_sink: nil
              }
 
       assert config.quarantine.retention_days == 14
@@ -1777,6 +1778,58 @@ defmodule Ankusa.ConfigTest do
     test "a queue.dlq override keeps the other defaults" do
       assert %{retention_days: 7, max_rows: 10_000_000, max_bytes: 53_687_091_200} =
                Config.new(queue: %{dlq: %{retention_days: 7}}).queue.dlq
+    end
+
+    test "queue.dlq.overflow_sink is nil or one sink, and a refusal never prints its opts" do
+      sink = {Ankusa.Sink.Log, [level: :info]}
+      assert Config.new(queue: %{dlq: %{overflow_sink: sink}}).queue.dlq.overflow_sink == sink
+
+      for bad <- [
+            Ankusa.Sink.Log,
+            [{Ankusa.Sink.Log, []}],
+            {Ankusa.Sink.Log, %{secret: "s3cret"}},
+            {Ankusa.Sink.Log, ["s3cret"]},
+            {Ankusa.Config, [secret: "s3cret"]},
+            {:no_such_module, []}
+          ] do
+        error =
+          assert_raise ArgumentError,
+                       ~r/^queue\.dlq\.overflow_sink must be nil or a \{module, opts\} sink, got /,
+                       fn ->
+                         Config.new(queue: %{dlq: %{overflow_sink: bad}})
+                       end
+
+        refute error.message =~ "s3cret"
+      end
+
+      assert_raise ArgumentError,
+                   "queue.dlq.overflow_sink must be nil or a {module, opts} sink, got " <>
+                     "{Ankusa.Config, [...]}",
+                   fn -> Config.new(queue: %{dlq: %{overflow_sink: {Ankusa.Config, []}}}) end
+    end
+
+    test "/v1/config shows the overflow sink's module and none of its secrets" do
+      json =
+        Config.new(
+          queue: %{
+            dlq: %{
+              overflow_sink:
+                {Ankusa.Sink.Http,
+                 url: "https://dead.example/in?token=t0ken",
+                 secret: "s3cret",
+                 allow_unsigned: false}
+            }
+          }
+        )
+        |> Ankusa.Admin.Redact.config()
+
+      assert %{"module" => "Ankusa.Sink.Http", "opts" => opts} =
+               json["queue"]["dlq"]["overflow_sink"]
+
+      assert opts["secret"] == "[REDACTED]"
+      encoded = JSON.encode!(json)
+      refute encoded =~ "s3cret"
+      refute encoded =~ "t0ken"
     end
 
     test "a tenant's share of the DLQ is at most the node's ceiling of its kind" do

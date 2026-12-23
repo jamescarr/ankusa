@@ -2186,6 +2186,24 @@ delivery to a Bandit listener the case starts on loopback,
 under an egress policy that admits `127.0.0.0/8` over plain http, carries the
 five `x-ankusa-dead-*` headers, and a reason holding a newline and non-ASCII
 characters arrives as printable ASCII.
+`dlq_overflow` (ADR 0009 §3) boots four nodes with roles `[:edge, :dispatch]`
+(nothing is archived), `queue.dlq.max_rows_per_tenant: 2` and a source whose
+sink fails every delivery for good, each with an overflow sink of the case's
+own. With one that records, `noisy`'s five hooks die and one
+`DlqReaper.reap/1` evicts three: the sink received exactly the three oldest,
+each with its hook's id and body and a `dead_letter` of sink `0`, class
+`permanent`, the reason `GET /v1/dlq` listed and the row's attempts;
+`GET /v1/dlq?tenant=noisy` has `total` 2, the `dlq.evict` audit row says
+`published` 3, the store holds only the two kept hooks, and `noisy`'s next
+hook is `201`. With one that answers `{:error, :down}` a pass evicts nothing,
+`ankusa_dlq_overflow_total{result="failed"}` is above 0 and `noisy`'s next
+hook is `503 dlq_tenant_full`. With one that refuses every row for good and
+twenty rows over the share, a pass makes eight attempts, evicts nothing, is
+`stalled`, and its `next_delay/1` is 10 000 ms. With `retention_days: 1`,
+twelve rows moved three days back (two for each of six tenants, within their
+share) and `noisy` five rows against its share of 2, one
+`reap(chunk: 2, max_chunks: 4)` publishes `noisy`'s three oldest first, then
+four aged rows, leaves eight, and `noisy`'s next hook is `201`.
 
 CI runs the gate as three jobs in `ci.yml` (a fourth, `bench-gateway`, has a scope
 output of its own: [below](#the-gateways-budgets-mise-run-benchgateway)), and

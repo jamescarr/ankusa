@@ -9,9 +9,10 @@ defmodule Ankusa.Queue.DlqReaper do
   counters, one read), and **only while its hook is still recoverable**: no
   archive obligation is left for it, and a segment the catalogue can find holds
   its id (`Ankusa.Storage.fetch/2` answers after the hook is reclaimed), or it is
-  a hook a 0.3 node archived. A row that fails the test is skipped, never
-  deleted: the compactor drains the archive, the next pass evicts what it
-  archived, and that is what keeps the disk flat.
+  a hook a 0.3 node archived, **or the overflow sink confirmed its dead letter**
+  (below). A row that fails both tests is skipped, never deleted: the compactor
+  drains the archive, the next pass evicts what it archived, and that is what
+  keeps the disk flat.
 
   A DLQ that is still over a ceiling after a pass has nothing left to evict, so
   the node cannot drain: `full?/1` turns `true` (the gauge `ankusa_dlq_full`, a
@@ -33,21 +34,46 @@ defmodule Ankusa.Queue.DlqReaper do
   cursor over the `?X` index (one seek each), which wraps at the end; nothing is
   persisted, so after a restart the walk starts over.
 
+  **The overflow sink** (ADR 0009 §3). With `queue.dlq.overflow_sink` set, the
+  rows a chunk is about to evict on the reaper's own account (retention, a
+  share, a ceiling; never an operator's purge) are published first, archived or
+  not: their delivery rows and hooks are read with two multi-gets, and each
+  hook goes to the sink with `ctx.dead_letter` (`Ankusa.Sink.Message`'s field)
+  through `Ankusa.Sink.attempt/5` and `Ankusa.Sink.safe_deliver/4`, in a task of
+  this process's own `Task.Supervisor`, at most 8 at a time and each under
+  `dispatch.attempt_timeout_ms`, once a row a pass. A row the sink confirmed is
+  evicted; any other falls back to the archived test. A round in which the sink
+  confirmed nothing ends the pass's publishing, whatever its failures were, and
+  the pass reports `stalled: true`, so the next one waits the full 10 s. A row
+  the sink refused for good (a `:permanent` failure) is entered in a named ETS
+  table this process owns (`:"ankusa_dlq_refused_<instance>"`, `seq =>
+  retry_at`, an hour on, at most 10 000 rows, the expired ones dropped at the
+  start of every pass; a refusal that does not fit is not remembered) and is
+  not offered again before then, so a cluster of such rows never holds up the
+  rows behind it. `overflow_refused/1` is the table's size. A pass publishes
+  for 30 s at most from its start, the shares and the ceilings for the first
+  22.5 s of it, and one that stops for time says `more`. Every round emits
+  `[:ankusa, :dlq, :overflow]` (`count`; `tenant_id`, `result`: `"published"`
+  or `"failed"`) once per tenant and result.
+
   **A pass**, every 10 s: the shares, then the node's ceilings, then
   `retention_days`, so the two steps that decide a refusal run before the one
   that tidies. They share the pass's 40 chunks of 500 rows: the shares and the
   ceilings may spend three quarters between them and retention has the last
   quarter, plus what they left. In the shares step the tenants over a share take
   turns, one chunk each a round. The next pass runs after 100 ms only when this
-  one evicted something and its budget, not the work, stopped it.
+  one evicted something, did not stall and its budget, not the work, stopped it.
 
   One process per instance, in the dispatch domain next to the Pipeline and the
   Replayer. Every eviction runs in this process and each batch inside the
   Replayer (`{:exclusive, fun}`), so a replay job cannot revive a row it is
-  deleting. A batch is at most `@chunk` rows of one tenant, written in one
+  deleting: the batch is built there, and keeps only the rows whose dead key is
+  still there, so a row a replay revived while its dead letter was being
+  published stays. A batch is at most `@chunk` rows of one tenant, written in one
   synced batch with its audit row (`dlq.evict`, or `dlq.purge` for an operator's
-  `DELETE /v1/dlq`): the audit row carries the count, the bytes and the range of
-  seqs and ids, not one row per hook. Every batch emits `[:ankusa, :dlq,
+  `DELETE /v1/dlq`): the audit row carries the count, the bytes, the range of
+  seqs and ids and, on `dlq.evict`, `published` (the rows the overflow sink
+  confirmed), not one row per hook. Every batch emits `[:ankusa, :dlq,
   :evicted]` (`count`, `bytes`; metadata `tenant`, `reason` and the `ids` and
   `seqs` evicted).
   """
@@ -56,7 +82,7 @@ defmodule Ankusa.Queue.DlqReaper do
 
   require Logger
 
-  alias Ankusa.{Audit, Storage, Store, Telemetry}
+  alias Ankusa.{Audit, Sink, Storage, Store, Telemetry}
   alias Ankusa.Audit.Context
   alias Ankusa.Queue.{Archive, Deliveries, Reclaim, Tenants}
   alias Ankusa.Queue.Deliveries.Counters
@@ -71,6 +97,10 @@ defmodule Ankusa.Queue.DlqReaper do
   @max_full 10_000
   @day_ms 86_400_000
   @call_timeout_ms 120_000
+  @publish_ms 30_000
+  @round 8
+  @refuse_ms 3_600_000
+  @max_refused 10_000
 
   def start_link(opts) do
     instance = Keyword.fetch!(opts, :instance)
@@ -101,6 +131,19 @@ defmodule Ankusa.Queue.DlqReaper do
     ArgumentError -> false
   end
 
+  @doc """
+  How many rows the overflow sink refused for good and are not offered to it
+  again before their hour is up: the gauge `ankusa_dlq_overflow_refused`. One
+  `:ets.info/2`; 0 while the reaper is not running.
+  """
+  @spec overflow_refused(atom()) :: non_neg_integer()
+  def overflow_refused(instance) do
+    case :ets.info(refused_table(instance), :size) do
+      :undefined -> 0
+      size -> size
+    end
+  end
+
   @doc "How many tenants are full (`full?/2`): the gauge `ankusa_dlq_tenants_full`."
   @spec tenants_full(atom()) :: non_neg_integer()
   def tenants_full(instance) do
@@ -112,12 +155,17 @@ defmodule Ankusa.Queue.DlqReaper do
 
   @doc """
   One pass, synchronously: evict what the tenants' shares, the node's ceilings
-  and retention allow. `{:ok, %{evicted: n, full: boolean, tenants_full: n,
-  more: boolean}}`; `more` says the pass's budget, not the end of the work,
-  stopped it. `opts` override the pass's `:chunk` (rows a chunk) and
-  `:max_chunks` (chunks a pass), and for a test or a drill `:tenants` (tenants
-  read from the cursor a pass) and `:max_full` (the set's cap); nothing in
-  production passes them.
+  and retention allow, publishing first what goes to the overflow sink when one
+  is configured. `{:ok, %{evicted: n, full: boolean, tenants_full: n, more:
+  boolean, stalled: boolean, published: n}}`; `more` says the pass's budget or
+  its publishing time, not the end of the work, stopped it; `stalled` that a
+  round of the overflow sink confirmed nothing, which ended the pass's
+  publishing; `published` how many rows the sink confirmed. `opts` override the
+  pass's `:chunk` (rows a chunk), `:max_chunks` (chunks a pass) and
+  `:publish_ms` (its publishing time, 30 000), and for a test or a drill
+  `:tenants` (tenants read from the cursor a pass), `:max_full` (the set's cap)
+  and `:max_refused` (the refused table's cap); nothing in production passes
+  them.
   """
   @spec reap(atom(), keyword()) ::
           {:ok,
@@ -125,7 +173,9 @@ defmodule Ankusa.Queue.DlqReaper do
              evicted: non_neg_integer(),
              full: boolean(),
              tenants_full: non_neg_integer(),
-             more: boolean()
+             more: boolean(),
+             stalled: boolean(),
+             published: non_neg_integer()
            }}
           | {:error, term()}
   def reap(instance, opts \\ []), do: call(instance, {:reap, opts})
@@ -133,8 +183,10 @@ defmodule Ankusa.Queue.DlqReaper do
   @doc false
   # The delay before the next pass: soon only after a pass that evicted
   # something and was stopped by its budget; a pass that spent its budget on rows
-  # that may not go waits the full interval, as does one that failed.
+  # that may not go waits the full interval, as do one that failed and one whose
+  # overflow sink stalled (so a failing sink sees one round every 10 s).
   @spec next_delay({:ok, map()} | {:error, term()}) :: pos_integer()
+  def next_delay({:ok, %{stalled: true}}), do: @interval_ms
   def next_delay({:ok, %{more: true, evicted: evicted}}) when evicted > 0, do: @backoff_ms
   def next_delay(_result), do: @interval_ms
 
@@ -173,9 +225,27 @@ defmodule Ankusa.Queue.DlqReaper do
     Process.flag(:trap_exit, true)
     set_full(instance, false)
     :ets.new(table(instance), [:named_table, :set, :protected, read_concurrency: true])
+    :ets.new(refused_table(instance), [:named_table, :set, :protected])
+    {:ok, sup} = Task.Supervisor.start_link()
     Process.send_after(self(), :tick, @interval_ms)
-    {:ok, %{instance: instance, over: %{}, cursor: 0, turn: 0}}
+
+    {:ok,
+     %{
+       instance: instance,
+       over: %{},
+       cursor: 0,
+       turn: 0,
+       sink: Ankusa.config(instance).queue.dlq.overflow_sink,
+       sup: sup
+     }}
   end
+
+  # A crash report prints the state: the overflow sink's opts carry credentials.
+  @impl true
+  def format_status(%{state: %{sink: {mod, _opts}} = state} = status),
+    do: %{status | state: %{state | sink: mod}}
+
+  def format_status(status), do: status
 
   @impl true
   def terminate(_reason, %{instance: instance}),
@@ -202,12 +272,15 @@ defmodule Ankusa.Queue.DlqReaper do
     {:noreply, state}
   end
 
+  def handle_info({:EXIT, sup, reason}, %{sup: sup} = state), do: {:stop, reason, state}
+
   def handle_info(_message, state), do: {:noreply, state}
 
   # ── a pass ────────────────────────────────────────────────────────────────
 
   # The shares, the node's ceilings, retention: the first two may spend
-  # `front` chunks between them, retention has the rest. `{result, state}`.
+  # `front` chunks and the first three quarters of the publishing time between
+  # them, retention has the rest. `{result, state}`.
   defp reap_pass(%{instance: instance} = state, opts) do
     dlq = Ankusa.config(instance).queue.dlq
     chunk = Keyword.get(opts, :chunk, @chunk)
@@ -215,12 +288,14 @@ defmodule Ankusa.Queue.DlqReaper do
     front = max_chunks - div(max_chunks, 4)
     cutoff = System.system_time(:millisecond) - dlq.retention_days * @day_ms
     %{lo: lo, hi: hi} = Keys.family(:dead)
+    pub = publisher(state, opts)
 
-    with {:ok, shares, state} <- shares_step(state, dlq, chunk, front, opts),
+    with {:ok, shares, pub, state} <- shares_step(state, dlq, chunk, front, pub, opts),
          {:ok, trimmed} <-
            evict_range(instance, {lo, hi}, &over_reason(&1, dlq), %{
              chunk: chunk,
-             chunks: max(front - shares.chunks, 0)
+             chunks: max(front - shares.chunks, 0),
+             pub: pub
            }),
          {:ok, aged} <-
            evict_range(
@@ -229,24 +304,75 @@ defmodule Ankusa.Queue.DlqReaper do
              fn _ -> {:ok, "retention", chunk} end,
              %{
                chunk: chunk,
-               chunks: max(max_chunks - shares.chunks - trimmed.chunks, 0)
+               chunks: max(max_chunks - shares.chunks - trimmed.chunks, 0),
+               pub: %{trimmed.pub | deadline: trimmed.pub.end}
              }
            ),
          {:ok, counters} <- Counters.read(instance, 0) do
       full = over_reason(counters, dlq) != :under
       set_full(instance, full)
+      pub = aged.pub
 
       {{:ok,
         %{
           evicted: shares.deleted + trimmed.deleted + aged.deleted,
           full: full,
           tenants_full: tenants_full(instance),
-          more: shares.more or trimmed.more or aged.more
+          more: shares.more or trimmed.more or aged.more or pub.more,
+          stalled: pub.stalled,
+          published: pub.published
         }}, state}
     else
       {:error, reason} -> {{:error, reason}, state}
     end
   end
+
+  # What a pass's publishing carries from chunk to chunk: the sink's attempt
+  # (`fun`, `nil` with no overflow sink, a closure so the sink's opts are no
+  # argument a crash report prints), whether a round stalled, whether time ran
+  # out (`more`), the rows confirmed, the rows offered and not confirmed this
+  # pass (`offered`, `{seq, sink}`: once a row a pass), and the deadlines in
+  # monotonic ms: `deadline` for the step running, `end` for the pass.
+  defp publisher(%{instance: instance} = state, opts) do
+    publish_ms = Keyword.get(opts, :publish_ms, @publish_ms)
+    now = now_ms()
+
+    pub = %{
+      fun: nil,
+      instance: instance,
+      sup: state.sup,
+      timeout: Ankusa.config(instance).dispatch.attempt_timeout_ms,
+      refused: refused_table(instance),
+      max_refused: Keyword.get(opts, :max_refused, @max_refused),
+      deadline: now + publish_ms - div(publish_ms, 4),
+      end: now + publish_ms,
+      stalled: false,
+      more: false,
+      published: 0,
+      offered: %{}
+    }
+
+    case state.sink do
+      nil ->
+        pub
+
+      {mod, sink_opts} ->
+        :ets.select_delete(pub.refused, [{{:_, :"$1"}, [{:"=<", :"$1", now}], [true]}])
+
+        attempt = fn env, ctx ->
+          Sink.attempt(mod, env, 1, nil, fn -> Sink.safe_deliver(mod, env, ctx, sink_opts) end)
+        end
+
+        %{pub | fun: attempt}
+    end
+  end
+
+  # What an operator's purge walks with: it publishes nothing.
+  defp idle_publisher do
+    %{fun: nil, stalled: false, more: false, published: 0, offered: %{}, refused: nil}
+  end
+
+  defp now_ms, do: System.monotonic_time(:millisecond)
 
   # ── a tenant's share ──────────────────────────────────────────────────────
 
@@ -254,17 +380,18 @@ defmodule Ankusa.Queue.DlqReaper do
   # from the cursor; those over a share take turns, one chunk each a round,
   # until none is left that is over and evicted something, or `budget` chunks are
   # spent. Fullness is read from the counters when the step ends.
-  defp shares_step(%{instance: instance} = state, dlq, chunk, budget, opts) do
+  defp shares_step(%{instance: instance} = state, dlq, chunk, budget, pub, opts) do
     scan = Keyword.get(opts, :tenants, @scan_tenants)
 
     with {:ok, found, exhausted?} <- Deliveries.dead_ords(instance, state.cursor, scan),
          examined = (Map.keys(state.over) ++ found) |> Enum.uniq() |> Enum.sort(),
          {:ok, overs} <- over_shares(instance, examined, dlq),
-         {:ok, done} <- share_rounds(instance, rotate(overs, state.turn), dlq, chunk, budget),
+         {:ok, done} <-
+           share_rounds(instance, rotate(overs, state.turn), dlq, chunk, budget, pub),
          {:ok, still} <- over_shares(instance, overs, dlq) do
       state = mark_full(state, still, Keyword.get(opts, :max_full, @max_full))
       cursor = if exhausted?, do: 0, else: List.last(found)
-      {:ok, done, %{state | cursor: cursor, turn: done.turn}}
+      {:ok, done, done.pub, %{state | cursor: cursor, turn: done.turn}}
     end
   end
 
@@ -291,9 +418,9 @@ defmodule Ankusa.Queue.DlqReaper do
     rest ++ before
   end
 
-  defp share_rounds(instance, ords, dlq, chunk, budget) do
+  defp share_rounds(instance, ords, dlq, chunk, budget, pub) do
     job = %{instance: instance, dlq: dlq, chunk: chunk}
-    share_round(job, ords, [], budget, %{deleted: 0, chunks: 0, more: false, turn: 0})
+    share_round(job, ords, [], budget, %{deleted: 0, chunks: 0, more: false, turn: 0, pub: pub})
   end
 
   # `queue` is this round's tenants, `next` the next round's (reversed).
@@ -317,8 +444,21 @@ defmodule Ankusa.Queue.DlqReaper do
   defp share_turn(job, {ord, reason, hint}, {rest, next, left}, acc) do
     with {:ok, candidates} <- Deliveries.dead_candidates_of(job.instance, ord, job.chunk),
          {:ok, done} <-
-           evict_chunk(job.instance, candidates, reason, Context.system(), min(job.chunk, hint)) do
-      acc = %{acc | deleted: acc.deleted + done.deleted, chunks: acc.chunks + 1, turn: ord}
+           evict_chunk(
+             job.instance,
+             candidates,
+             {reason, Context.system()},
+             min(job.chunk, hint),
+             acc.pub
+           ) do
+      acc = %{
+        acc
+        | deleted: acc.deleted + done.deleted,
+          chunks: acc.chunks + 1,
+          turn: ord,
+          pub: done.pub
+      }
+
       next = if done.deleted > 0, do: [ord | next], else: next
       share_round(job, rest, next, left - 1, acc)
     end
@@ -488,7 +628,7 @@ defmodule Ankusa.Queue.DlqReaper do
       context: Map.get(opts, :context, Context.system())
     }
 
-    walk(job, range, opts.chunks, @empty)
+    walk(job, range, opts.chunks, Map.put(@empty, :pub, Map.get(opts, :pub, idle_publisher())))
   end
 
   defp walk(job, range, chunks, acc) do
@@ -515,13 +655,15 @@ defmodule Ankusa.Queue.DlqReaper do
   defp walk_chunk(job, {_lower, upper} = range, chunks, acc, want, reason) do
     with {:ok, candidates, last, exhausted?} <-
            Deliveries.dead_candidates(job.instance, range, job.filter, job.chunk, @max_scan),
-         {:ok, done} <- evict_chunk(job.instance, candidates, reason, job.context, want) do
+         {:ok, done} <-
+           evict_chunk(job.instance, candidates, {reason, job.context}, want, acc.pub) do
       acc = %{
         acc
         | deleted: acc.deleted + done.deleted,
           bytes: acc.bytes + done.bytes,
           unarchived: acc.unarchived + done.unarchived,
-          chunks: acc.chunks + 1
+          chunks: acc.chunks + 1,
+          pub: done.pub
       }
 
       if exhausted? or last == nil,
@@ -530,46 +672,235 @@ defmodule Ankusa.Queue.DlqReaper do
     end
   end
 
-  # One chunk: the rows whose hook is recoverable are evicted (a synced batch per
-  # tenant with its audit row), the others are counted and left.
-  defp evict_chunk(_instance, [], _reason, _context, _want),
-    do: {:ok, %{deleted: 0, bytes: 0, unarchived: 0}}
+  # One chunk: the first `want` rows that are archived or may be offered to the
+  # overflow sink are the targets; those that may be offered are published, and
+  # the targets the sink confirmed or whose hook is recoverable are evicted (a
+  # synced batch per tenant with its audit row). The others are left. `{:ok,
+  # done}`, `done.pub` the publishing state after the chunk.
+  defp evict_chunk(_instance, [], _why, _want, pub),
+    do: {:ok, %{deleted: 0, bytes: 0, unarchived: 0, pub: pub}}
 
-  defp evict_chunk(instance, candidates, reason, context, want) do
+  defp evict_chunk(instance, candidates, {reason, context}, want, pub) do
     with {:ok, recoverable, unarchived} <- split_recoverable(instance, candidates),
-         {:ok, evicted} <-
-           evict_by_tenant(instance, Enum.take(recoverable, want), reason, context) do
+         archived = Map.new(recoverable, &{&1, true}),
+         {offerable, pub} = offerable(candidates, reason, pub),
+         targets =
+           candidates
+           |> Enum.filter(&(Map.has_key?(archived, &1) or Map.has_key?(offerable, &1)))
+           |> Enum.take(want),
+         {:ok, confirmed, pub} <-
+           publish(instance, Enum.filter(targets, &Map.has_key?(offerable, &1)), pub),
+         evictable =
+           Enum.filter(targets, &(Map.has_key?(archived, &1) or confirmed?(confirmed, &1))),
+         {:ok, evicted} <- evict_by_tenant(instance, evictable, {reason, context}, confirmed) do
+      forget_refused(pub, evicted)
+
       {:ok,
        %{
          deleted: length(evicted),
          bytes: evicted |> Enum.map(& &1.size) |> Enum.sum(),
-         unarchived: unarchived
+         unarchived: unarchived,
+         pub: pub
        }}
     end
   end
 
-  defp evict_by_tenant(_instance, [], _reason, _context), do: {:ok, []}
+  # ── the overflow sink ─────────────────────────────────────────────────────
 
-  defp evict_by_tenant(instance, recoverable, reason, context) do
-    recoverable
+  # The candidates this chunk may offer to the overflow sink, as a set: none for
+  # a purge, without a sink or once the pass stalled; otherwise the rows not
+  # offered yet this pass and not refused for good within the hour, and none
+  # either once the step's time is up, which the pass reports as `more`.
+  defp offerable(_candidates, "purge", pub), do: {%{}, pub}
+  defp offerable(_candidates, _reason, %{fun: nil} = pub), do: {%{}, pub}
+  defp offerable(_candidates, _reason, %{stalled: true} = pub), do: {%{}, pub}
+
+  defp offerable(candidates, _reason, pub) do
+    now = now_ms()
+
+    rows =
+      Enum.reject(candidates, fn {_key, seq, sink, _ord, _source, _id} ->
+        Map.has_key?(pub.offered, {seq, sink}) or refused?(pub.refused, seq, now)
+      end)
+
+    cond do
+      rows == [] -> {%{}, pub}
+      now >= pub.deadline -> {%{}, %{pub | more: true}}
+      true -> {Map.new(rows, &{&1, true}), pub}
+    end
+  end
+
+  defp refused?(table, seq, now) do
+    case :ets.lookup(table, seq) do
+      [{^seq, retry_at}] -> retry_at > now
+      [] -> false
+    end
+  end
+
+  defp confirmed?(confirmed, {_key, seq, sink, _ord, _source, _id}),
+    do: Map.has_key?(confirmed, {seq, sink})
+
+  # `{:ok, confirmed, pub}`: the `{seq, sink}` of the rows the sink confirmed.
+  # A row whose delivery row or hook does not read is a failure, never offered.
+  defp publish(_instance, [], pub), do: {:ok, %{}, pub}
+
+  defp publish(instance, rows, pub) do
+    with {:ok, letters} <- Deliveries.dead_letters(instance, rows) do
+      {ready, broken} =
+        rows
+        |> Enum.zip(letters)
+        |> Enum.split_with(fn {_row, letter} -> letter != :error end)
+
+      names =
+        rows |> Enum.map(&elem(&1, 3)) |> Enum.uniq() |> Map.new(&{&1, tenant_name(instance, &1)})
+
+      broken = Enum.map(broken, &elem(&1, 0))
+      pub = Enum.reduce(broken, pub, &offered(&2, &1))
+      report(instance, names, broken, "failed")
+
+      ready = for {row, {:ok, env, dead_letter}} <- ready, do: {row, env, dead_letter}
+      {pub, confirmed} = rounds(instance, names, ready, pub, %{})
+      {:ok, confirmed, %{pub | published: pub.published + map_size(confirmed)}}
+    end
+  end
+
+  # At most `@round` attempts at a time, until the rows run out, a round confirms
+  # nothing (the pass stalls) or the step's time is up (`more`).
+  defp rounds(_instance, _names, [], pub, confirmed), do: {pub, confirmed}
+
+  defp rounds(instance, names, rows, pub, confirmed) do
+    if now_ms() >= pub.deadline do
+      {%{pub | more: true}, confirmed}
+    else
+      {round, rest} = Enum.split(rows, @round)
+      results = attempt_round(instance, round, pub)
+
+      {ok, failed} =
+        round
+        |> Enum.zip(results)
+        |> Enum.split_with(fn {_row, result} -> result == :ok end)
+
+      ok = Enum.map(ok, fn {{row, _env, _dead}, :ok} -> row end)
+      report(instance, names, ok, "published")
+      report(instance, names, Enum.map(failed, fn {{row, _env, _dead}, _} -> row end), "failed")
+
+      pub =
+        Enum.reduce(failed, pub, fn {{row, _env, _dead}, {:error, reason}}, pub ->
+          failed(pub, row, reason)
+        end)
+
+      confirmed =
+        Enum.reduce(ok, confirmed, fn {_key, seq, sink, _ord, _source, _id}, acc ->
+          Map.put(acc, {seq, sink}, true)
+        end)
+
+      if ok == [],
+        do: {%{pub | stalled: true}, confirmed},
+        else: rounds(instance, names, rest, pub, confirmed)
+    end
+  end
+
+  # One task per row under the reaper's own supervisor, each given
+  # `dispatch.attempt_timeout_ms`: one that has not answered by then is killed
+  # and counts as a failure, as does one that exited.
+  defp attempt_round(instance, round, pub) do
+    round
+    |> Enum.map(fn {_row, env, dead_letter} ->
+      ctx = %{
+        instance: instance,
+        source_id: env.source_id,
+        tenant_id: env.tenant_id,
+        attempt: 1,
+        dead_letter: dead_letter
+      }
+
+      Task.Supervisor.async_nolink(pub.sup, fn -> pub.fun.(env, ctx) end)
+    end)
+    |> Task.yield_many(pub.timeout)
+    |> Enum.map(fn {task, result} ->
+      case result || Task.shutdown(task, :brutal_kill) do
+        {:ok, :ok} -> :ok
+        {:ok, {:error, _reason} = error} -> error
+        {:ok, other} -> {:error, {:bad_return, other}}
+        {:exit, reason} -> {:error, {:exit, reason}}
+        nil -> {:error, :timeout}
+      end
+    end)
+  end
+
+  defp offered(pub, {_key, seq, sink, _ord, _source, _id}),
+    do: %{pub | offered: Map.put(pub.offered, {seq, sink}, true)}
+
+  # A row the sink refused for good is not offered again for an hour, while the
+  # table has room; any other failure only waits for the next pass.
+  defp failed(pub, {_key, seq, _sink, _ord, _source, _id} = row, reason) do
+    with {:permanent, _} <- Sink.classify(reason),
+         size when size < pub.max_refused <- :ets.info(pub.refused, :size) do
+      :ets.insert(pub.refused, {seq, now_ms() + @refuse_ms})
+    end
+
+    offered(pub, row)
+  end
+
+  defp forget_refused(%{refused: nil}, _evicted), do: :ok
+  defp forget_refused(_pub, []), do: :ok
+
+  defp forget_refused(%{refused: table}, evicted),
+    do: Enum.each(evicted, &:ets.delete(table, &1.seq))
+
+  # One `[:ankusa, :dlq, :overflow]` per tenant and result.
+  defp report(_instance, _names, [], _result), do: :ok
+
+  defp report(instance, names, rows, result) do
+    rows
+    |> Enum.frequencies_by(fn {_key, _seq, _sink, ord, _source, _id} -> ord end)
+    |> Enum.each(fn {ord, count} ->
+      Telemetry.emit([:dlq, :overflow], %{count: count}, %{
+        instance: instance,
+        tenant_id: Map.get(names, ord),
+        result: result
+      })
+    end)
+  end
+
+  # The instance name is operator config: one atom per instance, never request input.
+  # sobelow_skip ["DOS.BinToAtom"]
+  defp refused_table(instance), do: :"ankusa_dlq_refused_#{instance}"
+
+  defp evict_by_tenant(_instance, [], _why, _confirmed), do: {:ok, []}
+
+  defp evict_by_tenant(instance, rows, why, confirmed) do
+    rows
     |> Enum.group_by(fn {_key, _seq, _sink, ord, _source, _id} -> ord end)
     |> Enum.reduce_while({:ok, []}, fn {ord, group}, {:ok, done} ->
-      case evict_group(instance, ord, group, reason, context) do
+      case evict_group(instance, ord, group, why, confirmed) do
         {:ok, evicted} -> {:cont, {:ok, done ++ evicted}}
         {:error, reason} -> {:halt, {:error, reason}}
       end
     end)
   end
 
-  defp evict_group(instance, ord, group, reason, context) do
-    tenant =
-      case Tenants.name(instance, ord) do
-        {:ok, name} -> name
-        _ -> nil
-      end
+  defp evict_group(instance, ord, group, {reason, context}, confirmed) do
+    tenant = tenant_name(instance, ord)
 
-    with {:ok, ops, evicted} <- Deliveries.evict_ops(instance, group),
-         :ok <- commit(instance, context, audit_attrs(tenant, reason, evicted), ops) do
+    # Inside the Replayer, so no replay step revives a row the batch deletes:
+    # the rows a replay revived since they were read (their dead key is gone)
+    # are dropped before the batch is built.
+    batch = fn ->
+      with {:ok, group} <- Deliveries.still_dead(instance, group),
+           {:ok, ops, evicted} <- Deliveries.evict_ops(instance, group) do
+        published = Enum.count(evicted, &Map.has_key?(confirmed, {&1.seq, &1.sink}))
+
+        if evicted == [] do
+          {:ok, []}
+        else
+          attrs = audit_attrs(tenant, reason, evicted, published)
+          with :ok <- Audit.commit(instance, context, attrs, ops), do: {:ok, evicted}
+        end
+      end
+    end
+
+    with {:ok, [_ | _] = evicted} <- exclusive(instance, batch) do
       pairs = Enum.map(evicted, &{&1.seq, Keys.cleared(&1.seq, 0, &1.sink)})
 
       # A failed reclaim only defers: the markers stay, and the sweep finds them.
@@ -582,9 +913,11 @@ defmodule Ankusa.Queue.DlqReaper do
     end
   end
 
-  # The batch, inside the Replayer so no replay step revives a row it deletes.
-  defp commit(instance, context, attrs, ops) do
-    exclusive(instance, fn -> Audit.commit(instance, context, attrs, ops) end)
+  defp tenant_name(instance, ord) do
+    case Tenants.name(instance, ord) do
+      {:ok, name} -> name
+      _ -> nil
+    end
   end
 
   defp exclusive(instance, fun) do
@@ -594,22 +927,28 @@ defmodule Ankusa.Queue.DlqReaper do
     end
   end
 
-  defp audit_attrs(tenant, reason, evicted) do
+  defp audit_attrs(tenant, reason, evicted, published) do
     seqs = Enum.map(evicted, & &1.seq)
     ids = for %{id: id} when is_binary(id) <- evicted, do: id
 
-    %{
-      action: if(reason == "purge", do: "dlq.purge", else: "dlq.evict"),
-      tenant: tenant,
-      resource: "dlq",
-      detail: %{
-        "reason" => reason,
-        "count" => length(evicted),
-        "bytes" => evicted |> Enum.map(& &1.size) |> Enum.sum(),
-        "seqs" => [Enum.min(seqs), Enum.max(seqs)],
-        "ids" => if(ids == [], do: [], else: [Enum.min(ids), Enum.max(ids)])
-      }
+    detail = %{
+      "reason" => reason,
+      "count" => length(evicted),
+      "bytes" => evicted |> Enum.map(& &1.size) |> Enum.sum(),
+      "seqs" => [Enum.min(seqs), Enum.max(seqs)],
+      "ids" => if(ids == [], do: [], else: [Enum.min(ids), Enum.max(ids)])
     }
+
+    if reason == "purge" do
+      %{action: "dlq.purge", tenant: tenant, resource: "dlq", detail: detail}
+    else
+      %{
+        action: "dlq.evict",
+        tenant: tenant,
+        resource: "dlq",
+        detail: Map.put(detail, "published", published)
+      }
+    end
   end
 
   defp emit(instance, tenant, reason, evicted) do

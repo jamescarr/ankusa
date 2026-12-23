@@ -20,7 +20,8 @@ defmodule Ankusa.Admin.Redact do
 
   **Closed** covers everything inside a `{module, opts}` pair (sinks,
   verifiers, source store, blob store, codec, retry policy, route resolver,
-  routes store, lifecycle sinks) and a source's stored JSON spec. For each
+  routes store, lifecycle sinks, the DLQ's overflow sink) and a source's stored
+  JSON spec. For each
   key/value, the first matching rule wins:
 
     1. under `headers`, names stay and values become `"[REDACTED]"`;

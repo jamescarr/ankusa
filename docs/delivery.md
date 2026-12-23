@@ -1713,6 +1713,71 @@ is. The next pass runs after 100 ms when this one evicted something and its
 budget, not the work, stopped it, and after the full 10 s otherwise, including
 a pass that spent its budget on rows that may not go.
 
+### The overflow sink
+
+A node without the `:storage` role archives nothing, so none of its dead rows
+ever passes the archived test: at a ceiling, or at a tenant's share, it refuses
+hooks until an operator replays. `queue.dlq.overflow_sink` gives the reaper
+somewhere to send them
+([ADR 0009 §3](https://github.com/jamescarr/ankusa/blob/main/docs/adr/0009-dlq-tenant-share-and-overflow-sink.md)).
+It is `nil` (the default) or one sink, `{module, opts}`, any `Ankusa.Sink`.
+It belongs to no source, so it takes no template, filter or ordering, like a
+lifecycle sink; an `Ankusa.Sink.Http` there is checked against `egress` at
+boot, `GET /v1/config` shows its module and none of its secrets, and it is not
+reloadable.
+
+**What is published, and when.** With a sink configured, every row the reaper
+is about to evict on its own account (retention, a tenant's share, a node
+ceiling), archived or not, is published first as a
+[dead letter](#dead-letters-on-the-wire): the hook, its body or its claim, plus
+the sink, class, reason, attempts and time it died with. A row may then go when
+its hook is archived **or** when the overflow sink confirmed its dead letter,
+and an evicted hook nothing else owes is deleted (at once on a node that does
+not archive). An operator's `DELETE /v1/dlq` publishes nothing and keeps the
+archived test. The `dlq.evict` audit row says how many of its rows were
+`published`, and `ankusa_dlq_overflow_total{result="published"|"failed"}`
+counts the attempts.
+
+**At least once.** A pass that dies, or whose batch fails, between the sink's
+confirm and the delete publishes the same dead letters again. Dedupe on
+`idempotency_key` and `dead_letter.sink`: one hook can die for two sinks.
+
+**What a replay can still reach.** A dead letter that overflowed is out of
+`GET /v1/dlq`, and a `kind: dlq` replay cannot revive it: whoever consumes the
+overflow sink owns it from there. On a node that archives, the hook itself can
+still be sent again with a `kind: archive` replay. A replay job that revives a
+row while its dead letter is being published wins: the delete keeps only the
+rows that are still dead.
+
+**A large body** travels as a claim when the sink's `inline_max_bytes` says so,
+as any queue delivery does. The claim lives as long as claims do
+(`claim_check.retention_days`), so drain the overflow sink within that window,
+or raise its `inline_max_bytes`. With no claim store the publish fails and the
+row falls back to the archived test.
+
+**When the sink fails.** The reaper publishes in rounds of at most 8 at a time,
+each attempt under `dispatch.attempt_timeout_ms`, once a row a pass. A row the
+sink did not confirm (an error, a timeout, a row or hook that does not read)
+falls back to the archived test: it leaves without its dead letter when its
+hook is archived and stays otherwise, so a sink that is down keeps ingest open
+on a node that archives and brings back the refusal on one that does not. A
+round in which the sink confirmed nothing ends the publishing for the rest of
+the pass, whatever its failures were (a sink that answers `401` for every row
+is as unusable as one that is down), and the next pass waits the full 10 s: a
+failing sink sees at most 8 attempts every 10 s. A row the sink refused for
+good (a `:permanent` failure, a body it always answers `413` to) is not offered
+again for an hour (at most 10 000 such rows are remembered, in memory;
+`ankusa_dlq_overflow_refused` is the count), so a cluster of them is walked
+past, eight a pass, and never holds up the rows behind it.
+
+**How long a backlog takes.** A pass publishes for 30 s at most, the shares and
+the ceilings for the first 22.5 s of it, so retention always has the last
+7.5 s; a pass that stops for time runs again 100 ms later. The sink's rate
+bounds the drain: 8 in flight ÷ the attempt's latency, so about 160 rows/s at
+50 ms, and a node that has kept 10 000 000 aged rows takes about 17 hours. The
+order of a pass is what keeps a tenant over its share from waiting behind
+them.
+
 ### Dead letters on the wire
 
 A dead letter is a hook published because its delivery died, as any delivery
@@ -1746,9 +1811,8 @@ for a row with no class), `x-ankusa-dead-reason` (every byte outside
 One hook can die for two sinks, so a consumer dedupes dead letters on
 `idempotency_key` and `dead_letter.sink`. No SDK has an accessor for the field
 yet: read the key. The producer vector `producer.dead_letter` in
-`conformance/cases/producer.json` pins it. The format is defined ahead of its
-publisher: no sink is handed a dead letter yet; the overflow sink of ADR 0009
-§3 will be the first.
+`conformance/cases/producer.json` pins it. The DLQ's
+[overflow sink](#the-overflow-sink) is what publishes dead letters.
 
 ## Quarantine
 
