@@ -180,6 +180,12 @@ defmodule Ankusa.Config do
             # `503 dlq_tenant_full`. Each share is at most the node's ceiling of
             # its kind; a node whose hooks all belong to one tenant sets both to
             # the node's ceilings to keep what 0.8 did. Integers >= 1.
+            # `overflow_sink` is `nil` or one `{module, opts}` sink (ADR 0009 §3):
+            # the reaper publishes every row it evicts on its own account to it
+            # as a dead letter, and a row the sink confirmed may go even when its
+            # hook is not archived. It has no source (no template, filter or
+            # ordering), an `Ankusa.Sink.Http` there is checked against `egress`
+            # at boot, `/v1/config` redacts its opts, and it is not reloadable.
             #
             # `max_oldest_due_ms` is the readiness threshold on the backlog: once
             # the oldest due row has waited longer, `GET /ready` says
@@ -214,7 +220,8 @@ defmodule Ankusa.Config do
                 max_rows: 10_000_000,
                 max_bytes: 53_687_091_200,
                 max_rows_per_tenant: 3_000_000,
-                max_bytes_per_tenant: 16_106_127_360
+                max_bytes_per_tenant: 16_106_127_360,
+                overflow_sink: nil
               },
               max_oldest_due_ms: nil,
               rocksdb: %{
@@ -1036,6 +1043,8 @@ defmodule Ankusa.Config do
       &(&1 == nil or (is_integer(&1) and &1 >= 1))
     )
 
+    validate_overflow_sink!(config.queue.dlq.overflow_sink)
+
     if config.archive.retention_days != nil and
          config.archive.retention_days > config.storage.catalogue_retention_days do
       raise ArgumentError,
@@ -1044,6 +1053,32 @@ defmodule Ankusa.Config do
               "a segment object is deleted together with its catalogue row, so the " <>
               "catalogue would forget segments it never deleted"
     end
+  end
+
+  # `nil` or one sink. The message shows a pair as `{Mod, [...]}`: its opts may
+  # hold a credential, and this raise is printed at boot.
+  defp validate_overflow_sink!(nil), do: :ok
+
+  defp validate_overflow_sink!({module, opts} = sink) when is_atom(module) do
+    unless is_list(opts) and Keyword.keyword?(opts) and Code.ensure_loaded?(module) and
+             function_exported?(module, :deliver, 3) do
+      invalid_overflow_sink!(sink)
+    end
+
+    :ok
+  end
+
+  defp validate_overflow_sink!(other), do: invalid_overflow_sink!(other)
+
+  defp invalid_overflow_sink!(value) do
+    shown =
+      case value do
+        {module, _opts} when is_atom(module) -> "{#{inspect(module)}, [...]}"
+        other -> inspect(other)
+      end
+
+    raise ArgumentError,
+          "queue.dlq.overflow_sink must be nil or a {module, opts} sink, got #{shown}"
   end
 
   defp validate_ranges!(config) do

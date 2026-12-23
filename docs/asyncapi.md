@@ -37,7 +37,12 @@ provider's own body is opaque bytes inside it; the document does not describe it
 `dead_letter` is not required either: only a dead letter carries it, the hook
 published because its delivery died, with the `sink`, `error_class`, `reason`,
 `attempts` and `dead_lettered_at` it died with
-([`delivery.md`](delivery.md#dead-letters-on-the-wire)).
+([`delivery.md`](delivery.md#dead-letters-on-the-wire)). The DLQ's overflow
+sink (`queue.dlq.overflow_sink`, [`delivery.md`](delivery.md#the-overflow-sink)),
+when it describes a channel, has one of its own: its message is named
+`ankusa:dead-letters`, and its payload is `SinkMessageV1` with `dead_letter`
+required (a dead letter's `source_id` and `tenant_id` are its hook's, so
+neither is narrowed).
 `instance` is the name of the instance that publishes and `region` the one its
 config sets (`node.region`; `null` when it sets none). An instance that sets a
 region also says so once for the whole document, in its top-level `x-ankusa-region`

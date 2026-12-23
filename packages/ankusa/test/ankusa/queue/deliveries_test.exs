@@ -1,3 +1,21 @@
+defmodule Ankusa.Queue.DeliveriesTest.OverflowSink do
+  @moduledoc false
+  # The DLQ's overflow sink in these tests: sends `{:overflow, seq, dead_letter}`
+  # to `opts[:pid]` and answers what `opts[:answer]` says for the hook (a
+  # function of the envelope, or of the envelope and the ctx).
+  @behaviour Ankusa.Sink
+
+  @impl true
+  def deliver(env, ctx, opts) do
+    send(Keyword.fetch!(opts, :pid), {:overflow, env.seq, ctx.dead_letter})
+
+    case Keyword.fetch!(opts, :answer) do
+      answer when is_function(answer, 2) -> answer.(env, ctx)
+      answer -> answer.(env)
+    end
+  end
+end
+
 defmodule Ankusa.Queue.DeliveriesTest do
   @moduledoc """
   The tenant key layout (ADR 0001): tenant ordinals, the per-tenant counters
@@ -944,6 +962,315 @@ defmodule Ankusa.Queue.DeliveriesTest do
       assert DlqReaper.next_delay({:ok, %{more: true, evicted: 0}}) == 10_000
       assert DlqReaper.next_delay({:ok, %{more: false, evicted: 5}}) == 10_000
       assert DlqReaper.next_delay({:error, :store_unavailable}) == 10_000
+    end
+
+    # ── the overflow sink (ADR 0009 §3) ─────────────────────────────────────
+
+    # `n` hooks of `tenant` with one sink each, dead at `at` (the oldest first);
+    # their seqs, oldest first.
+    defp kill_one_sink(inst, tenant, n, at \\ System.system_time(:millisecond)) do
+      entries = for _ <- 1..n, do: %{envelope: envelope(tenant), sinks: [{Log, []}]}
+      {:ok, _results} = Queue.enqueue(inst, entries)
+      kill_rows(inst, due_of(inst, tenant), at)
+      dead_seqs(inst, tenant)
+    end
+
+    # The overflow sink: records every attempt in the test process and answers
+    # what `answer` says for the hook.
+    defp overflow(answer \\ fn _env -> :ok end, extra \\ []),
+      do: {Ankusa.Queue.DeliveriesTest.OverflowSink, [pid: self(), answer: answer] ++ extra}
+
+    defp offered_seqs do
+      receive do
+        {:overflow, seq, _dead_letter} -> [seq | offered_seqs()]
+      after
+        0 -> []
+      end
+    end
+
+    defp overflow_node(dlq, overrides \\ []),
+      do: start_instance([queue: %{dlq: dlq}] ++ overrides)
+
+    test "dlq reaper: an archived row is published too, and the audit row counts it" do
+      inst = overflow_node(%{max_rows_per_tenant: 1, overflow_sink: overflow()})
+      [first, second, _third] = kill_one_sink(inst, "acme", 3)
+      archive_all(inst)
+      start_supervised!({DlqReaper, instance: inst})
+
+      assert {:ok, %{evicted: 2, published: 2, stalled: false}} = DlqReaper.reap(inst)
+      assert Enum.sort(offered_seqs()) == Enum.sort([first, second])
+      assert dead_of(inst, "acme") == 1
+
+      assert {:ok, %{entries: [%{detail: %{"published" => 2, "count" => 2}}]}} =
+               Ankusa.Audit.list(inst, action: "dlq.evict")
+    end
+
+    test "dlq reaper: on a node that archives nothing, the rows the sink confirmed leave with their hooks" do
+      inst =
+        overflow_node(%{max_rows_per_tenant: 1, overflow_sink: overflow()}, roles: [:edge])
+
+      at = System.system_time(:millisecond)
+      [first, second, third] = kill_one_sink(inst, "acme", 3, at)
+      {:ok, %{attempts: attempts}} = Deliveries.row(inst, first, 0)
+      listen([:ankusa, :dlq, :overflow])
+      start_supervised!({DlqReaper, instance: inst})
+
+      assert {:ok, %{evicted: 2, published: 2, tenants_full: 0}} = DlqReaper.reap(inst)
+
+      assert_received {:overflow, ^first,
+                       %{sink: 0, reason: "x", error_class: nil, attempts: ^attempts} = dead}
+
+      assert dead.dead_lettered_at == at
+      assert_received {:overflow, ^second, _}
+      refute_received {:overflow, ^third, _}
+
+      assert_received {[:ankusa, :dlq, :overflow], %{count: 2},
+                       %{tenant_id: "acme", result: "published"}}
+
+      assert dead_of(inst, "acme") == 1
+      assert [third] == dead_seqs(inst, "acme")
+      assert length(stored_ids(inst)) == 1
+      assert_counters_equal_fold(inst)
+    end
+
+    test "dlq reaper: a row a replay revived while its dead letter was published stays" do
+      parent = self()
+
+      # The sink confirms every row, and revives the oldest before it answers.
+      answer = fn env, ctx ->
+        if env.seq == :persistent_term.get({parent, :revive}) do
+          [hit] = Enum.filter(dead_hits(ctx.instance), &(elem(&1, 1) == env.seq))
+          {:ok, ops, 1} = Deliveries.revive_ops(ctx.instance, [hit], 0, "r1")
+          write!(ctx.instance, ops)
+        end
+
+        :ok
+      end
+
+      inst =
+        overflow_node(%{max_rows_per_tenant: 1, overflow_sink: overflow(answer)}, roles: [:edge])
+
+      [first, second, _third] = kill_one_sink(inst, "acme", 3)
+      :persistent_term.put({parent, :revive}, first)
+      on_exit(fn -> :persistent_term.erase({parent, :revive}) end)
+      start_supervised!({DlqReaper, instance: inst})
+
+      assert {:ok, %{evicted: 1, published: 2}} = DlqReaper.reap(inst)
+      refute first in dead_seqs(inst, "acme")
+      refute second in dead_seqs(inst, "acme")
+      assert {:ok, %{state: :pending, replay: "r1"}} = Deliveries.row(inst, first, 0)
+      assert dead_of(inst, "acme") == 1
+      assert_counters_equal_fold(inst)
+
+      assert {:ok, %{entries: [%{detail: %{"published" => 1, "count" => 1}}]}} =
+               Ankusa.Audit.list(inst, action: "dlq.evict")
+    end
+
+    test "dlq reaper: an attempt past dispatch.attempt_timeout_ms is a failure" do
+      slow = fn _env ->
+        Process.sleep(2_000)
+        :ok
+      end
+
+      inst =
+        overflow_node(%{max_rows_per_tenant: 1, overflow_sink: overflow(slow)},
+          roles: [:edge],
+          dispatch: %{attempt_timeout_ms: 50}
+        )
+
+      kill_one_sink(inst, "acme", 2)
+      listen([:ankusa, :dlq, :overflow])
+      start_supervised!({DlqReaper, instance: inst})
+
+      assert {:ok, %{evicted: 0, published: 0, stalled: true}} = DlqReaper.reap(inst)
+      assert_received {[:ankusa, :dlq, :overflow], %{count: 1}, %{result: "failed"}}
+      assert dead_of(inst, "acme") == 2
+    end
+
+    test "dlq reaper: a round with a confirm goes on; one with none ends the pass's publishing, whatever its failures" do
+      parent = self()
+      answers = fn env -> :persistent_term.get({parent, :answers}) |> Map.get(env.seq, :ok) end
+      on_exit(fn -> :persistent_term.erase({parent, :answers}) end)
+
+      inst =
+        overflow_node(%{max_rows_per_tenant: 1, overflow_sink: overflow(answers)},
+          roles: [:edge]
+        )
+
+      # Eleven rows, ten over the share: the first round of eight has one
+      # permanent failure and seven confirms, so the second round runs, and the
+      # tenant's next turn walks past the refused row to the eleventh.
+      [head | _] = kill_one_sink(inst, "acme", 11)
+      :persistent_term.put({parent, :answers}, %{head => {:error, {:permanent, :too_large}}})
+      start_supervised!({DlqReaper, instance: inst})
+
+      assert {:ok, %{published: 10, evicted: 10, stalled: false}} = DlqReaper.reap(inst)
+      offered = offered_seqs()
+      assert length(offered) == 11 and length(Enum.uniq(offered)) == 11
+      assert dead_seqs(inst, "acme") == [head]
+
+      # Eleven more for globex, whose first eight fail transiently, throttled and
+      # permanently: one round, no confirm, and the rows behind it are not offered.
+      seqs = kill_one_sink(inst, "globex", 11)
+
+      classes = [
+        {:error, :down},
+        {:error, {:retry_after, 1_000, :busy}},
+        {:error, {:permanent, :gone}}
+      ]
+
+      failing =
+        seqs
+        |> Enum.take(8)
+        |> Enum.with_index()
+        |> Map.new(fn {seq, i} -> {seq, Enum.at(classes, rem(i, 3))} end)
+
+      :persistent_term.put({parent, :answers}, failing)
+
+      assert {:ok, %{published: 0, stalled: true} = result} = DlqReaper.reap(inst)
+      assert DlqReaper.next_delay({:ok, result}) == 10_000
+      offered = offered_seqs()
+      assert Enum.sort(offered) == Enum.sort(Enum.take(seqs, 8))
+    end
+
+    test "dlq reaper: a sink that refuses every row gets one round of eight, and the pass stalls even when it evicted archived rows" do
+      listen([:ankusa, :dlq, :overflow])
+
+      inst =
+        overflow_node(%{
+          max_rows_per_tenant: 1,
+          overflow_sink: overflow(fn _env -> {:error, {:permanent, :unauthorized}} end)
+        })
+
+      kill_one_sink(inst, "acme", 21)
+      archive_all(inst)
+      start_supervised!({DlqReaper, instance: inst})
+
+      assert {:ok, %{evicted: 20, published: 0, stalled: true} = result} = DlqReaper.reap(inst)
+      assert length(offered_seqs()) == 8
+      assert DlqReaper.next_delay({:ok, result}) == 10_000
+      assert_received {[:ankusa, :dlq, :overflow], %{count: 8}, %{result: "failed"}}
+      # The refused rows were evicted (archived): nothing is left to remember.
+      assert DlqReaper.overflow_refused(inst) == 0
+    end
+
+    test "dlq reaper: rows the sink refuses for good are walked past, and none is offered twice" do
+      parent = self()
+      on_exit(fn -> :persistent_term.erase({parent, :refused}) end)
+
+      answer = fn env ->
+        if env.seq in :persistent_term.get({parent, :refused}),
+          do: {:error, {:permanent, {:status, 413}}},
+          else: :ok
+      end
+
+      inst =
+        overflow_node(%{retention_days: 1, overflow_sink: overflow(answer)}, roles: [:edge])
+
+      seqs = kill_one_sink(inst, "acme", 14, System.system_time(:millisecond) - 3 * @day_ms)
+      {refused, taken} = Enum.split(seqs, 9)
+      :persistent_term.put({parent, :refused}, refused)
+      start_supervised!({DlqReaper, instance: inst})
+
+      # The first pass: one round of the first eight, all refused.
+      assert {:ok, %{evicted: 0, published: 0, stalled: true}} = DlqReaper.reap(inst)
+      first = offered_seqs()
+      assert Enum.sort(first) == Enum.sort(Enum.take(refused, 8))
+      assert DlqReaper.overflow_refused(inst) == 8
+
+      # The second walks past them: the ninth is refused, the five behind it go.
+      assert {:ok, %{evicted: 5, published: 5, stalled: false}} = DlqReaper.reap(inst)
+      second = offered_seqs()
+      assert Enum.sort(second) == Enum.sort([Enum.at(refused, 8) | taken])
+      assert first -- second == first
+      assert DlqReaper.overflow_refused(inst) == 9
+      assert dead_seqs(inst, "acme") == refused
+    end
+
+    test "dlq reaper: a refusal that does not fit the table is offered again next pass" do
+      inst =
+        overflow_node(
+          %{
+            max_rows_per_tenant: 1,
+            overflow_sink: overflow(fn _env -> {:error, {:permanent, :gone}} end)
+          },
+          roles: [:edge]
+        )
+
+      [one, two, three, four] = kill_one_sink(inst, "acme", 4)
+      start_supervised!({DlqReaper, instance: inst})
+
+      # Three over the share, all refused; the table takes two of them.
+      assert {:ok, %{evicted: 0, stalled: true}} = DlqReaper.reap(inst, max_refused: 2)
+      assert Enum.sort(offered_seqs()) == [one, two, three]
+      assert DlqReaper.overflow_refused(inst) == 2
+
+      # The third, not remembered, is offered again, with the row behind it.
+      assert {:ok, %{evicted: 0, stalled: true}} = DlqReaper.reap(inst)
+      assert Enum.sort(offered_seqs()) == [three, four]
+      assert DlqReaper.overflow_refused(inst) == 4
+    end
+
+    test "dlq reaper: an operator's purge publishes nothing" do
+      inst = overflow_node(%{overflow_sink: overflow()})
+      kill_one_sink(inst, "acme", 3)
+      archive_all(inst)
+      start_supervised!({DlqReaper, instance: inst})
+
+      assert {:ok, %{deleted: 3}} = DlqReaper.evict(inst, %{}, 100)
+      assert offered_seqs() == []
+
+      assert {:ok, %{entries: [%{detail: detail}]}} =
+               Ankusa.Audit.list(inst, action: "dlq.purge")
+
+      refute Map.has_key?(detail, "published")
+    end
+
+    test "dlq reaper: a crash report shows the overflow sink's module, never its options" do
+      inst = overflow_node(%{overflow_sink: overflow(fn _env -> :ok end, secret: "s3cret")})
+      pid = start_supervised!({DlqReaper, instance: inst})
+
+      {:status, _pid, _module, [_pdict, _sysstate, _parent, _dbg, misc]} = :sys.get_status(pid)
+      [state] = for {:data, data} <- misc, {~c"State", state} <- data, do: state
+
+      assert state.sink == Ankusa.Queue.DeliveriesTest.OverflowSink
+      refute inspect(misc, limit: :infinity) =~ "s3cret"
+    end
+
+    test "dlq reaper: an aged backlog larger than the budget is published after a tenant's excess" do
+      inst =
+        overflow_node(%{retention_days: 1, max_rows_per_tenant: 2, overflow_sink: overflow()},
+          roles: [:edge]
+        )
+
+      aged =
+        for t <- 1..6,
+            do: kill_one_sink(inst, "aged#{t}", 2, System.system_time(:millisecond) - 3 * @day_ms)
+
+      noisy = kill_one_sink(inst, "noisy", 5)
+      start_supervised!({DlqReaper, instance: inst})
+
+      assert {:ok, %{evicted: 7, published: 7, tenants_full: 0}} =
+               DlqReaper.reap(inst, chunk: 2, max_chunks: 4)
+
+      # Within a round the attempts run at once: noisy's three rounds come first.
+      offered = offered_seqs()
+      assert Enum.sort(Enum.take(offered, 3)) == Enum.sort(Enum.take(noisy, 3))
+      assert offered |> Enum.drop(3) |> Enum.all?(&(&1 in List.flatten(aged)))
+      assert length(offered) == 7
+      refute DlqReaper.full?(inst, "noisy")
+    end
+
+    test "dlq reaper: a pass with no publishing time publishes nothing, still evicts the archived rows and says more" do
+      inst = overflow_node(%{max_rows_per_tenant: 1, overflow_sink: overflow()})
+      kill_one_sink(inst, "acme", 3)
+      archive_all(inst)
+      kill_one_sink(inst, "acme", 2)
+      start_supervised!({DlqReaper, instance: inst})
+
+      assert {:ok, %{evicted: 3, published: 0, more: true}} = DlqReaper.reap(inst, publish_ms: 0)
+      assert offered_seqs() == []
+      assert dead_of(inst, "acme") == 2
     end
   end
 

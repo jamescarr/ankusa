@@ -443,6 +443,31 @@ defmodule Ankusa.AsyncApiTest do
     assert "io.ankusa.source.created" in types
   end
 
+  test "the DLQ's overflow sink adds a channel whose message requires dead_letter" do
+    map =
+      document_map(
+        source_store: static(%{"stripe" => source(address: "hooks")}),
+        queue: %{dlq: %{overflow_sink: {DescribedSink, address: "ankusa.dead", secret: "s3cret"}}}
+      )
+
+    channel = map["channels"] |> Map.values() |> Enum.find(&(&1["address"] == "ankusa.dead"))
+
+    assert channel["description"] ==
+             "Dead letters the DLQ reaper evicted (queue.dlq.overflow_sink): the hook with " <>
+               "dead_letter, at least once; dedupe on idempotency_key and dead_letter.sink"
+
+    assert %{"ankusa_dead-letters" => message} = channel["messages"]
+    assert message["name"] == "ankusa:dead-letters"
+    assert message["title"] == "Dead letter"
+
+    assert [%{"$ref" => "#/components/schemas/SinkMessageV1"}, narrowing] =
+             message["payload"]["allOf"]
+
+    # A dead letter carries its own hook's source and tenant.
+    assert narrowing == %{"type" => "object", "required" => ["dead_letter"]}
+    refute map |> JSON.encode!() |> String.contains?("s3cret")
+  end
+
   test "lifecycle off adds nothing, and an instance with no sources is a valid empty document" do
     map = document_map([])
 

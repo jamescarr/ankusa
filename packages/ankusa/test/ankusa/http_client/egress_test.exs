@@ -378,6 +378,9 @@ defmodule Ankusa.HttpClient.EgressTest do
 
       assert_raise ArgumentError, ~r/verify_none/, fn -> Egress.validate_config!(source) end
 
+      overflow = Config.new(queue: %{dlq: %{overflow_sink: {Ankusa.Sink.Http, insecure}}})
+      assert_raise ArgumentError, ~r/verify_none/, fn -> Egress.validate_config!(overflow) end
+
       # the one way through is the explicit, per-sink flag
       allowed =
         Config.new(

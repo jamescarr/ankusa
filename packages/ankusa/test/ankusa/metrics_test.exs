@@ -1049,6 +1049,12 @@ defmodule Ankusa.MetricsTest do
         seqs: [1]
       })
 
+      :telemetry.execute([:ankusa, :dlq, :overflow], %{count: 3}, %{
+        instance: inst,
+        tenant_id: "acme",
+        result: "failed"
+      })
+
       :telemetry.execute([:ankusa, :quarantine, :pruned], %{count: 2, bytes: 9}, %{instance: inst})
 
       for _ <- 1..2,
@@ -1068,6 +1074,8 @@ defmodule Ankusa.MetricsTest do
       assert gauge(scrape, "ankusa_dlq_bytes", inst) == 0.0
       assert gauge(scrape, "ankusa_dlq_full", inst) == 0.0
       assert gauge(scrape, "ankusa_dlq_tenants_full", inst) == 0.0
+      assert gauge(scrape, "ankusa_dlq_overflow_refused", inst) == 0.0
+      assert scrape =~ ~r/^ankusa_dlq_overflow_total\{.*result="failed".*\} 3(\.0)?$/m
       assert gauge(scrape, "ankusa_audit_rows", inst) != nil
       assert gauge(scrape, "ankusa_audit_outbox_backlog", inst) == 0.0
       assert scrape =~ ~r/^ankusa_dlq_evicted_total\{.*reason="max_rows".*\} 4(\.0)?$/m

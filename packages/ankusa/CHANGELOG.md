@@ -49,8 +49,36 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
   change. `SinkMessageV1` in the AsyncAPI document describes the field, the
   producer vector `producer.dead_letter` pins it (every SDK ignores it as an
   unknown key; none has an accessor), and the drill case
-  `bench/tenant_drill/case_dead_letter_message.exs` proves it. Nothing hands a
-  sink a dead letter yet: the DLQ overflow sink will.
+  `bench/tenant_drill/case_dead_letter_message.exs` proves it. The DLQ
+  overflow sink (below) is what hands a sink a dead letter.
+- **The DLQ's overflow sink** (ADR 0009 §3). `queue.dlq.overflow_sink`
+  (default `nil`) names one sink, `{module, opts}`, that
+  `Ankusa.Queue.DlqReaper` publishes every row it evicts on its own account
+  (retention, a tenant's share, a node ceiling; archived or not; never an
+  operator's `DELETE /v1/dlq`) to as a dead letter, through `Sink.attempt/5`
+  and `Sink.safe_deliver/4` with `ctx.dead_letter`, at most 8 at a time, each
+  under `dispatch.attempt_timeout_ms`, once a row a pass, for at most 30 s a
+  pass (`reap/2`'s new `publish_ms`). A row the sink confirmed may now be
+  evicted even when its hook is not archived, so a node without the `:storage`
+  role can drain its DLQ; any other row falls back to the archived test. A
+  round with no confirm ends the pass's publishing (`stalled: true` in
+  `reap/2`'s result, which also gains `published`; `next_delay/1` then waits
+  10 s), and a row refused for good is not offered again for an hour (an ETS
+  table the reaper owns, at most 10 000 rows; `DlqReaper.overflow_refused/1`,
+  the gauge `ankusa_dlq_overflow_refused`). The `dlq.evict` audit row gains
+  `published`; the event `[:ankusa, :dlq, :overflow]` (`count`; `tenant_id`,
+  `result`) is the counter `ankusa_dlq_overflow_total{result}`. The eviction
+  batch is now built inside the Replayer's exclusive section and keeps only
+  the rows still dead, so a row a replay revives during the publish stays
+  (`Deliveries.dead_letters/2` and `still_dead/2` are new). The sink is checked
+  against `egress` at boot like a lifecycle sink, `GET /v1/config` redacts its
+  opts, a crash report of the reaper shows only its module, and the AsyncAPI
+  document describes its channel (message `ankusa:dead-letters`, `dead_letter`
+  required). A value other than `nil` or a `{module, opts}` pair whose module
+  exports `deliver/3` fails boot with `queue.dlq.overflow_sink must be nil or
+  a {module, opts} sink, got …` (the opts are never printed). Elixir config
+  only: the YAML key comes with the image's loader. The drill case
+  `bench/tenant_drill/case_dlq_overflow.exs` proves it. No store format change.
 - **An archive on the node's own disk with no retention says so.** A node
   with the `:storage` role whose `storage.blob_store` is `LocalFS` (the
   default) and whose `archive.retention_days` is `nil` (the default) keeps

@@ -121,14 +121,16 @@ defmodule Ankusa.HttpClient.Egress do
   @doc """
   Raise `ArgumentError`, naming the key, unless `config.egress` is a well-formed
   policy (`Ankusa.Config` calls it, and so does the instance at boot), and unless
-  every `Ankusa.Sink.Http` the config names — lifecycle sinks and the static
-  sources — passes `Ankusa.Sink.Http.validate_opts!/1`.
+  every `Ankusa.Sink.Http` the config names — lifecycle sinks, the DLQ's
+  overflow sink (`queue.dlq.overflow_sink`) and the static sources — passes
+  `Ankusa.Sink.Http.validate_opts!/1`.
   """
   @spec validate_config!(Ankusa.Config.t()) :: :ok
   def validate_config!(%{egress: egress} = config) do
     validate_policy!(egress)
 
     config.lifecycle.sinks
+    |> Enum.concat(List.wrap(config.queue.dlq.overflow_sink))
     |> Enum.concat(static_sinks(config))
     |> Enum.each(fn
       {Ankusa.Sink.Http, opts} -> Ankusa.Sink.Http.validate_opts!(opts)

@@ -1273,6 +1273,73 @@ defmodule Ankusa.Queue.Deliveries do
     end
   end
 
+  @doc """
+  The dead letters of the dead rows `candidates` (ADR 0009 §3), in their order:
+  `{:ok, envelope, dead_letter}`, the hook (its `seq` set) and what its delivery
+  died with as `Ankusa.Sink.Message.dead_letter/1` reads it from `ctx`, or
+  `:error` for a row or hook that is gone or does not decode. Two multi-gets,
+  the delivery rows and the hooks.
+  """
+  @spec dead_letters(atom(), [candidate()]) ::
+          {:ok, [{:ok, Envelope.t(), Ankusa.Sink.Message.dead_letter()} | :error]}
+          | {:error, term()}
+  def dead_letters(_instance, []), do: {:ok, []}
+
+  def dead_letters(instance, candidates) do
+    {rows, hooks} =
+      candidates
+      |> Enum.map(fn {_key, seq, sink, _ord, _source_id, _id} ->
+        {Keys.delivery(seq, sink), Keys.hook(seq)}
+      end)
+      |> Enum.unzip()
+
+    with {:ok, rows} <- Store.multi_get(instance, :deliveries, rows),
+         {:ok, hooks} <- Store.multi_get(instance, :hooks, hooks) do
+      {:ok,
+       [candidates, rows, hooks]
+       |> Enum.zip()
+       |> Enum.map(fn {candidate, row, hook} -> dead_letter(candidate, row, hook) end)}
+    end
+  end
+
+  defp dead_letter({key, seq, sink, _ord, _source_id, _id}, {:ok, row}, {:ok, hook}) do
+    with {:ok, row} <- decode_row(row),
+         {:ok, env} <- Envelope.from_binary(hook) do
+      {at, ^seq, ^sink} = Keys.decode_dead(key)
+
+      {:ok, %{env | seq: seq},
+       %{
+         sink: sink,
+         error_class: Map.get(row, :error_class),
+         reason: dead_reason(Map.get(row, :error)),
+         attempts: Map.get(row, :attempts) || 0,
+         dead_lettered_at: at
+       }}
+    else
+      _ -> :error
+    end
+  end
+
+  defp dead_letter(_candidate, _row, _hook), do: :error
+
+  defp dead_reason(reason) when is_binary(reason), do: reason
+  defp dead_reason(nil), do: ""
+  defp dead_reason(reason), do: inspect(reason)
+
+  @doc """
+  The candidates whose dead key is still there: one multi-get. The reaper reads
+  it inside the Replayer's exclusive section, so a row a replay job revived
+  while its dead letter was being published is not deleted.
+  """
+  @spec still_dead(atom(), [candidate()]) :: {:ok, [candidate()]} | {:error, term()}
+  def still_dead(_instance, []), do: {:ok, []}
+
+  def still_dead(instance, candidates) do
+    with {:ok, values} <- Store.multi_get(instance, :index, Enum.map(candidates, &elem(&1, 0))) do
+      {:ok, for({candidate, {:ok, _}} <- Enum.zip(candidates, values), do: candidate)}
+    end
+  end
+
   defp evict_row_ops(%{key: key, seq: seq, sink: sink, ord: ord, size: size}) do
     {at, ^seq, ^sink} = Keys.decode_dead(key)
 
