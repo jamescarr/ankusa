@@ -77,6 +77,14 @@ adding dispatch or storage replicas. The archive's catalogue rows live in the
 same store and its segments in the blob store (`segments/` for LocalFS), so the
 node's data directory needs a persistent volume.
 
+**A node without `storage` archives nothing, so its dead letters cannot age
+out.** The DLQ reaper evicts a dead row only once its hook is archived, so on
+such a node (`roles: [edge, dispatch]`) the DLQ grows until a ceiling or a
+tenant's share refuses hooks (`503 dlq_full`, `dlq_tenant_full`) and an
+operator replays. Give it `queue.dlq.overflow_sink` and every row the reaper
+would evict goes there as a dead letter first, then leaves: see
+[the overflow sink](delivery.md#the-overflow-sink).
+
 ## Running the container
 
 | Port | What | Who can reach it |

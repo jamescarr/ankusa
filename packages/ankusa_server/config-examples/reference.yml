@@ -520,20 +520,40 @@ quarantine:
   hold_rate: 20
   hold_burst: 100
 
-# The queue's store. `queue.dlq` has its own keys (`retention_days`, `max_rows`,
-# `max_bytes`, and one tenant's share of the DLQ, `max_rows_per_tenant` 3000000 and
-# `max_bytes_per_tenant` 16106127360, each at most the node's ceiling of its kind: a
-# tenant over its share is refused `503 dlq_tenant_full`; a node whose hooks all belong
-# to one tenant sets both to the node's ceilings; see the docs); `queue.rocksdb` is the
-# RocksDB settings of this node's store. Read when the database opens, so a change
-# needs a restart. The values shown are the defaults. Only `bloom_bits_per_key` and
-# `block_cache_bytes` usually need a look: raise the cache on a node whose store holds
-# tens of millions of dedupe keys (the filters live in it).
+# The queue's store: `queue.dlq` bounds the dead-letter queue, `queue.rocksdb` is the
+# RocksDB settings of this node's store. Read at boot, so a change needs a restart (a
+# reload that changes either is refused). The values shown are the defaults. Of the
+# RocksDB keys only `bloom_bits_per_key` and `block_cache_bytes` usually need a look:
+# raise the cache on a node whose store holds tens of millions of dedupe keys (the
+# filters live in it).
 queue:
   # Readiness backlog threshold, in ms (default: unset, no check). Once the oldest due
   # delivery has waited longer, `GET /ready` says `backlog: failing`: a label, the
   # node stays ready (200) and the alert is the signal. An integer >= 1.
   # max_oldest_due_ms: 300000
+  # The dead-letter queue (docs/delivery.md#retention-and-the-dlq-ceilings). A dead row
+  # is evicted only once its hook is archived (or the overflow sink confirmed it); a
+  # DLQ over a ceiling with nothing to evict refuses new hooks `503 dlq_full`.
+  dlq:
+    # days a dead row is kept
+    retention_days: 30
+    # the node's ceilings: dead rows, and their stored bytes
+    max_rows: 10000000
+    max_bytes: 53687091200
+    # one tenant's share (30% of the node's), each at most the node's ceiling of its
+    # kind: a tenant still over it after a pass is refused `503 dlq_tenant_full`, and
+    # no other tenant is. A node whose hooks all belong to one tenant sets both to
+    # the node's ceilings.
+    max_rows_per_tenant: 3000000
+    max_bytes_per_tenant: 16106127360
+    # One sink of any type (default: none) the reaper publishes every row it evicts
+    # to first, as a dead letter: the hook plus the sink, reason and attempts it died
+    # with. A row the sink confirmed may go even when its hook is not archived, so a
+    # node without the `storage` role can drain. No filter, template or ordering.
+    # overflow_sink:
+    #   type: sqs
+    #   queue_url: https://sqs.us-east-1.amazonaws.com/123456789012/ankusa-dead-letters
+    #   region: us-east-1
   rocksdb:
     # LRU block cache shared by every column family, index and filter blocks included
     block_cache_bytes: 67108864

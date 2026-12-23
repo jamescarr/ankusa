@@ -18,6 +18,15 @@ own ([`docs/releasing.md`](../../docs/releasing.md)).
   belong to one tenant sets both to the node's ceilings to keep what 0.8 did;
   one that lowers `max_rows` or `max_bytes` below the default share lowers the
   share too. `config-examples/reference.yml` documents them.
+- `queue.dlq.overflow_sink` (default: none): one sink of any type, shaped like
+  a source's, that the DLQ reaper publishes every row it evicts to as a dead
+  letter before it goes, so a node without the `storage` role can drain its
+  DLQ. `check-config` refuses a `filter`, a `{{ }}` template or `ordered` on
+  it, and an `http` one is held to `egress` (it takes `secret_file:`);
+  `print-config` shows its URL and module, not its secret; a config reload
+  that changes it is `409 not_reloadable`. `config-examples/reference.yml`
+  now shows the whole `queue.dlq` block, with an `sqs` overflow sink commented
+  out.
 
 - A storage node archiving to its own disk (`storage.type: local`, the
   default) with no `archive.retention_days` logs a warning once at boot, and
