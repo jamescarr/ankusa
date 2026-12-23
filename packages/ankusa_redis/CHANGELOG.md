@@ -71,6 +71,11 @@ follows [Semantic Versioning](https://semver.org/).
   node then booted the store as if for the first time, which needs Redis. They
   now wait (up to 5 s) for the old processes to exit, and the store resumes
   from its mirror as documented.
+- **A fleet store whose supervisor is killed restarts.**
+  `Ankusa.RateLimiter.Store.Redis`'s pooled connections had the same race as
+  the route and source stores: the new ones could find their names still held
+  by the old ones, fail to start, and spend the restarts of the store's
+  parent. They now wait (up to 5 s) for the old connections to exit.
 
 ## [0.8.0] - 2026-12-04
 

@@ -377,6 +377,13 @@ defmodule Ankusa.RateLimiter.Store.Redis do
   def init(instance) do
     {url, _namespace, pool_size} = settings(instance)
 
+    # A killed predecessor's connections may still hold the names this one's
+    # need (`Ankusa.Redis.Predecessors`).
+    Ankusa.Redis.Predecessors.await_exit(
+      instance,
+      for(index <- 0..(pool_size - 1), do: {:fleet_redis, index})
+    )
+
     # The children's start arguments are printed by this supervisor's reports:
     # the password travels as an MFA read back on connect, never in the spec.
     redis = Ankusa.Redis.Options.start_opts(url, {__MODULE__, :password, [instance]})
