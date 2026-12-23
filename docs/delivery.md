@@ -1700,7 +1700,9 @@ counts the tenants refused). A pass examines the tenants it refused before and
 the next 1 000 tenants that have dead rows, from a cursor that wraps, so a
 tenant over its share is seen within (tenants with dead letters ÷ 1 000)
 passes. A tenant is refused only after a pass saw it, so it can overshoot by
-what dies in between; the node's ceilings are the bound that always holds.
+what dies in between; the node's ceilings are the bound that always holds. A
+tenant refused for 10 minutes raises `AnkusaDLQTenantFull`
+([runbook](https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/dlq-growth.md)).
 
 **A pass**, every 10 s, runs in this order: the tenants over a share, the
 node's ceilings, then `retention_days`. The first two decide whether a hook is
@@ -1787,7 +1789,9 @@ failing sink sees at most 8 attempts every 10 s. A row the sink refused for
 good (a `:permanent` failure, a body it always answers `413` to) is not offered
 again for an hour (at most 10 000 such rows are remembered, in memory;
 `ankusa_dlq_overflow_refused` is the count), so a cluster of them is walked
-past, eight a pass, and never holds up the rows behind it.
+past, eight a pass, and never holds up the rows behind it. A sink that fails
+for 15 minutes raises `AnkusaDLQOverflowFailing`
+([runbook](https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/dlq-growth.md)).
 
 **How long a backlog takes.** A pass publishes for 30 s at most, the shares and
 the ceilings for the first 22.5 s of it, so retention always has the last

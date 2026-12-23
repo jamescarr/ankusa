@@ -9,7 +9,7 @@ The dashboard is [`deploy/monitoring/grafana/ankusa.json`](https://github.com/ja
 | [ack-slo](ack-slo.md) | `AnkusaAckErrorRatioHigh`, `AnkusaAckLatencySLOBreach`, `AnkusaAckLatencyDegraded`, `AnkusaAckLatencyCritical`, `AnkusaIngestNearCapacity`, `AnkusaDrainBudgetAtRisk` | 503s, slow acks, capacity, the SIGTERM drain's commit budget |
 | [backlog-age](backlog-age.md) | `AnkusaBacklogStale`, `AnkusaDeliveryLatencySLOBreach` | deliveries reaching their sinks late |
 | [breaker-open](breaker-open.md) | `AnkusaBreakerOpen` | a sink's circuit breaker open |
-| [dlq-growth](dlq-growth.md) | `AnkusaDLQGrowing`, `AnkusaDLQFull` | dead letters piling up; the DLQ ceiling refusing hooks |
+| [dlq-growth](dlq-growth.md) | `AnkusaDLQGrowing`, `AnkusaDLQFull`, `AnkusaDLQTenantFull`, `AnkusaDLQOverflowFailing` | dead letters piling up; the DLQ ceiling refusing hooks; one tenant refused at its share with `503 dlq_tenant_full`; the DLQ's overflow sink failing |
 | [disk-full](disk-full.md) | `AnkusaDiskLow` | the data volume running out |
 | [backup-stale](backup-stale.md) | `AnkusaBackupStale` | the checkpoint upload failing or not running |
 | [store-write-failed](store-write-failed.md) | `AnkusaStoreWriteFailures`, `AnkusaStoreUnavailable` | the store failing writes, or closed |
