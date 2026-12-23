@@ -19,7 +19,13 @@ defmodule Ankusa.Sink.Message do
   unverified), the forwarded provider `headers` and the W3C trace context
   `traceparent` / `tracestate` (`Ankusa.Trace`: strings, or `null` for a hook
   that carries none; a consumer continues the trace from them) and the origin,
-  `instance` and `region` (strings, or `null`):
+  `instance` and `region` (strings, or `null`). A dead letter (a hook published
+  because its delivery died, ADR 0009 §2) also carries `dead_letter`: the
+  `sink` it died for (its index in the source's list), the `error_class`
+  (`"permanent"`, `"throttled"`, `"transient"`, or `null` for a row written
+  before rows carried a class), the `reason` (cut to 1 024 bytes on a character
+  boundary), the `attempts` and `dead_lettered_at` (milliseconds); see
+  `dead_letter/1`:
 
       {"v": 1, "id": "01a0...", "source_id": "stripe", "tenant_id": "acme",
        "received_at": 1737500000000, "content_type": "application/json", "size": 245,
@@ -54,7 +60,9 @@ defmodule Ankusa.Sink.Message do
   additive fields. A hook of an ordered sink (`Ankusa.Ordering`) also carries
   `ordering_key`, the key of its lane (`"tenant/source"` for the sink's keyless
   lane): the only place a sink with no headers, `Sink.Redis`, can show a
-  consumer which lane a message is in.
+  consumer which lane a message is in. `dead_letter` is one more: present only
+  on a dead letter, so `v` stays 1 and a consumer that does not know it ignores
+  it.
 
   What this function writes is pinned by the producer vectors in
   `conformance/cases/producer.json`, generated from it by
@@ -97,6 +105,21 @@ defmodule Ankusa.Sink.Message do
   @default_max_message_bytes 1_048_576
   @default_forward_headers_max_bytes 16_384
   @default_max_headers 64
+  @dead_reason_max_bytes 1024
+
+  @typedoc """
+  What a delivery died with (`ctx.dead_letter`, ADR 0009 §2): the index of the
+  sink in its source's list, the class (`nil` for a row written before rows
+  carried one), the row's error text, its attempt count and when it died, in
+  milliseconds. The names are those of `GET /v1/dlq`.
+  """
+  @type dead_letter :: %{
+          sink: non_neg_integer(),
+          error_class: Ankusa.Sink.error_class() | nil,
+          reason: String.t(),
+          attempts: non_neg_integer(),
+          dead_lettered_at: integer()
+        }
 
   # Never leaves the node: request headers that only mean something to the
   # edge (auth, framing, hop-by-hop) are stripped before forwarding, plus
@@ -169,6 +192,7 @@ defmodule Ankusa.Sink.Message do
         region: region
       }
       |> put_ordering_key(ctx)
+      |> put_dead_letter(ctx)
 
     cond do
       env.size > inline_max_bytes ->
@@ -280,6 +304,57 @@ defmodule Ankusa.Sink.Message do
     do: Map.put(base, :ordering_key, key)
 
   defp put_ordering_key(base, _ctx), do: base
+
+  defp put_dead_letter(base, ctx) do
+    case dead_letter(ctx) do
+      nil -> base
+      dead_letter -> Map.put(base, :dead_letter, dead_letter)
+    end
+  end
+
+  @doc """
+  The `dead_letter` object of a message, from `ctx.dead_letter`, ready for
+  JSON: `error_class` a string or `nil`, `reason` cut to 1 024 bytes on a
+  character boundary. `nil` when the ctx carries none (every delivery that is
+  not a dead letter).
+  """
+  @spec dead_letter(Ankusa.Sink.ctx()) :: map() | nil
+  def dead_letter(%{
+        dead_letter: %{
+          sink: sink,
+          error_class: class,
+          reason: reason,
+          attempts: attempts,
+          dead_lettered_at: at
+        }
+      })
+      when is_binary(reason) do
+    %{
+      sink: sink,
+      error_class: if(is_nil(class), do: nil, else: Atom.to_string(class)),
+      reason: cut_reason(reason),
+      attempts: attempts,
+      dead_lettered_at: at
+    }
+  end
+
+  def dead_letter(_ctx), do: nil
+
+  # At most 1 024 bytes, ending on a whole UTF-8 character: step back from the
+  # cut over at most three continuation bytes (`0b10xxxxxx`).
+  defp cut_reason(reason) when byte_size(reason) <= @dead_reason_max_bytes, do: reason
+
+  defp cut_reason(reason),
+    do: binary_part(reason, 0, char_boundary(reason, @dead_reason_max_bytes, 3))
+
+  defp char_boundary(reason, offset, steps) when steps > 0 do
+    case :binary.at(reason, offset) do
+      byte when Bitwise.band(byte, 0xC0) == 0x80 -> char_boundary(reason, offset - 1, steps - 1)
+      _start -> offset
+    end
+  end
+
+  defp char_boundary(_reason, offset, _steps), do: offset
 
   # The origin of the message: the instance's name, and the region its
   # `Ankusa.Config` declares (`dispatch.region`, `nil` for none). A ctx with no

@@ -621,9 +621,12 @@ message's `received_at`), `x-ankusa-body-sha256` (the lowercase hex SHA-256 of
 the body sent) and (when set) `x-ankusa-tenant`, `x-ankusa-dedupe-key`,
 `x-ankusa-replay-id` and `x-ankusa-event-type` (the hook's event type, when the
 source has an [`event_type`](configuration.md#sources) and the hook carries
-one); a message carries `id`, `source_id`, `tenant_id`,
-`received_at`, `content_type`, `size`, `sha256`, `dedupe_key`, `event_type`,
-`replay_id`, `idempotency_key`, `verification`, `headers` and the body (or claim).
+one), and on a dead letter the five `x-ankusa-dead-*` headers
+([Dead letters on the wire](#dead-letters-on-the-wire)); a message carries
+`id`, `source_id`, `tenant_id`, `received_at`, `content_type`, `size`,
+`sha256`, `dedupe_key`, `event_type`, `replay_id`, `idempotency_key`,
+`verification`, `headers` and the body (or claim), and a dead letter's message
+also `dead_letter`.
 
 **Trace context travels with the hook.** A request's W3C `traceparent` (and
 `tracestate`) is stored on the hook and delivered by every sink: the
@@ -798,7 +801,11 @@ the forwarded provider request `headers` (lowercased; the source's
 `forward_headers` option decides which — see
 [`configuration.md`](configuration.md#sources)), and where it was published
 from: `instance`, the name of the Ankusa instance, and `region`, the instance's
-configured `dispatch.region` (YAML `node.region`; `null` when none is set).
+configured `dispatch.region` (YAML `node.region`; `null` when none is set). A
+dead letter, the hook published because its delivery died, also carries
+`dead_letter`: the sink, class, reason and attempts it died with (see
+[Dead letters on the wire](#dead-letters-on-the-wire)); every other message
+has no such key.
 
 **Idempotency key.** Consumers dedupe on `idempotency_key`, which Ankusa
 computes once per hook and ships everywhere the hook goes: the message's
@@ -1705,6 +1712,43 @@ tenant a few rows over is under after the first round however far over another
 is. The next pass runs after 100 ms when this one evicted something and its
 budget, not the work, stopped it, and after the full 10 s otherwise, including
 a pass that spent its budget on rows that may not go.
+
+### Dead letters on the wire
+
+A dead letter is a hook published because its delivery died, as any delivery
+of that hook is, plus what the delivery died with
+([ADR 0009 §2](https://github.com/jamescarr/ankusa/blob/main/docs/adr/0009-dlq-tenant-share-and-overflow-sink.md)).
+On a queue sink the message (`Ankusa.Sink.Message`, still `"v": 1`: the field
+is additive and every SDK ignores a key it does not know) gains one object,
+present only on a dead letter:
+
+```json
+"dead_letter": {"sink": 0, "error_class": "permanent", "reason": "{:sink, Ankusa.Sink.Http, {:status, 410}}", "attempts": 3, "dead_lettered_at": 1737500000000}
+```
+
+| Field | What |
+| --- | --- |
+| `sink` | the index of the sink in its source's list, as [`GET /v1/dlq`](#listing-the-dlq) reports it |
+| `error_class` | `"permanent"`, `"throttled"`, `"transient"`, or `null` for a row written before rows carried a class |
+| `reason` | the row's error text, as `GET /v1/dlq` returns it, cut to 1 024 bytes on a character boundary |
+| `attempts` | the row's attempt count |
+| `dead_lettered_at` | when the row died, in milliseconds |
+
+Everything else in the message is the hook's: its `id`, its
+`idempotency_key`, its body or its claim. The broker's headers and attributes
+do not change. `Sink.Http` posts the hook's body as it is, so there the five
+facts are headers: `x-ankusa-dead-sink`, `x-ankusa-dead-error-class` (absent
+for a row with no class), `x-ankusa-dead-reason` (every byte outside
+`0x20`–`0x7E` replaced by `?`, then cut to 1 024 bytes),
+`x-ankusa-dead-attempts` and `x-ankusa-dead-lettered-at`. A provider's own
+`x-ankusa-*` header is never forwarded, so none of them can be forged.
+
+One hook can die for two sinks, so a consumer dedupes dead letters on
+`idempotency_key` and `dead_letter.sink`. No SDK has an accessor for the field
+yet: read the key. The producer vector `producer.dead_letter` in
+`conformance/cases/producer.json` pins it. The format is defined ahead of its
+publisher: no sink is handed a dead letter yet; the overflow sink of ADR 0009
+§3 will be the first.
 
 ## Quarantine
 

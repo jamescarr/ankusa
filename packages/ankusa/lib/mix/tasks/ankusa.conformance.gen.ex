@@ -31,7 +31,8 @@ defmodule Mix.Tasks.Ankusa.Conformance.Gen do
 
   # The keys of a `decode_message` result (conformance/README.md), in the order
   # the vectors list them. A key the message lacks decodes to `null`, `headers`
-  # to `{}`; the message's other keys (`ordering_key`, …) are not decoded.
+  # to `{}`; the message's other keys (`ordering_key`, `dead_letter`, …) are not
+  # decoded.
   @output_keys ~w(v id source_id tenant_id received_at content_type size body_base64 claim
                   sha256 dedupe_key replay_id idempotency_key headers verification
                   traceparent tracestate instance region event_type)
@@ -149,6 +150,35 @@ defmodule Mix.Tasks.Ankusa.Conformance.Gen do
             reason: :no_match,
             flagged: true
           }
+        }
+      },
+      # A dead letter (ADR 0009 §2): the hook plus what its delivery died with.
+      %{
+        id: "producer.dead_letter",
+        instance: :conformance,
+        inline_max_bytes: 65_536,
+        ctx: %{
+          dead_letter: %{
+            sink: 1,
+            error_class: :permanent,
+            reason: "{:sink, Ankusa.Sink.Http, {:status, 410}}",
+            attempts: 3,
+            dead_lettered_at: 1_737_500_000_500
+          }
+        },
+        env: %Envelope{
+          id: "01931e8a-7c2e-7000-8000-000000000005",
+          source_id: "stripe",
+          tenant_id: "acme",
+          received_at: 1_737_500_000_003,
+          method: "POST",
+          path: "/hooks/stripe",
+          headers: [],
+          content_type: "application/json",
+          body: ~s({"id":"evt_5"}),
+          size: 14,
+          dedupe_key: "evt_5",
+          verification: %Verification{status: :ok, provider: Ankusa.Verifier.Hmac}
         }
       }
     ]
