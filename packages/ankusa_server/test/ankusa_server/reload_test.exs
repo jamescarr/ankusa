@@ -47,6 +47,7 @@ defmodule AnkusaServer.ReloadTest do
         acme: {rate: #{opts[:rate] || 1}, burst: #{opts[:burst] || 2}}
     #{fleet_store(opts[:fleet_store])}
     dispatch: {concurrency: #{opts[:concurrency] || 4}}
+    #{overflow_sink(opts[:overflow_url])}
     sources:
       gh:
         verify: {type: github, secret: #{opts[:secret] || "s1"}}
@@ -59,6 +60,11 @@ defmodule AnkusaServer.ReloadTest do
 
   defp quota_default(hooks),
     do: "  default: {rate: 1000, burst: 1000, quota: {period: manual, hooks: #{hooks}}}"
+
+  defp overflow_sink(nil), do: ""
+
+  defp overflow_sink(url),
+    do: "queue: {dlq: {overflow_sink: {type: http, url: \"#{url}\", allow_unsigned: true}}}"
 
   defp overrides(nil), do: ""
   defp overrides(where), do: "  overrides: #{where}"
@@ -236,6 +242,24 @@ defmodule AnkusaServer.ReloadTest do
     assert reload!(inst).status == 200
     assert Logger.level() == :debug
     assert {%{rate: 9, burst: 20}, :config} = RateLimiter.effective(inst, "acme")
+  end
+
+  test "queue.dlq.overflow_sink is not reloadable: changing it is a 409 naming it, and nothing is applied",
+       ctx do
+    %{inst: inst} = node = boot(ctx, overflow_url: "https://dead.example/a")
+
+    rewrite(node, overflow_url: "https://dead.example/b", rate: 9)
+
+    conn = reload!(inst)
+    assert conn.status == 409
+
+    assert %{"error" => "not_reloadable", "keys" => ["queue.dlq.overflow_sink.url"]} =
+             json(conn)
+
+    assert {Ankusa.Sink.Http, opts} = Ankusa.config(inst).queue.dlq.overflow_sink
+    assert opts[:url] == "https://dead.example/a"
+    assert {%{rate: 1, burst: 2}, :config} = RateLimiter.effective(inst, "acme")
+    assert rows(inst) == []
   end
 
   test "rate_limits.overrides is not reloadable: switching it is a 409 naming it, and nothing is applied",

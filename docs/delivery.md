@@ -1726,6 +1726,25 @@ lifecycle sink; an `Ankusa.Sink.Http` there is checked against `egress` at
 boot, `GET /v1/config` shows its module and none of its secrets, and it is not
 reloadable.
 
+In the container's YAML it is one sink entry, shaped like a source's, under
+`queue.dlq`:
+
+```yaml
+queue:
+  dlq:
+    max_rows_per_tenant: 3000000
+    overflow_sink:
+      type: sqs
+      queue_url: https://sqs.us-east-1.amazonaws.com/123456789012/ankusa-dead-letters
+      region: us-east-1
+```
+
+Any sink type goes (`http` takes `secret` or `secret_file:`, like a source's).
+`check-config` refuses a `filter`, a `{{ }}` template and `ordered` on it,
+a plain `http://` URL without `egress.allow_insecure_http`, and a share above
+the node's ceiling of its kind, each naming the `queue.dlq.…` key, with exit
+78. A config reload that changes it is `409 not_reloadable`.
+
 **What is published, and when.** With a sink configured, every row the reaper
 is about to evict on its own account (retention, a tenant's share, a node
 ceiling), archived or not, is published first as a

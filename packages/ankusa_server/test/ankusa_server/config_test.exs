@@ -3680,6 +3680,107 @@ defmodule AnkusaServer.ConfigTest do
              Config.load!(path: path, env: %{}).config.queue.dlq
   end
 
+  test "queue.dlq.overflow_sink takes one sink of any type" do
+    path =
+      tmp_config("""
+      sources: {demo: {verify: {type: none}, sinks: [{type: log}]}}
+      queue: {dlq: {max_rows_per_tenant: 5, overflow_sink: {type: log}}}
+      """)
+
+    dlq = Config.load!(path: path, env: %{}).config.queue.dlq
+    assert dlq.max_rows_per_tenant == 5
+    assert {Ankusa.Sink.Log, _opts} = dlq.overflow_sink
+
+    assert Config.load!(path: tmp_config("node: {}\n"), env: %{}).config.queue.dlq.overflow_sink ==
+             nil
+
+    for {sink, module} <- [
+          {"{type: http, url: \"https://dead.example/\", secret: whsec_YWJj}", Ankusa.Sink.Http},
+          {"{type: rabbitmq, exchange: dead}", Ankusa.Sink.RabbitMQ},
+          {"{type: kafka, brokers: [\"k:9092\"], topic: dead}", Ankusa.Sink.Kafka},
+          {"{type: nats, servers: [\"n:4222\"], subject: dead}", Ankusa.Sink.NATS},
+          {"{type: redis, url: \"redis://r:6379\", channel: dead}", Ankusa.Sink.Redis},
+          {"{type: sqs, queue_url: \"https://sqs.us-east-1.amazonaws.com/1/dead\", region: us-east-1}",
+           Ankusa.Sink.SQS},
+          {"{type: google_pubsub, project: p, topic: dead}", Ankusa.Sink.GooglePubSub}
+        ] do
+      path = tmp_config("queue: {dlq: {overflow_sink: #{sink}}}\n")
+      assert {^module, _opts} = Config.load!(path: path, env: %{}).config.queue.dlq.overflow_sink
+    end
+  end
+
+  test "a bad queue.dlq.overflow_sink is refused, naming the key" do
+    for {sink, message} <- [
+          {"{type: log, filter: {tenant: acme}}",
+           "queue.dlq.overflow_sink.filter: a filter selects hooks by their content " <>
+             "and does not apply to the overflow sink"},
+          {"{type: kafka, brokers: [\"k:9092\"], topic: \"dead.{{ tenant }}\"}",
+           "queue.dlq.overflow_sink: templates are not supported on the overflow sink"},
+          {"{type: kafka, brokers: [\"k:9092\"], topic: dead, ordered: true}",
+           "queue.dlq.overflow_sink.ordered: the overflow sink belongs to no source " <>
+             "and takes no ordering"},
+          {"{type: log, topic: dead}", ~s(queue.dlq.overflow_sink: unknown key "topic")}
+        ] do
+      path = tmp_config("queue: {dlq: {overflow_sink: #{sink}}}\n")
+      error = assert_raise ConfigError, fn -> Config.load!(path: path, env: %{}) end
+      assert error.message == message
+    end
+
+    for {yaml, key} <- [
+          {"queue: {dlq: {overflow_sink: [{type: log}]}}", "queue.dlq.overflow_sink"},
+          {"queue: {dlq: {overflow: {type: log}}}", ~s(queue.dlq: unknown key "overflow")},
+          {"queue: {dlq: {max_rows_per_tenant: many}}",
+           ~s(queue.dlq.max_rows_per_tenant: expected an integer, got "many")},
+          {"queue: {dlq: {max_bytes_per_tenant: 1.5}}", "queue.dlq.max_bytes_per_tenant"},
+          {"queue: {dlq: {overflow_sink: {type: http, url: \"https://dead.example/\"}}}",
+           "queue.dlq.overflow_sink: Sink.Http requires secret"},
+          {"queue: {dlq: {overflow_sink: {type: http, url: \"http://dead.example/\", allow_unsigned: true}}}",
+           "queue.dlq.overflow_sink.url: must be an https:// URL"}
+        ] do
+      error =
+        assert_raise ConfigError, fn -> Config.load!(path: tmp_config(yaml <> "\n"), env: %{}) end
+
+      assert error.message =~ key
+    end
+
+    insecure =
+      "egress: {allow_insecure_http: true}\n" <>
+        "queue: {dlq: {overflow_sink: {type: http, url: \"http://dead.example/\", allow_unsigned: true}}}\n"
+
+    assert {Ankusa.Sink.Http, opts} =
+             Config.load!(path: tmp_config(insecure), env: %{}).config.queue.dlq.overflow_sink
+
+    assert opts[:url] == "http://dead.example/"
+  end
+
+  test "the overflow sink's secret is never printed, and may come from secret_file" do
+    path =
+      tmp_config("""
+      queue:
+        dlq:
+          overflow_sink: {type: http, url: "https://dead.example/letters", secret: whsec_c2VrcmV0LXNpbms=}
+      """)
+
+    printed = print_config(path)
+    assert printed =~ "https://dead.example/letters"
+    assert printed =~ "Ankusa.Sink.Http"
+    refute printed =~ "whsec_c2VrcmV0LXNpbms="
+
+    secret = tmp_config("whsec_ZmlsZS1zZWNyZXQ=\n")
+
+    from_file =
+      tmp_config("""
+      queue:
+        dlq:
+          overflow_sink: {type: http, url: "https://dead.example/", secret_file: "#{secret}"}
+      """)
+
+    assert {Ankusa.Sink.Http, opts} =
+             Config.load!(path: from_file, env: %{}).config.queue.dlq.overflow_sink
+
+    assert opts[:secret] == "whsec_ZmlsZS1zZWNyZXQ="
+  end
+
   test "a bad queue.rocksdb key names it, and core's ranges come back as core's message" do
     for {yaml, message} <- [
           {"queue: {rocks: {}}", ~s(queue: unknown key "rocks")},
