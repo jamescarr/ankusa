@@ -287,6 +287,66 @@ defmodule Ankusa.Sink.MessageTest do
              ["ankusa_ordering_key", "ankusa_event_type"]
   end
 
+  describe "dead_letter" do
+    @dead %{
+      sink: 1,
+      error_class: :permanent,
+      reason: "{:sink, Ankusa.Sink.Http, {:status, 410}}",
+      attempts: 3,
+      dead_lettered_at: 1_737_500_000_500
+    }
+
+    test "a dead letter carries what it died with; any other message has no such key",
+         %{ctx: ctx} do
+      env = envelope("x", %{dedupe_key: "evt_1"})
+      dead = Map.put(ctx, :dead_letter, @dead)
+
+      assert {:ok, json} = Message.encode(env, dead, 100)
+      decoded = JSON.decode!(json)
+
+      assert decoded["dead_letter"] == %{
+               "sink" => 1,
+               "error_class" => "permanent",
+               "reason" => "{:sink, Ankusa.Sink.Http, {:status, 410}}",
+               "attempts" => 3,
+               "dead_lettered_at" => 1_737_500_000_500
+             }
+
+      assert {:ok, plain} = Message.encode(env, ctx, 100)
+      refute Map.has_key?(JSON.decode!(plain), "dead_letter")
+      assert Map.delete(decoded, "dead_letter") == JSON.decode!(plain)
+
+      # A row with no class says null; a claim message carries the field too.
+      unclassed = Map.put(ctx, :dead_letter, %{@dead | error_class: nil})
+      assert {:ok, json} = Message.encode(env, unclassed, 100)
+      assert %{"error_class" => nil} = JSON.decode!(json)["dead_letter"]
+
+      big = envelope(String.duplicate("b", 200))
+      assert {:ok, claimed} = Message.encode(big, dead, 100)
+      assert %{"claim" => _, "dead_letter" => %{"sink" => 1}} = JSON.decode!(claimed)
+
+      # The transport metadata does not change.
+      assert Message.headers(env, dead) == Message.headers(env, ctx)
+      assert Message.attributes(env, dead) == Message.attributes(env, ctx)
+      assert Message.dead_letter(ctx) == nil
+    end
+
+    test "a long reason is cut to 1 024 bytes, never inside a character", %{ctx: ctx} do
+      env = envelope("x")
+
+      long = Map.put(ctx, :dead_letter, %{@dead | reason: String.duplicate("r", 5000)})
+      assert {:ok, json} = Message.encode(env, long, 100)
+      assert byte_size(JSON.decode!(json)["dead_letter"]["reason"]) == 1024
+
+      # "ab" then 3-byte characters: the 1 024-byte cut falls inside the 341st.
+      euros = "ab" <> String.duplicate("€", 400)
+      assert %{reason: reason} = Message.dead_letter(%{dead_letter: %{@dead | reason: euros}})
+      assert String.valid?(reason)
+      assert byte_size(reason) == 2 + 3 * 340
+      assert String.starts_with?(euros, reason)
+    end
+  end
+
   describe "origin" do
     test "a message names its instance and, with none configured, a null region", %{ctx: ctx} do
       assert {:ok, json} = Message.encode(envelope("x"), ctx, 100)

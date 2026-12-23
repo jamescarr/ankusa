@@ -34,6 +34,10 @@ envelope (`id`, `source_id`, `tenant_id`, `received_at`, `content_type`, `size`,
 provider's own body is opaque bytes inside it; the document does not describe it.
 `event_type` is the provider's event name as the source's
 [`event_type`](configuration.md#sources) reads it, or `null`; it is not required.
+`dead_letter` is not required either: only a dead letter carries it, the hook
+published because its delivery died, with the `sink`, `error_class`, `reason`,
+`attempts` and `dead_lettered_at` it died with
+([`delivery.md`](delivery.md#dead-letters-on-the-wire)).
 `instance` is the name of the instance that publishes and `region` the one its
 config sets (`node.region`; `null` when it sets none). An instance that sets a
 region also says so once for the whole document, in its top-level `x-ankusa-region`
@@ -62,8 +66,8 @@ optional, because the transports differ on it; a consumer that needs the tenant
 reads `tenant_id` from the body. The `http` sink is not in the document: its
 `x-ankusa-*` request headers (`x-ankusa-id`, `x-ankusa-source`,
 `x-ankusa-idempotency-key`, `x-ankusa-verification`, `x-ankusa-received-at`,
-`x-ankusa-body-sha256`, and the optional tenant, dedupe, replay, ordering and
-trace headers) are described in [`integrations.md`](integrations.md#http-handoff-any-language).
+`x-ankusa-body-sha256`, and the optional tenant, dedupe, replay, ordering,
+dead-letter and trace headers) are described in [`integrations.md`](integrations.md#http-handoff-any-language).
 
 Kafka is one topic with the source in the record key, not a topic per source, so
 two Kafka sources on one topic are one channel with two messages. When a

@@ -131,6 +131,38 @@ defmodule Ankusa.AsyncApi.SinkMessage do
           "type" => "string",
           "pattern" => "^[0-9a-f]{64}$",
           "description" => "Hex SHA-256 of the body, on every message."
+        },
+        "dead_letter" => %{
+          "type" => "object",
+          "required" => ["sink", "error_class", "reason", "attempts", "dead_lettered_at"],
+          "properties" => %{
+            "sink" => %{
+              "type" => "integer",
+              "minimum" => 0,
+              "description" => "The index of the sink in its source's list, as `GET /v1/dlq`."
+            },
+            "error_class" => %{
+              "type" => ["string", "null"],
+              "enum" => ["permanent", "throttled", "transient", nil],
+              "description" =>
+                "Why the delivery died; null for a row written before rows had one."
+            },
+            "reason" => %{
+              "type" => "string",
+              "description" =>
+                "The row's error text, as `GET /v1/dlq` returns it, cut to 1 024 bytes on a " <>
+                  "character boundary."
+            },
+            "attempts" => %{"type" => "integer", "minimum" => 0},
+            "dead_lettered_at" => %{
+              "type" => "integer",
+              "description" => "When the delivery died, Unix milliseconds."
+            }
+          },
+          "description" =>
+            "Present only on a dead letter: the hook published because its delivery to `sink` " <>
+              "died. One hook can die for two sinks, so dedupe dead letters on " <>
+              "`idempotency_key` and `dead_letter.sink`."
         }
       },
       "oneOf" => [

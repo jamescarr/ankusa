@@ -308,6 +308,62 @@ defmodule Ankusa.Sink.HttpTest do
     refute Map.has_key?(Map.new(h2), "x-ankusa-event-type")
   end
 
+  describe "dead_letter" do
+    @dead %{
+      sink: 1,
+      error_class: :permanent,
+      reason: "{:sink, Ankusa.Sink.Http, {:status, 410}}",
+      attempts: 3,
+      dead_lettered_at: 1_737_500_000_500
+    }
+
+    defp dead_headers(headers),
+      do: Enum.filter(headers, fn {name, _} -> String.starts_with?(name, "x-ankusa-dead-") end)
+
+    test "a dead letter carries the five x-ankusa-dead-* headers, never forged ones", %{
+      capture: capture
+    } do
+      env = envelope(%{headers: [{"x-ankusa-dead-reason", "forged"}]})
+      ctx = %{attempt: 1, forward_headers: :default, dead_letter: @dead}
+
+      assert :ok = Sink.Http.deliver(env, ctx, opts("/hooks"))
+      assert [{"POST", "/hooks", headers, _body}] = Agent.get(capture, & &1)
+
+      assert headers |> dead_headers() |> Enum.sort() ==
+               Enum.sort([
+                 {"x-ankusa-dead-sink", "1"},
+                 {"x-ankusa-dead-error-class", "permanent"},
+                 {"x-ankusa-dead-reason", "{:sink, Ankusa.Sink.Http, {:status, 410}}"},
+                 {"x-ankusa-dead-attempts", "3"},
+                 {"x-ankusa-dead-lettered-at", "1737500000500"}
+               ])
+
+      Agent.update(capture, fn _ -> [] end)
+      assert :ok = Sink.Http.deliver(envelope(), %{attempt: 1}, opts("/hooks"))
+      assert [{"POST", "/hooks", headers, _body}] = Agent.get(capture, & &1)
+      assert dead_headers(headers) == []
+    end
+
+    test "no class leaves its header out; the reason is printable ASCII of 1 024 bytes", %{
+      capture: capture
+    } do
+      reason = "line one\nline two é" <> String.duplicate("x", 5000)
+      dead = %{@dead | error_class: nil, reason: reason}
+
+      assert :ok = Sink.Http.deliver(envelope(), %{attempt: 1, dead_letter: dead}, opts("/hooks"))
+      assert [{"POST", "/hooks", headers, _body}] = Agent.get(capture, & &1)
+      h = Map.new(headers)
+
+      refute Map.has_key?(h, "x-ankusa-dead-error-class")
+      assert length(dead_headers(headers)) == 4
+
+      sent = h["x-ankusa-dead-reason"]
+      assert byte_size(sent) == 1024
+      assert String.starts_with?(sent, "line one?line two ??x")
+      assert for(<<byte <- sent>>, do: byte in 0x20..0x7E) |> Enum.all?()
+    end
+  end
+
   describe "responses" do
     defp respond(status, headers \\ [], body \\ "") do
       Req.Test.stub(__MODULE__, fn conn ->

@@ -13,6 +13,22 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 
 ### Added
 
+- **A dead letter on the wire** (ADR 0009 §2). A queue message
+  (`Ankusa.Sink.Message`) gains one optional field, `dead_letter`: `sink`,
+  `error_class` (`"permanent"`, `"throttled"`, `"transient"` or `null`),
+  `reason` (cut to 1 024 bytes on a character boundary), `attempts` and
+  `dead_lettered_at`, written only when the sink's ctx carries
+  `:dead_letter` (`t:Ankusa.Sink.ctx/0`, `Ankusa.Sink.Message.dead_letter/1`),
+  so every other message is byte for byte what it was and `v` stays 1.
+  `Sink.Http` sends the same five facts as `x-ankusa-dead-sink`,
+  `x-ankusa-dead-error-class` (absent for `null`), `x-ankusa-dead-reason`
+  (printable ASCII, at most 1 024 bytes), `x-ankusa-dead-attempts` and
+  `x-ankusa-dead-lettered-at`. The transport headers and attributes do not
+  change. `SinkMessageV1` in the AsyncAPI document describes the field, the
+  producer vector `producer.dead_letter` pins it (every SDK ignores it as an
+  unknown key; none has an accessor), and the drill case
+  `bench/tenant_drill/case_dead_letter_message.exs` proves it. Nothing hands a
+  sink a dead letter yet: the DLQ overflow sink will.
 - **An archive on the node's own disk with no retention says so.** A node
   with the `:storage` role whose `storage.blob_store` is `LocalFS` (the
   default) and whose `archive.retention_days` is `nil` (the default) keeps
