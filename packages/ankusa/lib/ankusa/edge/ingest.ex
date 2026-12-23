@@ -105,6 +105,7 @@ defmodule Ankusa.Edge.Ingest do
              | :tenant_erasing
              | :dedupe_quota
              | :dlq_full
+             | :dlq_tenant_full
              | :store_unavailable
              | :intake_unavailable
              | :intake_pending
@@ -661,12 +662,15 @@ defmodule Ankusa.Edge.Ingest do
   end
 
   # A DLQ over `queue.dlq.max_rows`/`max_bytes` with no archived row left to evict
-  # refuses new hooks (`503 dlq_full`) rather than discard an acked one
-  # (`Ankusa.Queue.DlqReaper`): a `:persistent_term` read.
+  # refuses new hooks (`503 dlq_full`) rather than discard an acked one, and a
+  # tenant over its share of it refuses that tenant's (`503 dlq_tenant_full`)
+  # (`Ankusa.Queue.DlqReaper`): a `:persistent_term` read and one `:ets.member/2`.
   defp buffered_or_full(instance, source, env, routing) do
-    if Ankusa.Queue.DlqReaper.full?(instance),
-      do: {:error, :dlq_full},
-      else: buffered_commit(instance, source, env, routing)
+    cond do
+      Ankusa.Queue.DlqReaper.full?(instance) -> {:error, :dlq_full}
+      Ankusa.Queue.DlqReaper.full?(instance, env.tenant_id) -> {:error, :dlq_tenant_full}
+      true -> buffered_commit(instance, source, env, routing)
+    end
   end
 
   # The sinks travel with the hook: the queue writes one delivery row per sink in

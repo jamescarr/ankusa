@@ -1689,6 +1689,30 @@ disk stays flat by draining the archive and never by deleting an acked hook.
 `DELETE /v1/dlq?tenant&source_id&since&until&limit` (scope `dlq:write`) runs the
 same eviction on demand and answers `{deleted, bytes, unarchived, more}`.
 
+**A tenant's share.** `max_rows_per_tenant` and `max_bytes_per_tenant` (30 % of
+the node's ceilings by default) cap one tenant's dead rows, so a tenant whose
+destination answers `410` for a week cannot fill the DLQ for everyone. A tenant
+over its share loses its own oldest dead rows, under the same archived-only
+rule, read from its own index. A tenant still over its share when that step
+ends is refused, and only that tenant: its new hooks get `503 dlq_tenant_full`
+with `Retry-After: 60` until a pass finds it under (`ankusa_dlq_tenants_full`
+counts the tenants refused). A pass examines the tenants it refused before and
+the next 1 000 tenants that have dead rows, from a cursor that wraps, so a
+tenant over its share is seen within (tenants with dead letters ÷ 1 000)
+passes. A tenant is refused only after a pass saw it, so it can overshoot by
+what dies in between; the node's ceilings are the bound that always holds.
+
+**A pass**, every 10 s, runs in this order: the tenants over a share, the
+node's ceilings, then `retention_days`. The first two decide whether a hook is
+refused and go first; retention only tidies. They share the pass's budget of 40
+chunks of 500 rows: the shares and the ceilings may spend three quarters of it
+between them, and retention always has the last quarter, plus whatever they
+left. In the shares step the tenants take turns, one chunk each a round, so a
+tenant a few rows over is under after the first round however far over another
+is. The next pass runs after 100 ms when this one evicted something and its
+budget, not the work, stopped it, and after the full 10 s otherwise, including
+a pass that spent its budget on rows that may not go.
+
 ### Dead letters on the wire
 
 A dead letter is a hook published because its delivery died, as any delivery

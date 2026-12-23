@@ -13,6 +13,28 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 
 ### Added
 
+- **A tenant's share of the dead-letter queue** (ADR 0009 §1).
+  `queue.dlq.max_rows_per_tenant` (default 3 000 000) and
+  `queue.dlq.max_bytes_per_tenant` (default 16 106 127 360), 30 % of the node's
+  ceilings, cap one tenant's dead rows, compared with its own `dead` and
+  `dead_bytes` counters. `Ankusa.Queue.DlqReaper` evicts a tenant's own oldest
+  dead rows whose hooks are archived while it is over its share (reasons
+  `max_rows_per_tenant` and `max_bytes_per_tenant` on the `dlq.evict` audit row
+  and `ankusa_dlq_evicted_total`), and a tenant still over it after a pass is
+  refused: its new hooks get `503 {"error":"dlq_tenant_full"}` with
+  `Retry-After: 60` (`outcome="dlq_tenant_full"`), every other tenant's still
+  `201`. `503 dlq_full` keeps meaning the node's ceilings. The refused tenants
+  live in an ETS set the reaper owns (at most 10 000; `DlqReaper.full?/2`, one
+  `:ets.member/2` at ingest; the gauge `ankusa_dlq_tenants_full`); a pass
+  examines the tenants it refused before and the next 1 000 with dead rows,
+  from a cursor over the per-tenant index. `DlqReaper.reap/2` takes `chunk` and
+  `max_chunks` for a test or a drill and its result gains `tenants_full`;
+  `Deliveries.dead_ords/3` and `dead_candidates_of/3` read the per-tenant
+  index. Each share must be at most the node's ceiling of its kind, or the
+  config does not load. `ingest.v1.yaml` lists `dlq_full` and
+  `dlq_tenant_full`; the drill case `bench/tenant_drill/case_dlq_share.exs`
+  proves it. No store format change.
+
 - **A dead letter on the wire** (ADR 0009 §2). A queue message
   (`Ankusa.Sink.Message`) gains one optional field, `dead_letter`: `sink`,
   `error_class` (`"permanent"`, `"throttled"`, `"transient"` or `null`),
@@ -280,6 +302,26 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 
 ### Changed
 
+- **Upgrade note: the default share of the DLQ.** A tenant's dead rows are now
+  capped at 30 % of `queue.dlq.max_rows` and `max_bytes`, and hooks with no
+  tenant are the tenant `default`'s. A node whose hooks all belong to one
+  tenant starts evicting (or refusing, when its rows are not archived) at that
+  30 %: set `max_rows_per_tenant` and `max_bytes_per_tenant` to `max_rows` and
+  `max_bytes` to keep what 0.8 did. A config that lowers `max_rows` below
+  3 000 000 or `max_bytes` below 16 106 127 360 must lower the share too, or it
+  does not load (`queue.dlq.max_rows_per_tenant must be at most
+  queue.dlq.max_rows, got 3000000`). Rolling back to 0.8: remove the two keys
+  first.
+- **Upgrade note: the order of a DLQ pass.** A pass of `Ankusa.Queue.DlqReaper`
+  now runs the tenants' shares, then the node's ceilings, then
+  `retention_days`, which used to run first: on a node that archives nothing
+  an aged backlog of 20 000 rows took the pass's budget before a ceiling was
+  looked at. Retention runs last and always keeps a quarter of the pass's 40
+  chunks, plus what the other two left, so while a tenant stays over its share
+  aged rows drain at that quarter and no faster. The next pass runs after
+  100 ms only when this one evicted something and ran out of budget; a pass
+  that spent its budget on rows that may not go waits the full 10 s instead of
+  rescanning them ten times a second.
 - **A node refuses to write a tenant whose fleet record it cannot read whole:
   `409 policy_unreadable`** (ADR 0007 §10). Under `rate_limits.overrides:
   :fleet` a node applied the parts of a stored record it could take, kept its

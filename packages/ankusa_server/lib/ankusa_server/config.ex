@@ -151,7 +151,7 @@ defmodule AnkusaServer.Config do
   @quarantine_keys ~w(burst rate max_bytes retention_days hold_total_bytes hold_max_hooks hold_max_bytes hold_rate hold_burst)
   @audit_keys ~w(retention_days max_rows max_bytes outbox_max_backlog)
   @queue_keys ~w(dlq rocksdb max_oldest_due_ms)
-  @dlq_keys ~w(retention_days max_rows max_bytes)
+  @dlq_keys ~w(retention_days max_rows max_bytes max_rows_per_tenant max_bytes_per_tenant)
   @archive_keys ~w(retention_days)
   @rocksdb_keys ~w(block_cache_bytes bloom_bits_per_key max_open_files compaction_style rate_limiter_bytes_per_sec max_background_jobs write_buffer_bytes)
   # The column families whose memtable `queue.rocksdb.write_buffer_bytes` sizes.
@@ -1319,7 +1319,15 @@ defmodule AnkusaServer.Config do
             []
             |> put_opt(:retention_days, int_opt(dlq, "retention_days", ["queue", "dlq"]))
             |> put_opt(:max_rows, int_opt(dlq, "max_rows", ["queue", "dlq"]))
-            |> put_opt(:max_bytes, int_opt(dlq, "max_bytes", ["queue", "dlq"])),
+            |> put_opt(:max_bytes, int_opt(dlq, "max_bytes", ["queue", "dlq"]))
+            |> put_opt(
+              :max_rows_per_tenant,
+              int_opt(dlq, "max_rows_per_tenant", ["queue", "dlq"])
+            )
+            |> put_opt(
+              :max_bytes_per_tenant,
+              int_opt(dlq, "max_bytes_per_tenant", ["queue", "dlq"])
+            ),
           rocksdb: rocksdb_opts(queue)
         ]
         |> put_opt(:max_oldest_due_ms, int_opt(queue, "max_oldest_due_ms", ["queue"]))

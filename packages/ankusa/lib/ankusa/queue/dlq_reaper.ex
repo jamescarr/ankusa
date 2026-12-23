@@ -19,6 +19,28 @@ defmodule Ankusa.Queue.DlqReaper do
   `Retry-After: 60` until a pass finds the DLQ under its ceilings again. An
   acked hook is never deleted to make room.
 
+  **A tenant's share** (ADR 0009 §1). `queue.dlq.max_rows_per_tenant` and
+  `max_bytes_per_tenant` cap one tenant's dead rows, read from its own `dead`
+  and `dead_bytes` counters. A tenant over its share loses its own oldest rows
+  that may go (the same test), read from its `?X` range, with the reasons
+  `"max_rows_per_tenant"` and `"max_bytes_per_tenant"`. A tenant still over its
+  share when that step ends is *full*: its name goes into an ETS set this
+  process owns (at most 10 000 names; a tenant that does not fit is logged and
+  admitted), `full?/2` is one `:ets.member/2` in the caller, and the edge
+  answers that tenant's new hooks `503 dlq_tenant_full`, and no other tenant's.
+  It leaves the set at the first pass that finds it under. A pass examines the
+  tenants it found full before and the next 1 000 tenants with dead rows from a
+  cursor over the `?X` index (one seek each), which wraps at the end; nothing is
+  persisted, so after a restart the walk starts over.
+
+  **A pass**, every 10 s: the shares, then the node's ceilings, then
+  `retention_days`, so the two steps that decide a refusal run before the one
+  that tidies. They share the pass's 40 chunks of 500 rows: the shares and the
+  ceilings may spend three quarters between them and retention has the last
+  quarter, plus what they left. In the shares step the tenants over a share take
+  turns, one chunk each a round. The next pass runs after 100 ms only when this
+  one evicted something and its budget, not the work, stopped it.
+
   One process per instance, in the dispatch domain next to the Pipeline and the
   Replayer. Every eviction runs in this process and each batch inside the
   Replayer (`{:exclusive, fun}`), so a replay job cannot revive a row it is
@@ -45,6 +67,8 @@ defmodule Ankusa.Queue.DlqReaper do
   @chunk 500
   @max_scan 5_000
   @max_chunks 40
+  @scan_tenants 1_000
+  @max_full 10_000
   @day_ms 86_400_000
   @call_timeout_ms 120_000
 
@@ -66,14 +90,53 @@ defmodule Ankusa.Queue.DlqReaper do
   def full?(instance), do: :persistent_term.get({__MODULE__, instance}, false)
 
   @doc """
-  One pass, synchronously: evict what retention and the ceilings allow.
-  `{:ok, %{evicted: n, full: boolean, more: boolean}}`; `more` says the pass's
-  budget, not the end of the DLQ, stopped it.
+  Whether `tenant_id` (`nil` is the tenant `"default"`) is over its share of the
+  DLQ with nothing more evicted for it: the edge refuses its new hooks while it
+  is. One `:ets.member/2` in the caller; `false` while the reaper is not running.
   """
-  @spec reap(atom()) ::
-          {:ok, %{evicted: non_neg_integer(), full: boolean(), more: boolean()}}
+  @spec full?(atom(), String.t() | nil) :: boolean()
+  def full?(instance, tenant_id) do
+    :ets.member(table(instance), Tenants.normalize(tenant_id))
+  rescue
+    ArgumentError -> false
+  end
+
+  @doc "How many tenants are full (`full?/2`): the gauge `ankusa_dlq_tenants_full`."
+  @spec tenants_full(atom()) :: non_neg_integer()
+  def tenants_full(instance) do
+    case :ets.info(table(instance), :size) do
+      :undefined -> 0
+      size -> size
+    end
+  end
+
+  @doc """
+  One pass, synchronously: evict what the tenants' shares, the node's ceilings
+  and retention allow. `{:ok, %{evicted: n, full: boolean, tenants_full: n,
+  more: boolean}}`; `more` says the pass's budget, not the end of the work,
+  stopped it. `opts` override the pass's `:chunk` (rows a chunk) and
+  `:max_chunks` (chunks a pass), and for a test or a drill `:tenants` (tenants
+  read from the cursor a pass) and `:max_full` (the set's cap); nothing in
+  production passes them.
+  """
+  @spec reap(atom(), keyword()) ::
+          {:ok,
+           %{
+             evicted: non_neg_integer(),
+             full: boolean(),
+             tenants_full: non_neg_integer(),
+             more: boolean()
+           }}
           | {:error, term()}
-  def reap(instance), do: call(instance, :reap)
+  def reap(instance, opts \\ []), do: call(instance, {:reap, opts})
+
+  @doc false
+  # The delay before the next pass: soon only after a pass that evicted
+  # something and was stopped by its budget; a pass that spent its budget on rows
+  # that may not go waits the full interval, as does one that failed.
+  @spec next_delay({:ok, map()} | {:error, term()}) :: pos_integer()
+  def next_delay({:ok, %{more: true, evicted: evicted}}) when evicted > 0, do: @backoff_ms
+  def next_delay(_result), do: @interval_ms
 
   @doc """
   Evict the dead rows matching `filter` (`:source_id`; `:tenants`, a list of
@@ -109,8 +172,9 @@ defmodule Ankusa.Queue.DlqReaper do
     instance = Keyword.fetch!(opts, :instance)
     Process.flag(:trap_exit, true)
     set_full(instance, false)
+    :ets.new(table(instance), [:named_table, :set, :protected, read_concurrency: true])
     Process.send_after(self(), :tick, @interval_ms)
-    {:ok, %{instance: instance}}
+    {:ok, %{instance: instance, over: %{}, cursor: 0, turn: 0}}
   end
 
   @impl true
@@ -118,27 +182,23 @@ defmodule Ankusa.Queue.DlqReaper do
     do: :persistent_term.erase({__MODULE__, instance})
 
   @impl true
-  def handle_call(:reap, _from, state), do: {:reply, reap_pass(state.instance), state}
+  def handle_call({:reap, opts}, _from, state) do
+    {result, state} = reap_pass(state, opts)
+    {:reply, result, state}
+  end
 
   def handle_call({:evict, filter, limit, context}, _from, state),
     do: {:reply, operator_evict(state.instance, filter, limit, context), state}
 
   @impl true
   def handle_info(:tick, state) do
-    next =
-      case reap_pass(state.instance) do
-        {:ok, %{more: true}} ->
-          @backoff_ms
+    {result, state} = reap_pass(state, [])
 
-        {:ok, _} ->
-          @interval_ms
+    with {:error, reason} <- result do
+      Logger.warning("[ankusa] dlq reaper pass failed, retrying: #{inspect(reason)}")
+    end
 
-        {:error, reason} ->
-          Logger.warning("[ankusa] dlq reaper pass failed, retrying: #{inspect(reason)}")
-          @interval_ms
-      end
-
-    Process.send_after(self(), :tick, next)
+    Process.send_after(self(), :tick, next_delay(result))
     {:noreply, state}
   end
 
@@ -146,36 +206,203 @@ defmodule Ankusa.Queue.DlqReaper do
 
   # ── a pass ────────────────────────────────────────────────────────────────
 
-  defp reap_pass(instance) do
+  # The shares, the node's ceilings, retention: the first two may spend
+  # `front` chunks between them, retention has the rest. `{result, state}`.
+  defp reap_pass(%{instance: instance} = state, opts) do
     dlq = Ankusa.config(instance).queue.dlq
+    chunk = Keyword.get(opts, :chunk, @chunk)
+    max_chunks = Keyword.get(opts, :max_chunks, @max_chunks)
+    front = max_chunks - div(max_chunks, 4)
     cutoff = System.system_time(:millisecond) - dlq.retention_days * @day_ms
     %{lo: lo, hi: hi} = Keys.family(:dead)
 
-    with {:ok, aged} <-
-           evict_range(instance, {lo, <<?x, cutoff::64>>}, %{}, @max_chunks, :infinity, fn _ ->
-             {:ok, "retention", @chunk}
-           end),
+    with {:ok, shares, state} <- shares_step(state, dlq, chunk, front, opts),
          {:ok, trimmed} <-
+           evict_range(instance, {lo, hi}, &over_reason(&1, dlq), %{
+             chunk: chunk,
+             chunks: max(front - shares.chunks, 0)
+           }),
+         {:ok, aged} <-
            evict_range(
              instance,
-             {lo, hi},
-             %{},
-             max(@max_chunks - aged.chunks, 0),
-             :infinity,
-             &over_reason(&1, dlq)
+             {lo, <<?x, cutoff::64>>},
+             fn _ -> {:ok, "retention", chunk} end,
+             %{
+               chunk: chunk,
+               chunks: max(max_chunks - shares.chunks - trimmed.chunks, 0)
+             }
            ),
          {:ok, counters} <- Counters.read(instance, 0) do
       full = over_reason(counters, dlq) != :under
       set_full(instance, full)
 
-      {:ok,
-       %{
-         evicted: aged.deleted + trimmed.deleted,
-         full: full,
-         more: aged.more or trimmed.more
-       }}
+      {{:ok,
+        %{
+          evicted: shares.deleted + trimmed.deleted + aged.deleted,
+          full: full,
+          tenants_full: tenants_full(instance),
+          more: shares.more or trimmed.more or aged.more
+        }}, state}
+    else
+      {:error, reason} -> {{:error, reason}, state}
     end
   end
+
+  # ── a tenant's share ──────────────────────────────────────────────────────
+
+  # The tenants found full before and the next `:tenants` ordinals with dead rows
+  # from the cursor; those over a share take turns, one chunk each a round,
+  # until none is left that is over and evicted something, or `budget` chunks are
+  # spent. Fullness is read from the counters when the step ends.
+  defp shares_step(%{instance: instance} = state, dlq, chunk, budget, opts) do
+    scan = Keyword.get(opts, :tenants, @scan_tenants)
+
+    with {:ok, found, exhausted?} <- Deliveries.dead_ords(instance, state.cursor, scan),
+         examined = (Map.keys(state.over) ++ found) |> Enum.uniq() |> Enum.sort(),
+         {:ok, overs} <- over_shares(instance, examined, dlq),
+         {:ok, done} <- share_rounds(instance, rotate(overs, state.turn), dlq, chunk, budget),
+         {:ok, still} <- over_shares(instance, overs, dlq) do
+      state = mark_full(state, still, Keyword.get(opts, :max_full, @max_full))
+      cursor = if exhausted?, do: 0, else: List.last(found)
+      {:ok, done, %{state | cursor: cursor, turn: done.turn}}
+    end
+  end
+
+  # The ordinals of `ords` over a share, in order: two counter reads of all of
+  # them.
+  defp over_shares(_instance, [], _dlq), do: {:ok, []}
+
+  defp over_shares(instance, ords, dlq) do
+    with {:ok, rows} <- Counters.read_field(instance, ords, :dead),
+         {:ok, bytes} <- Counters.read_field(instance, ords, :dead_bytes) do
+      over =
+        for {ord, dead, dead_bytes} <- Enum.zip([ords, rows, bytes]),
+            dead > dlq.max_rows_per_tenant or dead_bytes > dlq.max_bytes_per_tenant,
+            do: ord
+
+      {:ok, over}
+    end
+  end
+
+  # The tenants after the one served last go first, so successive passes that
+  # run out of budget do not always serve the same tenants.
+  defp rotate(ords, turn) do
+    {before, rest} = Enum.split_with(ords, &(&1 <= turn))
+    rest ++ before
+  end
+
+  defp share_rounds(instance, ords, dlq, chunk, budget) do
+    job = %{instance: instance, dlq: dlq, chunk: chunk}
+    share_round(job, ords, [], budget, %{deleted: 0, chunks: 0, more: false, turn: 0})
+  end
+
+  # `queue` is this round's tenants, `next` the next round's (reversed).
+  defp share_round(_job, [], [], _left, acc), do: {:ok, acc}
+  defp share_round(_job, _queue, _next, 0, acc), do: {:ok, %{acc | more: true}}
+
+  defp share_round(job, [], next, left, acc),
+    do: share_round(job, Enum.reverse(next), [], left, acc)
+
+  # A tenant's turn: one chunk of its oldest rows while it is over a share. It
+  # stays in the rounds while a turn evicts something.
+  defp share_round(job, [ord | rest], next, left, acc) do
+    with {:ok, counters} <- Counters.read(job.instance, ord) do
+      case share_reason(counters, job.dlq) do
+        :under -> share_round(job, rest, next, left, acc)
+        {:ok, reason, hint} -> share_turn(job, {ord, reason, hint}, {rest, next, left}, acc)
+      end
+    end
+  end
+
+  defp share_turn(job, {ord, reason, hint}, {rest, next, left}, acc) do
+    with {:ok, candidates} <- Deliveries.dead_candidates_of(job.instance, ord, job.chunk),
+         {:ok, done} <-
+           evict_chunk(job.instance, candidates, reason, Context.system(), min(job.chunk, hint)) do
+      acc = %{acc | deleted: acc.deleted + done.deleted, chunks: acc.chunks + 1, turn: ord}
+      next = if done.deleted > 0, do: [ord | next], else: next
+      share_round(job, rest, next, left - 1, acc)
+    end
+  end
+
+  # `{:ok, reason, rows_over}` while the tenant is over a share, `:under` when it
+  # is not.
+  defp share_reason(counters, dlq) do
+    cond do
+      counters.dead > dlq.max_rows_per_tenant ->
+        {:ok, "max_rows_per_tenant", counters.dead - dlq.max_rows_per_tenant}
+
+      counters.dead_bytes > dlq.max_bytes_per_tenant ->
+        average = max(div(counters.dead_bytes, max(counters.dead, 1)), 1)
+
+        {:ok, "max_bytes_per_tenant",
+         div(counters.dead_bytes - dlq.max_bytes_per_tenant, average) + 1}
+
+      true ->
+        :under
+    end
+  end
+
+  # The set follows `still`, the ordinals still over a share: a tenant no longer
+  # over leaves it, one newly over enters while the set has room.
+  defp mark_full(%{instance: instance, over: over} = state, still, max_full) do
+    still = MapSet.new(still)
+    {kept, left} = Enum.split_with(over, fn {ord, _name} -> MapSet.member?(still, ord) end)
+
+    for {_ord, name} <- left do
+      :ets.delete(table(instance), name)
+
+      Logger.info(
+        "[ankusa] tenant #{inspect(name)} is under its share of the dead-letter queue; " <>
+          "accepting its hooks again"
+      )
+    end
+
+    kept = Map.new(kept)
+
+    {over, unfit} =
+      still
+      |> Enum.reject(&Map.has_key?(kept, &1))
+      |> Enum.sort()
+      |> Enum.reduce({kept, 0}, fn ord, {over, unfit} ->
+        if map_size(over) < max_full,
+          do: {enter_full(instance, ord, over), unfit},
+          else: {over, unfit + 1}
+      end)
+
+    if unfit > 0 do
+      Logger.warning(
+        "[ankusa] #{unfit} tenant(s) over their share of the dead-letter queue do not fit " <>
+          "the set of #{max_full} full tenants and are still admitted; the node's " <>
+          "queue.dlq.max_rows / max_bytes bound the DLQ"
+      )
+    end
+
+    %{state | over: over}
+  end
+
+  defp enter_full(instance, ord, over) do
+    case Tenants.name(instance, ord) do
+      {:ok, name} ->
+        :ets.insert(table(instance), {name})
+
+        Logger.warning(
+          "[ankusa] tenant #{inspect(name)} is over queue.dlq.max_rows_per_tenant / " <>
+            "max_bytes_per_tenant with nothing more evicted for it: refusing its new hooks " <>
+            "with 503 dlq_tenant_full (an acked hook is never deleted to make room)"
+        )
+
+        Map.put(over, ord, name)
+
+      # A tombstoned or unreadable ordinal has no name to refuse; the next pass
+      # looks again.
+      _ ->
+        over
+    end
+  end
+
+  # The instance name is operator config: one atom per instance, never request input.
+  # sobelow_skip ["DOS.BinToAtom"]
+  defp table(instance), do: :"ankusa_dlq_full_#{instance}"
 
   # `{:ok, reason}` while the DLQ is over a ceiling, `:under` when it is not.
   defp over_reason(counters, dlq) do
@@ -231,17 +458,12 @@ defmodule Ankusa.Queue.DlqReaper do
     scan_filter = Map.take(filter, [:source_id, :tenants])
 
     with {:ok, done} <-
-           evict_range(
-             instance,
-             range,
-             scan_filter,
-             @max_chunks,
-             limit,
-             fn _ ->
-               {:ok, "purge", @chunk}
-             end,
-             context
-           ) do
+           evict_range(instance, range, fn _ -> {:ok, "purge", @chunk} end, %{
+             filter: scan_filter,
+             chunks: @max_chunks,
+             cap: limit,
+             context: context
+           }) do
       {:ok, Map.take(done, [:deleted, :bytes, :unarchived, :more])}
     end
   end
@@ -250,43 +472,41 @@ defmodule Ankusa.Queue.DlqReaper do
 
   @empty %{deleted: 0, bytes: 0, unarchived: 0, chunks: 0, more: false}
 
-  # Walks `range` oldest first, `@chunk` candidates at a time. `reason_fun` takes
-  # the node's counters and answers `{:ok, reason}` to keep evicting on that
-  # reason, `:under` to stop. `cap` bounds the rows evicted (`:infinity`: no
-  # bound) and `chunks` the chunks walked; `more` in the result says a bound, not
-  # the end of the range, stopped the walk.
-  defp evict_range(
-         instance,
-         range,
-         filter,
-         chunks,
-         cap,
-         reason_fun,
-         context \\ Context.system()
-       ) do
+  # Walks `range` oldest first, `opts.chunk` (default `@chunk`) candidates at a
+  # time. `reason_fun` takes the node's counters and answers `{:ok, reason,
+  # hint}` to keep evicting on that reason, `:under` to stop. `opts.cap` bounds
+  # the rows evicted (default `:infinity`: no bound) and `opts.chunks` the chunks
+  # walked; `more` in the result says a bound, not the end of the range or of
+  # the reason, stopped the walk.
+  defp evict_range(instance, range, reason_fun, opts) do
     job = %{
       instance: instance,
-      filter: filter,
-      cap: cap,
+      filter: Map.get(opts, :filter, %{}),
+      cap: Map.get(opts, :cap, :infinity),
+      chunk: Map.get(opts, :chunk, @chunk),
       reason_fun: reason_fun,
-      context: context
+      context: Map.get(opts, :context, Context.system())
     }
 
-    walk(job, range, chunks, @empty)
+    walk(job, range, opts.chunks, @empty)
   end
 
-  defp walk(_job, _range, 0, acc), do: {:ok, %{acc | more: true}}
-
   defp walk(job, range, chunks, acc) do
-    want = if job.cap == :infinity, do: @chunk, else: min(@chunk, job.cap - acc.deleted)
+    want = if job.cap == :infinity, do: job.chunk, else: min(job.chunk, job.cap - acc.deleted)
 
     if want <= 0 do
       {:ok, %{acc | more: true}}
     else
       with {:ok, counters} <- Counters.read(job.instance, 0) do
         case job.reason_fun.(counters) do
-          :under -> {:ok, acc}
-          {:ok, reason, hint} -> walk_chunk(job, range, chunks, acc, min(want, hint), reason)
+          :under ->
+            {:ok, acc}
+
+          {:ok, _reason, _hint} when chunks == 0 ->
+            {:ok, %{acc | more: true}}
+
+          {:ok, reason, hint} ->
+            walk_chunk(job, range, chunks, acc, min(want, hint), reason)
         end
       end
     end
@@ -294,7 +514,7 @@ defmodule Ankusa.Queue.DlqReaper do
 
   defp walk_chunk(job, {_lower, upper} = range, chunks, acc, want, reason) do
     with {:ok, candidates, last, exhausted?} <-
-           Deliveries.dead_candidates(job.instance, range, job.filter, @chunk, @max_scan),
+           Deliveries.dead_candidates(job.instance, range, job.filter, job.chunk, @max_scan),
          {:ok, done} <- evict_chunk(job.instance, candidates, reason, job.context, want) do
       acc = %{
         acc

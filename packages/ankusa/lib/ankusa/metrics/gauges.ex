@@ -195,6 +195,7 @@ defmodule Ankusa.Metrics.Gauges do
         lanes: max(counters.lanes, 0),
         lanes_blocked: max(counters.lanes_blocked, 0),
         dlq_full: if(Ankusa.Queue.DlqReaper.full?(instance), do: 1, else: 0),
+        dlq_tenants_full: Ankusa.Queue.DlqReaper.tenants_full(instance),
         tenants: tenants,
         oldest_due_age_ms: if(oldest, do: max(0, now - oldest), else: 0)
       })

@@ -570,8 +570,17 @@ defmodule Ankusa.Queue.DeliveriesTest do
 
   # Dead-letter every due row at `at` (its time of death), with its hook, as the
   # dispatch pipeline does.
-  defp kill_all(inst, at \\ System.system_time(:millisecond)) do
-    for {d, i} <- Enum.with_index(due_rows(inst)) do
+  defp kill_all(inst, at \\ System.system_time(:millisecond)),
+    do: kill_rows(inst, due_rows(inst), at)
+
+  # The due rows of one tenant (`nil` is `"default"`).
+  defp due_of(inst, tenant) do
+    {:ok, ord} = Tenants.ord(inst, Tenants.normalize(tenant))
+    Enum.filter(due_rows(inst), &(&1.ord == ord))
+  end
+
+  defp kill_rows(inst, rows, at) do
+    for {d, i} <- Enum.with_index(rows) do
       {:ok, bin} = Store.get(inst, :hooks, Keys.hook(d.seq))
       {:ok, env} = Envelope.from_binary(bin)
       row = row!(inst, d.seq, d.sink)
@@ -604,8 +613,10 @@ defmodule Ankusa.Queue.DeliveriesTest do
     alias Ankusa.Storage.Compactor
 
     test "dlq reaper: a DLQ over max_rows shrinks by archived rows only, with a counter, an audit row and an event" do
-      inst = start_instance(queue: %{dlq: %{max_rows: 3}})
-      enqueue(inst, "acme", 3)
+      # No tenant is over its share: the node's ceiling is what evicts.
+      inst = start_instance(queue: %{dlq: %{max_rows: 4, max_rows_per_tenant: 4}})
+      enqueue(inst, "acme", 2)
+      enqueue(inst, "globex", 1)
       kill_all(inst)
       assert {:ok, %{dead: 6, dead_bytes: bytes}} = Counters.read(inst, 0)
       assert bytes > 0
@@ -615,15 +626,16 @@ defmodule Ankusa.Queue.DeliveriesTest do
       listen([:ankusa, :dlq, :evicted])
       start_supervised!({DlqReaper, instance: inst})
 
-      assert {:ok, %{evicted: 3, full: false}} = DlqReaper.reap(inst)
-      assert {:ok, %{dead: 3}} = Counters.read(inst, 0)
+      assert {:ok, %{evicted: 2, full: false, tenants_full: 0}} = DlqReaper.reap(inst)
+      assert {:ok, %{dead: 4}} = Counters.read(inst, 0)
       assert_counters_equal_fold(inst)
       refute DlqReaper.full?(inst)
 
-      assert_receive {[:ankusa, :dlq, :evicted], %{count: 3},
+      # The oldest rows are acme's.
+      assert_receive {[:ankusa, :dlq, :evicted], %{count: 2},
                       %{reason: "max_rows", tenant_id: "acme", ids: ids, seqs: seqs}}
 
-      assert length(ids) == 3 and length(seqs) == 3
+      assert length(ids) == 2 and length(seqs) == 2
 
       # An evicted hook is archived and findable, whether or not it was reclaimed.
       for id <- Enum.uniq(ids),
@@ -632,7 +644,7 @@ defmodule Ankusa.Queue.DeliveriesTest do
       # One batched audit row, not one per hook.
       assert {:ok, %{entries: [row]}} = Ankusa.Audit.list(inst, action: "dlq.evict")
       assert row.actor == "system"
-      assert %{"count" => 3, "reason" => "max_rows", "seqs" => [_, _]} = row.detail
+      assert %{"count" => 2, "reason" => "max_rows", "seqs" => [_, _]} = row.detail
     end
 
     test "dlq reaper: rows past retention_days go, newer ones stay, and the byte counter follows" do
@@ -655,7 +667,12 @@ defmodule Ankusa.Queue.DeliveriesTest do
 
     test "dlq reaper never evicts an unarchived hook" do
       # No :storage role: nothing is ever archived, so nothing is recoverable.
-      inst = start_instance(roles: [:edge], queue: %{dlq: %{max_rows: 2, retention_days: 1}})
+      inst =
+        start_instance(
+          roles: [:edge],
+          queue: %{dlq: %{max_rows: 2, max_rows_per_tenant: 2, retention_days: 1}}
+        )
+
       enqueue(inst, "acme", 3)
       kill_all(inst, System.system_time(:millisecond) - 3 * @day_ms)
       hooks = stored_ids(inst)
@@ -700,6 +717,233 @@ defmodule Ankusa.Queue.DeliveriesTest do
 
       assert {:ok, %{entries: [%{actor: "ops", tenant: "acme"}]}} =
                Ankusa.Audit.list(inst, action: "dlq.purge")
+    end
+
+    # ── a tenant's share (ADR 0009 §1) ──────────────────────────────────────
+
+    defp dead_seqs(inst, tenant) do
+      {:ok, ord} = Tenants.ord(inst, tenant)
+      {:ok, candidates} = Deliveries.dead_candidates_of(inst, ord, 10_000)
+      Enum.map(candidates, fn {_key, seq, _sink, _ord, _source, _id} -> seq end)
+    end
+
+    defp dead_of(inst, tenant) do
+      {:ok, %{dead: dead}} = Queue.dead_for_tenant(inst, tenant)
+      dead
+    end
+
+    # The compactor ticked until every hook is archived.
+    defp archive_all(inst, ticks \\ 20) do
+      assert {:ok, _segments} = Compactor.tick(inst)
+      {:ok, %{archive_pending: pending}} = Counters.read(inst, 0)
+
+      cond do
+        pending <= 0 -> :ok
+        ticks > 1 -> archive_all(inst, ticks - 1)
+        true -> flunk("#{pending} hooks are still unarchived")
+      end
+    end
+
+    test "dlq reaper: a tenant over its share loses its own oldest archived rows and no other tenant's" do
+      inst = start_instance(queue: %{dlq: %{max_rows_per_tenant: 3}})
+      enqueue(inst, "acme", 3)
+      enqueue(inst, "globex", 1)
+      kill_all(inst)
+      archive_all(inst)
+      oldest = inst |> dead_seqs("acme") |> Enum.take(3)
+      listen([:ankusa, :dlq, :evicted])
+      start_supervised!({DlqReaper, instance: inst})
+
+      assert {:ok, %{evicted: 3, full: false, tenants_full: 0}} = DlqReaper.reap(inst)
+      assert dead_of(inst, "acme") == 3
+      assert dead_of(inst, "globex") == 2
+      refute DlqReaper.full?(inst, "acme")
+      assert_counters_equal_fold(inst)
+
+      assert_receive {[:ankusa, :dlq, :evicted], %{count: 3},
+                      %{reason: "max_rows_per_tenant", tenant_id: "acme", seqs: seqs}}
+
+      assert Enum.sort(seqs) == Enum.sort(oldest)
+      refute_received {[:ankusa, :dlq, :evicted], _, %{tenant_id: "globex"}}
+
+      assert {:ok, %{entries: [%{tenant: "acme", detail: %{"reason" => "max_rows_per_tenant"}}]}} =
+               Ankusa.Audit.list(inst, action: "dlq.evict")
+    end
+
+    test "dlq reaper: a tenant over its byte share loses just enough of its oldest rows" do
+      inst = start_instance()
+      enqueue(inst, "acme", 3)
+      enqueue(inst, "globex", 1)
+      kill_all(inst)
+      archive_all(inst)
+      {:ok, ord} = Tenants.ord(inst, "acme")
+      {:ok, %{dead: 6, dead_bytes: bytes}} = Counters.read(inst, ord)
+
+      # A share one byte under what acme holds: one row has to go.
+      config = Ankusa.config(inst)
+      put_config(put_in(config.queue.dlq.max_bytes_per_tenant, bytes - 1))
+      listen([:ankusa, :dlq, :evicted])
+      start_supervised!({DlqReaper, instance: inst})
+
+      assert {:ok, %{evicted: 1, tenants_full: 0}} = DlqReaper.reap(inst)
+
+      assert_receive {[:ankusa, :dlq, :evicted], %{count: 1},
+                      %{reason: "max_bytes_per_tenant", tenant_id: "acme"}}
+
+      assert dead_of(inst, "acme") == 5
+      assert dead_of(inst, "globex") == 2
+      refute DlqReaper.full?(inst, "acme")
+      assert_counters_equal_fold(inst)
+    end
+
+    test "dlq reaper: a tenant past the ordinals one pass reads is found by a later one, and the cursor wraps" do
+      inst = start_instance(roles: [:edge], queue: %{dlq: %{max_rows_per_tenant: 2}})
+      enqueue(inst, "t1", 1)
+      enqueue(inst, "t2", 1)
+      enqueue(inst, "t3", 2)
+      kill_all(inst)
+      start_supervised!({DlqReaper, instance: inst})
+
+      {:ok, t1} = Tenants.ord(inst, "t1")
+      {:ok, t3} = Tenants.ord(inst, "t3")
+      assert {:ok, [^t1, _t2], false} = Deliveries.dead_ords(inst, 0, 2)
+      assert {:ok, [^t3], true} = Deliveries.dead_ords(inst, t3 - 1, 2)
+
+      # The first pass reads t1 and t2, neither over its share.
+      assert {:ok, %{evicted: 0, tenants_full: 0}} = DlqReaper.reap(inst, tenants: 2)
+      refute DlqReaper.full?(inst, "t3")
+
+      # The second reads on from the cursor and finds t3, nothing archived.
+      assert {:ok, %{evicted: 0, tenants_full: 1}} = DlqReaper.reap(inst, tenants: 2)
+      assert DlqReaper.full?(inst, "t3")
+
+      # The cursor wrapped: the third reads t1 and t2 again and keeps t3, which
+      # it found full before.
+      assert {:ok, %{tenants_full: 1}} = DlqReaper.reap(inst, tenants: 2)
+      assert DlqReaper.full?(inst, "t3")
+      assert DlqReaper.tenants_full(inst) == 1
+    end
+
+    test "dlq reaper: the set of full tenants has a cap, and a tenant that does not fit is admitted" do
+      inst = start_instance(roles: [:edge], queue: %{dlq: %{max_rows_per_tenant: 2}})
+      enqueue(inst, "acme", 2)
+      enqueue(inst, "globex", 2)
+      kill_all(inst)
+      start_supervised!({DlqReaper, instance: inst})
+
+      assert {:ok, %{evicted: 0, tenants_full: 1}} = DlqReaper.reap(inst, max_full: 1)
+      assert DlqReaper.full?(inst, "acme")
+      refute DlqReaper.full?(inst, "globex")
+      assert DlqReaper.tenants_full(inst) == 1
+    end
+
+    test "dlq reaper: a restart rebuilds the set, and a tenant brought under leaves it" do
+      inst = start_instance(queue: %{dlq: %{max_rows_per_tenant: 2}})
+      enqueue(inst, "acme", 2)
+      kill_all(inst)
+      start_supervised!({DlqReaper, instance: inst})
+
+      # Not archived yet: nothing may go, so acme is full.
+      assert {:ok, %{evicted: 0, tenants_full: 1}} = DlqReaper.reap(inst)
+      assert DlqReaper.full?(inst, "acme")
+
+      # The set lives with the reaper: gone with it, rebuilt by its first pass.
+      stop_supervised!({DlqReaper, inst})
+      refute DlqReaper.full?(inst, "acme")
+      assert DlqReaper.tenants_full(inst) == 0
+      start_supervised!({DlqReaper, instance: inst})
+      refute DlqReaper.full?(inst, "acme")
+      assert {:ok, %{tenants_full: 1}} = DlqReaper.reap(inst)
+      assert DlqReaper.full?(inst, "acme")
+
+      # Once archived, its oldest rows go and it leaves the set.
+      archive_all(inst)
+      assert {:ok, %{evicted: 2, tenants_full: 0}} = DlqReaper.reap(inst)
+      refute DlqReaper.full?(inst, "acme")
+      assert dead_of(inst, "acme") == 2
+      assert_counters_equal_fold(inst)
+    end
+
+    test "dlq reaper: tenants take turns, so one a row over is under after a pass however far over another is" do
+      inst = start_instance(queue: %{dlq: %{max_rows_per_tenant: 2}})
+      # 1 002 rows: 1 000 over the share.
+      enqueue(inst, "big", 501)
+      # 3 of 4 rows dead: 1 over.
+      enqueue(inst, "small", 2)
+      kill_rows(inst, inst |> due_of("big"), System.system_time(:millisecond))
+      kill_rows(inst, inst |> due_of("small") |> Enum.take(3), System.system_time(:millisecond))
+      archive_all(inst)
+      start_supervised!({DlqReaper, instance: inst})
+
+      # Three chunks of two for the shares: big 2, small 1, big 2.
+      assert {:ok, %{evicted: 5, more: true, tenants_full: 1}} =
+               DlqReaper.reap(inst, chunk: 2, max_chunks: 4)
+
+      refute DlqReaper.full?(inst, "small")
+      assert DlqReaper.full?(inst, "big")
+      assert dead_of(inst, "small") == 2
+      assert dead_of(inst, "big") == 998
+      assert_counters_equal_fold(inst)
+    end
+
+    test "dlq reaper: an aged unarchived backlog larger than the budget does not hide a tenant over its share" do
+      inst =
+        start_instance(
+          roles: [:edge],
+          queue: %{dlq: %{retention_days: 1, max_rows_per_tenant: 12}}
+        )
+
+      # 12 rows past retention that may not go: more than the 4 chunks of 2.
+      enqueue(inst, "aged", 6)
+      kill_rows(inst, due_of(inst, "aged"), System.system_time(:millisecond) - 3 * @day_ms)
+      # The tenant default, 14 rows: over its share of 12.
+      enqueue(inst, nil, 7)
+      kill_rows(inst, due_of(inst, nil), System.system_time(:millisecond))
+      start_supervised!({DlqReaper, instance: inst})
+
+      assert {:ok, %{evicted: 0, full: false, tenants_full: 1} = result} =
+               DlqReaper.reap(inst, chunk: 2, max_chunks: 4)
+
+      # The pass spent its budget on rows that may not go: the next waits 10 s.
+      assert DlqReaper.next_delay({:ok, result}) == 10_000
+      assert DlqReaper.full?(inst, nil)
+      refute DlqReaper.full?(inst, "aged")
+
+      conn = route_through_edge(%{instance: inst}, request("load", ~s({"n":1})))
+      assert conn.status == 503
+      assert Plug.Conn.get_resp_header(conn, "retry-after") == ["60"]
+      assert JSON.decode!(conn.resp_body) == %{"error" => "dlq_tenant_full"}
+    end
+
+    test "dlq reaper: retention keeps its quarter of the budget while a tenant stays over its share" do
+      inst = start_instance(queue: %{dlq: %{retention_days: 1, max_rows_per_tenant: 2}})
+      enqueue(inst, "old", 1)
+      kill_rows(inst, due_of(inst, "old"), System.system_time(:millisecond) - 3 * @day_ms)
+      enqueue(inst, "big", 10)
+      kill_rows(inst, due_of(inst, "big"), System.system_time(:millisecond))
+      archive_all(inst)
+      listen([:ankusa, :dlq, :evicted])
+      start_supervised!({DlqReaper, instance: inst})
+
+      # Three chunks of two for big's share, the last one for retention.
+      assert {:ok, %{evicted: 8, more: true, tenants_full: 1}} =
+               DlqReaper.reap(inst, chunk: 2, max_chunks: 4)
+
+      assert dead_of(inst, "big") == 14
+      assert dead_of(inst, "old") == 0
+      assert DlqReaper.full?(inst, "big")
+
+      assert_receive {[:ankusa, :dlq, :evicted], %{count: 2},
+                      %{reason: "retention", tenant_id: "old"}}
+
+      assert_counters_equal_fold(inst)
+    end
+
+    test "dlq reaper: the next pass is soon only after one that evicted and ran out of budget" do
+      assert DlqReaper.next_delay({:ok, %{more: true, evicted: 1}}) == 100
+      assert DlqReaper.next_delay({:ok, %{more: true, evicted: 0}}) == 10_000
+      assert DlqReaper.next_delay({:ok, %{more: false, evicted: 5}}) == 10_000
+      assert DlqReaper.next_delay({:error, :store_unavailable}) == 10_000
     end
   end
 

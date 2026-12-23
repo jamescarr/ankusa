@@ -9,6 +9,16 @@ own ([`docs/releasing.md`](../../docs/releasing.md)).
 
 ### Added
 
+- `queue.dlq.max_rows_per_tenant` and `queue.dlq.max_bytes_per_tenant`
+  (defaults 3000000 and 16106127360): one tenant's share of the dead-letter
+  queue. A tenant over its share loses its own oldest archived dead rows, and
+  while it is still over, its hooks alone get `503 dlq_tenant_full` with
+  `Retry-After: 60`. `check-config` refuses a share above the node's ceiling
+  of its kind (`queue.dlq.max_rows`, `max_bytes`). A node whose hooks all
+  belong to one tenant sets both to the node's ceilings to keep what 0.8 did;
+  one that lowers `max_rows` or `max_bytes` below the default share lowers the
+  share too. `config-examples/reference.yml` documents them.
+
 - A storage node archiving to its own disk (`storage.type: local`, the
   default) with no `archive.retention_days` logs a warning once at boot, and
   `GET /ready` says `"archive": "failing"` (reason `"no_retention"`): a label,

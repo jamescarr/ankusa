@@ -2167,6 +2167,16 @@ the edge router is `200` with `"status":"ready"`, `"archive":"failing"` and
 `archive: %{retention_days: 30}` the key is `"ok"` and nothing is logged; a node
 without the `:storage` role, and one archiving to another blob store
 (`Ankusa.Test.CountingBlobStore`), have no `archive` key and no warning.
+`dlq_share` (ADR 0009 §1) boots a node with roles `[:edge, :dispatch]`
+(nothing is archived) and `queue.dlq.max_rows_per_tenant: 2`, and a source
+whose sink fails every delivery for good: `noisy`'s three hooks die, one
+`DlqReaper.reap/1` evicts nothing, `noisy`'s next hook is `503
+dlq_tenant_full` with `Retry-After: 60` while `quiet`'s is `201`,
+`ankusa_dlq_full` is 0 and `ankusa_dlq_tenants_full` 1, and after a restart and
+one pass `noisy` is still refused. With the `:storage` role and the compactor
+ticked until `ankusa_queue_archive_pending` is 0, the pass evicts the oldest of
+the three (`ankusa_dlq_evicted_total{reason="max_rows_per_tenant"}` is 1,
+`GET /v1/dlq?tenant=noisy` has `total` 2) and `noisy`'s next hook is `201`.
 `dead_letter_message` boots no node: it calls `Ankusa.Sink.Message.encode/4`
 with a `ctx.dead_letter` and without one, and the first decodes to a
 `dead_letter` of exactly `attempts`, `dead_lettered_at`, `error_class`,

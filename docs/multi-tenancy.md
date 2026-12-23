@@ -136,6 +136,15 @@ An unresolvable URL shape returns `:error`, which the router turns into a
   hook's tenant (`default` without one). On a shared source behind
   `routing: tenant_path` it lets one sink take some tenants' hooks and another
   sink the rest; a hook no sink selects is answered `201 filtered` and not stored.
+- **Dead letters**: the node's dead-letter queue is shared, and each tenant has
+  a share of it, `queue.dlq.max_rows_per_tenant` and `max_bytes_per_tenant`
+  (30 % of the node's `max_rows` and `max_bytes` by default; ADR 0009). A tenant
+  whose destination is dead fills its own share: the reaper evicts that
+  tenant's oldest dead rows whose hooks are archived, and while it is still
+  over its share only that tenant's new hooks are refused, `503
+  dlq_tenant_full` with `Retry-After: 60`. Every other tenant keeps getting
+  `201`; `503 dlq_full`, which answers everyone, means the node's own ceilings
+  ([delivery](delivery.md#retention-and-the-dlq-ceilings)).
 
 Resolution order for a given request: `route.tenant_id` (if the resolver set
 one) wins; otherwise `source.tenant_id` (if the source's config set one);

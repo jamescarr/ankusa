@@ -1669,7 +1669,7 @@ defmodule Ankusa.ConfigTest do
     end
 
     test "a dlq override keeps the rocksdb defaults" do
-      queue = Config.new(queue: %{dlq: %{max_rows: 5}}).queue
+      queue = Config.new(queue: %{dlq: %{max_rows: 5, max_rows_per_tenant: 5}}).queue
       assert queue.dlq.max_rows == 5
       assert queue.rocksdb == Config.new().queue.rocksdb
     end
@@ -1764,7 +1764,9 @@ defmodule Ankusa.ConfigTest do
       assert config.queue.dlq == %{
                retention_days: 30,
                max_rows: 10_000_000,
-               max_bytes: 53_687_091_200
+               max_bytes: 53_687_091_200,
+               max_rows_per_tenant: 3_000_000,
+               max_bytes_per_tenant: 16_106_127_360
              }
 
       assert config.quarantine.retention_days == 14
@@ -1777,11 +1779,43 @@ defmodule Ankusa.ConfigTest do
                Config.new(queue: %{dlq: %{retention_days: 7}}).queue.dlq
     end
 
+    test "a tenant's share of the DLQ is at most the node's ceiling of its kind" do
+      assert_raise ArgumentError,
+                   "queue.dlq.max_rows_per_tenant must be at most queue.dlq.max_rows, got 11",
+                   fn -> Config.new(queue: %{dlq: %{max_rows: 10, max_rows_per_tenant: 11}}) end
+
+      assert_raise ArgumentError,
+                   "queue.dlq.max_bytes_per_tenant must be at most queue.dlq.max_bytes, got 1001",
+                   fn ->
+                     Config.new(queue: %{dlq: %{max_bytes: 1_000, max_bytes_per_tenant: 1_001}})
+                   end
+
+      # A node ceiling lowered below the default share needs the share too.
+      assert_raise ArgumentError, ~r/max_rows_per_tenant must be at most/, fn ->
+        Config.new(queue: %{dlq: %{max_rows: 10}})
+      end
+
+      # A share equal to the node's ceiling is what a one-tenant node sets.
+      assert %{max_rows_per_tenant: 10, max_bytes_per_tenant: 1_000} =
+               Config.new(
+                 queue: %{
+                   dlq: %{
+                     max_rows: 10,
+                     max_rows_per_tenant: 10,
+                     max_bytes: 1_000,
+                     max_bytes_per_tenant: 1_000
+                   }
+                 }
+               ).queue.dlq
+    end
+
     test "every retention and ceiling is a positive integer" do
       for {section, key, label} <- [
             {:queue, [:dlq, :retention_days], "queue.dlq.retention_days"},
             {:queue, [:dlq, :max_rows], "queue.dlq.max_rows"},
             {:queue, [:dlq, :max_bytes], "queue.dlq.max_bytes"},
+            {:queue, [:dlq, :max_rows_per_tenant], "queue.dlq.max_rows_per_tenant"},
+            {:queue, [:dlq, :max_bytes_per_tenant], "queue.dlq.max_bytes_per_tenant"},
             {:storage, [:catalogue_retention_days], "storage.catalogue_retention_days"},
             {:quarantine, [:retention_days], "quarantine.retention_days"}
           ],

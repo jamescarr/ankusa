@@ -1172,6 +1172,72 @@ defmodule Ankusa.Queue.Deliveries do
   end
 
   @doc """
+  The next `limit` tenant ordinals above `after_ord` that have a dead row,
+  ascending, and whether the `?X` index ended before `limit` were found. One
+  seek per ordinal (`Store.first/3` from `<<?X, ord + 1>>`): a tenant's own rows
+  are never walked. The DLQ reaper's cursor over the tenants with dead letters.
+  """
+  @spec dead_ords(atom(), non_neg_integer(), pos_integer()) ::
+          {:ok, [pos_integer()], exhausted? :: boolean()} | {:error, term()}
+  def dead_ords(instance, after_ord, limit) when limit > 0,
+    do: next_dead_ords(instance, after_ord, limit, [])
+
+  defp next_dead_ords(_instance, _after_ord, 0, acc), do: {:ok, Enum.reverse(acc), false}
+
+  defp next_dead_ords(_instance, 0xFFFFFFFF, _limit, acc), do: {:ok, Enum.reverse(acc), true}
+
+  defp next_dead_ords(instance, after_ord, limit, acc) do
+    %{hi: hi} = Keys.family(:dead_by_tenant)
+
+    case Store.first(instance, :dead_by_tenant, {<<?X, after_ord + 1::32>>, hi}) do
+      {:ok, {<<?X, ord::32, _rest::binary>>, _value}} ->
+        next_dead_ords(instance, ord, limit - 1, [ord | acc])
+
+      {:ok, nil} ->
+        {:ok, Enum.reverse(acc), true}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @doc """
+  The oldest `limit` dead rows of the tenant `ord`, from its own `?X` range,
+  oldest first, as `candidate()`s: their `source_id` and `id` come from one
+  `multi_get` of the matching `?x` keys, and a `?X` key whose `?x` key is gone
+  is skipped.
+  """
+  @spec dead_candidates_of(atom(), pos_integer(), pos_integer()) ::
+          {:ok, [candidate()]} | {:error, term()}
+  # Trusted, internally written data (this node's own store rows); never request input.
+  # sobelow_skip ["Misc.BinToTerm"]
+  def dead_candidates_of(instance, ord, limit) when limit > 0 do
+    with {:ok, {_n, rows}} when rows != [] <-
+           Store.fold(
+             instance,
+             :dead_by_tenant,
+             Keys.range(<<?X, ord::32>>),
+             {0, []},
+             fn key, _value, {n, acc} ->
+               {^ord, at, seq, sink} = Keys.decode_dead_by_tenant(key)
+               acc = [{Keys.dead(at, seq, sink), seq, sink} | acc]
+               if n + 1 >= limit, do: {:halt, {n + 1, acc}}, else: {:cont, {n + 1, acc}}
+             end
+           ),
+         rows = Enum.reverse(rows),
+         {:ok, values} <- Store.multi_get(instance, :index, Enum.map(rows, &elem(&1, 0))) do
+      {:ok,
+       for {{key, seq, sink}, {:ok, value}} <- Enum.zip(rows, values) do
+         {source_id, id, _ord} = :erlang.binary_to_term(value)
+         {key, seq, sink, ord, source_id, id}
+       end}
+    else
+      {:ok, {_n, []}} -> {:ok, []}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc """
   The batch that evicts the dead rows `candidates` for good: both dead keys, the
   delivery row, a cleared marker (so `Ankusa.Queue.Reclaim` deletes a hook that
   nobody owes any more) and the counters (`dead`, `bytes`, `dead_bytes`). Returns

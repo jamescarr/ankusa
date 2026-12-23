@@ -521,11 +521,14 @@ quarantine:
   hold_burst: 100
 
 # The queue's store. `queue.dlq` has its own keys (`retention_days`, `max_rows`,
-# `max_bytes`; see the docs); `queue.rocksdb` is the RocksDB settings of this node's
-# store. Read when the database opens, so a change needs a restart. The values shown
-# are the defaults. Only `bloom_bits_per_key` and `block_cache_bytes` usually need a
-# look: raise the cache on a node whose store holds tens of millions of dedupe keys
-# (the filters live in it).
+# `max_bytes`, and one tenant's share of the DLQ, `max_rows_per_tenant` 3000000 and
+# `max_bytes_per_tenant` 16106127360, each at most the node's ceiling of its kind: a
+# tenant over its share is refused `503 dlq_tenant_full`; a node whose hooks all belong
+# to one tenant sets both to the node's ceilings; see the docs); `queue.rocksdb` is the
+# RocksDB settings of this node's store. Read when the database opens, so a change
+# needs a restart. The values shown are the defaults. Only `bloom_bits_per_key` and
+# `block_cache_bytes` usually need a look: raise the cache on a node whose store holds
+# tens of millions of dedupe keys (the filters live in it).
 queue:
   # Readiness backlog threshold, in ms (default: unset, no check). Once the oldest due
   # delivery has waited longer, `GET /ready` says `backlog: failing`: a label, the
