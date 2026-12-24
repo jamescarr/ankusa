@@ -1202,38 +1202,43 @@ defmodule Ankusa.Queue.Deliveries do
   end
 
   @doc """
-  The oldest `limit` dead rows of the tenant `ord`, from its own `?X` range,
-  oldest first, as `candidate()`s: their `source_id` and `id` come from one
-  `multi_get` of the matching `?x` keys, and a `?X` key whose `?x` key is gone
-  is skipped.
+  The oldest `limit` dead rows of the tenant `ord`, from its own `?X` range
+  (after the `?X` key `after_key`, when one is given), oldest first, as
+  `candidate()`s: their `source_id` and `id` come from one `multi_get` of the
+  matching `?x` keys, and a `?X` key whose `?x` key is gone is skipped. Returns
+  the candidates, the last `?X` key examined (`nil` when there was none: the
+  `after_key` of the next page) and whether the range was exhausted.
   """
-  @spec dead_candidates_of(atom(), pos_integer(), pos_integer()) ::
-          {:ok, [candidate()]} | {:error, term()}
+  @spec dead_candidates_of(atom(), pos_integer(), pos_integer(), binary() | nil) ::
+          {:ok, [candidate()], binary() | nil, boolean()} | {:error, term()}
+  def dead_candidates_of(instance, ord, limit, after_key \\ nil) when limit > 0 do
+    {lo, hi} = Keys.range(<<?X, ord::32>>)
+    lower = if after_key, do: after_key <> <<0>>, else: lo
+
+    with {:ok, {n, rows, last}} <-
+           Store.fold(instance, :dead_by_tenant, {lower, hi}, {0, [], nil}, fn key,
+                                                                               _value,
+                                                                               {n, acc, _last} ->
+             {^ord, at, seq, sink} = Keys.decode_dead_by_tenant(key)
+             acc = [{Keys.dead(at, seq, sink), seq, sink} | acc]
+             if n + 1 >= limit, do: {:halt, {n + 1, acc, key}}, else: {:cont, {n + 1, acc, key}}
+           end),
+         {:ok, candidates} <- candidates_of(instance, ord, Enum.reverse(rows)) do
+      {:ok, candidates, last, n < limit}
+    end
+  end
+
+  defp candidates_of(_instance, _ord, []), do: {:ok, []}
+
   # Trusted, internally written data (this node's own store rows); never request input.
   # sobelow_skip ["Misc.BinToTerm"]
-  def dead_candidates_of(instance, ord, limit) when limit > 0 do
-    with {:ok, {_n, rows}} when rows != [] <-
-           Store.fold(
-             instance,
-             :dead_by_tenant,
-             Keys.range(<<?X, ord::32>>),
-             {0, []},
-             fn key, _value, {n, acc} ->
-               {^ord, at, seq, sink} = Keys.decode_dead_by_tenant(key)
-               acc = [{Keys.dead(at, seq, sink), seq, sink} | acc]
-               if n + 1 >= limit, do: {:halt, {n + 1, acc}}, else: {:cont, {n + 1, acc}}
-             end
-           ),
-         rows = Enum.reverse(rows),
-         {:ok, values} <- Store.multi_get(instance, :index, Enum.map(rows, &elem(&1, 0))) do
+  defp candidates_of(instance, ord, rows) do
+    with {:ok, values} <- Store.multi_get(instance, :index, Enum.map(rows, &elem(&1, 0))) do
       {:ok,
        for {{key, seq, sink}, {:ok, value}} <- Enum.zip(rows, values) do
          {source_id, id, _ord} = :erlang.binary_to_term(value)
          {key, seq, sink, ord, source_id, id}
        end}
-    else
-      {:ok, {_n, []}} -> {:ok, []}
-      {:error, reason} -> {:error, reason}
     end
   end
 

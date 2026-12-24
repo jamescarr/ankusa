@@ -24,7 +24,9 @@ defmodule Ankusa.Queue.DlqReaper do
   `max_bytes_per_tenant` cap one tenant's dead rows, read from its own `dead`
   and `dead_bytes` counters. A tenant over its share loses its own oldest rows
   that may go (the same test), read from its `?X` range, with the reasons
-  `"max_rows_per_tenant"` and `"max_bytes_per_tenant"`. A tenant still over its
+  `"max_rows_per_tenant"` and `"max_bytes_per_tenant"`; while the overflow sink
+  may still be offered rows, a chunk of them that evicted nothing (rows the sink
+  refused for good) is walked past to the rows behind it. A tenant still over its
   share when that step ends is *full*: its name goes into an ETS set this
   process owns (at most 10 000 names; a tenant that does not fit is logged and
   admitted), `full?/2` is one `:ets.member/2` in the caller, and the edge
@@ -42,15 +44,18 @@ defmodule Ankusa.Queue.DlqReaper do
   through `Ankusa.Sink.attempt/5` and `Ankusa.Sink.safe_deliver/4`, in a task of
   this process's own `Task.Supervisor`, at most 8 at a time and each under
   `dispatch.attempt_timeout_ms`, once a row a pass. A row the sink confirmed is
-  evicted; any other falls back to the archived test. A round in which the sink
-  confirmed nothing ends the pass's publishing, whatever its failures were, and
-  the pass reports `stalled: true`, so the next one waits the full 10 s. A row
-  the sink refused for good (a `:permanent` failure) is entered in a named ETS
-  table this process owns (`:"ankusa_dlq_refused_<instance>"`, `seq =>
-  retry_at`, an hour on, at most 10 000 rows, the expired ones dropped at the
-  start of every pass; a refusal that does not fit is not remembered) and is
-  not offered again before then, so a cluster of such rows never holds up the
-  rows behind it. `overflow_refused/1` is the table's size. A pass publishes
+  evicted; any other falls back to the archived test, and a chunk that may
+  evict fewer rows than it wants tries the rows behind them. A row the sink
+  refused for good (a `:permanent` failure) is entered in a named ETS table
+  this process owns (`:"ankusa_dlq_refused_<instance>"`, `seq => retry_at`, an
+  hour on, at most 10 000 rows, the expired ones dropped at the start of every
+  pass; a refusal that does not fit is not remembered) and is not offered again
+  before then, so a cluster of such rows never holds up the rows behind it.
+  `overflow_refused/1` is the table's size. A round in which the sink confirmed
+  nothing ends the pass's publishing when one of its failures is not a refusal
+  the table remembered (the sink is down, throttling or timing out, or the
+  table is full), and the pass reports `stalled: true`, so the next one waits
+  the full 10 s; a round of remembered refusals only goes on. A pass publishes
   for 30 s at most from its start, the shares and the ceilings for the first
   22.5 s of it, and one that stops for time says `more`. Every round emits
   `[:ankusa, :dlq, :overflow]` (`count`; `tenant_id`, `result`: `"published"`
@@ -159,13 +164,13 @@ defmodule Ankusa.Queue.DlqReaper do
   is configured. `{:ok, %{evicted: n, full: boolean, tenants_full: n, more:
   boolean, stalled: boolean, published: n}}`; `more` says the pass's budget or
   its publishing time, not the end of the work, stopped it; `stalled` that a
-  round of the overflow sink confirmed nothing, which ended the pass's
-  publishing; `published` how many rows the sink confirmed. `opts` override the
-  pass's `:chunk` (rows a chunk), `:max_chunks` (chunks a pass) and
-  `:publish_ms` (its publishing time, 30 000), and for a test or a drill
-  `:tenants` (tenants read from the cursor a pass), `:max_full` (the set's cap)
-  and `:max_refused` (the refused table's cap); nothing in production passes
-  them.
+  round of the overflow sink confirmed nothing and had a failure other than a
+  remembered refusal, which ended the pass's publishing; `published` how many
+  rows the sink confirmed. `opts` override the pass's `:chunk` (rows a chunk),
+  `:max_chunks` (chunks a pass) and `:publish_ms` (its publishing time,
+  30 000), and for a test or a drill `:tenants` (tenants read from the cursor a
+  pass), `:max_full` (the set's cap) and `:max_refused` (the refused table's
+  cap); nothing in production passes them.
   """
   @spec reap(atom(), keyword()) ::
           {:ok,
@@ -420,10 +425,13 @@ defmodule Ankusa.Queue.DlqReaper do
 
   defp share_rounds(instance, ords, dlq, chunk, budget, pub) do
     job = %{instance: instance, dlq: dlq, chunk: chunk}
-    share_round(job, ords, [], budget, %{deleted: 0, chunks: 0, more: false, turn: 0, pub: pub})
+    queue = Enum.map(ords, &{&1, nil})
+    share_round(job, queue, [], budget, %{deleted: 0, chunks: 0, more: false, turn: 0, pub: pub})
   end
 
-  # `queue` is this round's tenants, `next` the next round's (reversed).
+  # `queue` is this round's tenants, `next` the next round's (reversed), each
+  # `{ord, from}`: its turn reads its rows after the `?X` key `from` (`nil`: from
+  # its oldest).
   defp share_round(_job, [], [], _left, acc), do: {:ok, acc}
   defp share_round(_job, _queue, _next, 0, acc), do: {:ok, %{acc | more: true}}
 
@@ -431,18 +439,21 @@ defmodule Ankusa.Queue.DlqReaper do
     do: share_round(job, Enum.reverse(next), [], left, acc)
 
   # A tenant's turn: one chunk of its oldest rows while it is over a share. It
-  # stays in the rounds while a turn evicts something.
-  defp share_round(job, [ord | rest], next, left, acc) do
+  # stays in the rounds while a turn evicts something, and, while the overflow
+  # sink may still be offered rows, goes on past a chunk that evicted nothing
+  # (rows the sink refused for good) to the rows behind it.
+  defp share_round(job, [{ord, from} | rest], next, left, acc) do
     with {:ok, counters} <- Counters.read(job.instance, ord) do
       case share_reason(counters, job.dlq) do
         :under -> share_round(job, rest, next, left, acc)
-        {:ok, reason, hint} -> share_turn(job, {ord, reason, hint}, {rest, next, left}, acc)
+        {:ok, reason, hint} -> share_turn(job, {ord, from, reason, hint}, {rest, next, left}, acc)
       end
     end
   end
 
-  defp share_turn(job, {ord, reason, hint}, {rest, next, left}, acc) do
-    with {:ok, candidates} <- Deliveries.dead_candidates_of(job.instance, ord, job.chunk),
+  defp share_turn(job, {ord, from, reason, hint}, {rest, next, left}, acc) do
+    with {:ok, candidates, last, exhausted?} <-
+           Deliveries.dead_candidates_of(job.instance, ord, job.chunk, from),
          {:ok, done} <-
            evict_chunk(
              job.instance,
@@ -459,10 +470,22 @@ defmodule Ankusa.Queue.DlqReaper do
           pub: done.pub
       }
 
-      next = if done.deleted > 0, do: [ord | next], else: next
+      next =
+        cond do
+          done.deleted > 0 -> [{ord, from} | next]
+          not exhausted? and offering?(done.pub) -> [{ord, last} | next]
+          true -> next
+        end
+
       share_round(job, rest, next, left - 1, acc)
     end
   end
+
+  # Whether a chunk may still offer rows to the overflow sink: one is set, the
+  # pass has not stalled and the step's time is not up.
+  defp offering?(%{fun: nil}), do: false
+  defp offering?(%{stalled: true}), do: false
+  defp offering?(pub), do: now_ms() < pub.deadline
 
   # `{:ok, reason, rows_over}` while the tenant is over a share, `:under` when it
   # is not.
@@ -674,24 +697,18 @@ defmodule Ankusa.Queue.DlqReaper do
 
   # One chunk: the first `want` rows that are archived or may be offered to the
   # overflow sink are the targets; those that may be offered are published, and
-  # the targets the sink confirmed or whose hook is recoverable are evicted (a
-  # synced batch per tenant with its audit row). The others are left. `{:ok,
-  # done}`, `done.pub` the publishing state after the chunk.
+  # the targets the sink confirmed or whose hook is recoverable may go. While
+  # fewer than `want` may, the targets behind them are tried for the rest. What
+  # may go is evicted (a synced batch per tenant with its audit row); the others
+  # are left. `{:ok, done}`, `done.pub` the publishing state after the chunk.
   defp evict_chunk(_instance, [], _why, _want, pub),
     do: {:ok, %{deleted: 0, bytes: 0, unarchived: 0, pub: pub}}
 
   defp evict_chunk(instance, candidates, {reason, context}, want, pub) do
     with {:ok, recoverable, unarchived} <- split_recoverable(instance, candidates),
          archived = Map.new(recoverable, &{&1, true}),
-         {offerable, pub} = offerable(candidates, reason, pub),
-         targets =
-           candidates
-           |> Enum.filter(&(Map.has_key?(archived, &1) or Map.has_key?(offerable, &1)))
-           |> Enum.take(want),
-         {:ok, confirmed, pub} <-
-           publish(instance, Enum.filter(targets, &Map.has_key?(offerable, &1)), pub),
-         evictable =
-           Enum.filter(targets, &(Map.has_key?(archived, &1) or confirmed?(confirmed, &1))),
+         {:ok, evictable, confirmed, pub} <-
+           pick(instance, candidates, {archived, reason}, want, {pub, [], %{}}),
          {:ok, evicted} <- evict_by_tenant(instance, evictable, {reason, context}, confirmed) do
       forget_refused(pub, evicted)
 
@@ -703,6 +720,45 @@ defmodule Ankusa.Queue.DlqReaper do
          pub: pub
        }}
     end
+  end
+
+  # `{:ok, evictable, confirmed, pub}`: the rows of `candidates` that may go, at
+  # most `want` of them, in order, and the `{seq, sink}` the sink confirmed.
+  # Each step takes the next targets for what is still wanted, so a target the
+  # sink did not confirm is replaced by one behind it, until `want` may go or
+  # the candidates run out.
+  defp pick(_instance, candidates, _test, want, {pub, kept, confirmed})
+       when candidates == [] or want <= 0,
+       do: {:ok, Enum.reverse(kept), confirmed, pub}
+
+  defp pick(instance, candidates, {archived, reason} = test, want, {pub, kept, confirmed}) do
+    {offerable, pub} = offerable(candidates, reason, pub)
+    {targets, rest} = targets(candidates, archived, offerable, want, [])
+
+    with {:ok, now_confirmed, pub} <-
+           publish(instance, Enum.filter(targets, &Map.has_key?(offerable, &1)), pub) do
+      evictable =
+        Enum.filter(targets, &(Map.has_key?(archived, &1) or confirmed?(now_confirmed, &1)))
+
+      pick(
+        instance,
+        rest,
+        test,
+        want - length(evictable),
+        {pub, Enum.reverse(evictable, kept), Map.merge(confirmed, now_confirmed)}
+      )
+    end
+  end
+
+  # The first `want` candidates archived or offerable, and the candidates
+  # behind the last of them (none once the walk reached the end).
+  defp targets(rest, _archived, _offerable, 0, acc), do: {Enum.reverse(acc), rest}
+  defp targets([], _archived, _offerable, _want, acc), do: {Enum.reverse(acc), []}
+
+  defp targets([row | rest], archived, offerable, want, acc) do
+    if Map.has_key?(archived, row) or Map.has_key?(offerable, row),
+      do: targets(rest, archived, offerable, want - 1, [row | acc]),
+      else: targets(rest, archived, offerable, want, acc)
   end
 
   # ── the overflow sink ─────────────────────────────────────────────────────
@@ -765,7 +821,10 @@ defmodule Ankusa.Queue.DlqReaper do
   end
 
   # At most `@round` attempts at a time, until the rows run out, a round confirms
-  # nothing (the pass stalls) or the step's time is up (`more`).
+  # nothing and not every failure of it is a refusal the table remembered (the
+  # sink may be down or throttling: the pass stalls), or the step's time is up
+  # (`more`). A round of remembered refusals only is a run of rows the sink will
+  # never take, and the next round goes on past it.
   defp rounds(_instance, _names, [], pub, confirmed), do: {pub, confirmed}
 
   defp rounds(instance, names, rows, pub, confirmed) do
@@ -784,9 +843,11 @@ defmodule Ankusa.Queue.DlqReaper do
       report(instance, names, ok, "published")
       report(instance, names, Enum.map(failed, fn {{row, _env, _dead}, _} -> row end), "failed")
 
-      pub =
-        Enum.reduce(failed, pub, fn {{row, _env, _dead}, {:error, reason}}, pub ->
-          failed(pub, row, reason)
+      {pub, forgotten?} =
+        Enum.reduce(failed, {pub, false}, fn {{row, _env, _dead}, {:error, reason}},
+                                             {pub, forgotten?} ->
+          {pub, remembered?} = failed(pub, row, reason)
+          {pub, forgotten? or not remembered?}
         end)
 
       confirmed =
@@ -794,7 +855,7 @@ defmodule Ankusa.Queue.DlqReaper do
           Map.put(acc, {seq, sink}, true)
         end)
 
-      if ok == [],
+      if ok == [] and forgotten?,
         do: {%{pub | stalled: true}, confirmed},
         else: rounds(instance, names, rest, pub, confirmed)
     end
@@ -832,14 +893,19 @@ defmodule Ankusa.Queue.DlqReaper do
     do: %{pub | offered: Map.put(pub.offered, {seq, sink}, true)}
 
   # A row the sink refused for good is not offered again for an hour, while the
-  # table has room; any other failure only waits for the next pass.
+  # table has room; any other failure only waits for the next pass. `{pub,
+  # remembered?}`: whether the refusal is in the table.
   defp failed(pub, {_key, seq, _sink, _ord, _source, _id} = row, reason) do
-    with {:permanent, _} <- Sink.classify(reason),
-         size when size < pub.max_refused <- :ets.info(pub.refused, :size) do
-      :ets.insert(pub.refused, {seq, now_ms() + @refuse_ms})
-    end
+    {offered(pub, row), refuse(pub, seq, reason)}
+  end
 
-    offered(pub, row)
+  defp refuse(%{refused: table, max_refused: max}, seq, reason) do
+    with {:permanent, _} <- Sink.classify(reason),
+         true <- :ets.member(table, seq) or :ets.info(table, :size) < max do
+      :ets.insert(table, {seq, now_ms() + @refuse_ms})
+    else
+      _ -> false
+    end
   end
 
   defp forget_refused(%{refused: nil}, _evicted), do: :ok

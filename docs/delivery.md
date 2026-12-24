@@ -1761,14 +1761,19 @@ sink did not confirm (an error, a timeout, a row or hook that does not read)
 falls back to the archived test: it leaves without its dead letter when its
 hook is archived and stays otherwise, so a sink that is down keeps ingest open
 on a node that archives and brings back the refusal on one that does not. A
-round in which the sink confirmed nothing ends the publishing for the rest of
-the pass, whatever its failures were (a sink that answers `401` for every row
-is as unusable as one that is down), and the next pass waits the full 10 s: a
-failing sink sees at most 8 attempts every 10 s. A row the sink refused for
-good (a `:permanent` failure, a body it always answers `413` to) is not offered
-again for an hour (at most 10 000 such rows are remembered, in memory;
-`ankusa_dlq_overflow_refused` is the count), so a cluster of them is walked
-past, eight a pass, and never holds up the rows behind it.
+row the sink refused for good (a `:permanent` failure, a body it always answers
+`413` to) is not offered again for an hour (at most 10 000 such rows are
+remembered, in memory; `ankusa_dlq_overflow_refused` is the count). A round in
+which the sink confirmed nothing ends the publishing for the rest of the pass
+when one of its failures is not such a remembered refusal (the sink is down,
+hangs or throttles), and the next pass waits the full 10 s: a failing sink sees
+at most 8 attempts every 10 s. A round of remembered refusals only goes on,
+the reaper tries the rows behind them in their place, and a tenant over its
+share is read past a chunk that evicted nothing, so a cluster of refused rows
+is walked past within the pass and never holds up the rows behind it. A sink
+that refuses every row for good (`401` for a revoked credential) is offered
+each row once an hour until 10 000 are remembered; the first refusal past that
+is not remembered and stalls the pass.
 
 **How long a backlog takes.** A pass publishes for 30 s at most, the shares and
 the ceilings for the first 22.5 s of it, so retention always has the last
