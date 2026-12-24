@@ -107,6 +107,11 @@ defmodule Ankusa.Intake do
   """
   @spec adapters() :: %{atom() => module()}
   def adapters do
+    # A process that only put `ankusa` on the code path (the crash harness, an
+    # `elixir script.exs` with `ERL_LIBS`) has not loaded its application, and
+    # with it the adapters core declares.
+    _ = Application.load(:ankusa)
+
     for {app, _description, _version} <- Application.loaded_applications(),
         {type, mod} <- Application.get_env(app, :ankusa_intake_adapters, []),
         reduce: %{} do
