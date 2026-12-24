@@ -128,7 +128,8 @@ defmodule Ankusa.Sink.Kafka do
     client = client_id(ctx.instance, Keyword.get(opts, :client, :default))
     key = lane_or_configured_key(ctx, env, opts)
 
-    with :ok <- Message.fits(byte_size(payload) + byte_size(key || ""), max_message_bytes(opts)),
+    with :ok <- refuse_plaintext(opts),
+         :ok <- Message.fits(byte_size(payload) + byte_size(key || ""), max_message_bytes(opts)),
          {:ok, _pid} <- client(client, opts, timeout),
          {:ok, partition} <- partition(client, topic, key),
          {:ok, call_ref} <-
@@ -138,6 +139,15 @@ defmodule Ankusa.Sink.Kafka do
         {:error, reason} -> {:error, classify(reason)}
       end
     end
+  end
+
+  # `validate_opts!/1` refuses the old `ssl` at load, but a sink spec that never
+  # went through it (a custom `SourceStore.Persistent` decoder) would connect
+  # without TLS, quietly: the one renamed option whose old name is not a default.
+  defp refuse_plaintext(opts) do
+    if Keyword.has_key?(opts, :ssl),
+      do: {:error, {:permanent, {:config, {:renamed_option, :ssl, :tls}}}},
+      else: :ok
   end
 
   # A produce waits up to `timeout` for its ack; the client is never stopped

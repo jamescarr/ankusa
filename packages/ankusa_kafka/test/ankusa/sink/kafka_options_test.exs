@@ -19,6 +19,30 @@ defmodule Ankusa.Sink.KafkaOptionsTest do
     assert :ok = Kafka.validate_opts!(timeout_ms: 1, max_message_bytes: 1, tls: true)
   end
 
+  test "a spec that skipped validate_opts!/1 and still says ssl is not delivered, plaintext" do
+    env = %Ankusa.Envelope{
+      id: "id",
+      source_id: "s",
+      tenant_id: "t",
+      received_at: 1,
+      method: "POST",
+      path: "/",
+      headers: [],
+      body: "{}"
+    }
+
+    assert {:error, {:permanent, {:config, {:renamed_option, :ssl, :tls}}}} =
+             Kafka.publish("{}", env, %{instance: :none},
+               brokers: ["127.0.0.1:1"],
+               topic: "t",
+               ssl: true
+             )
+  end
+
+  test "the Kafka intake adapter is declared by this package's application env" do
+    assert Ankusa.Intake.adapters()[:kafka] == Ankusa.Intake.Kafka
+  end
+
   test "tls is handed to brod as ssl, with sasl" do
     assert Kafka.brod_connection_opts(tls: true, sasl: {:plain, "u", "p"}, topic: "t") ==
              [ssl: true, sasl: {:plain, "u", "p"}]

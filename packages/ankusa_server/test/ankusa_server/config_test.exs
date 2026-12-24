@@ -1780,6 +1780,7 @@ defmodule AnkusaServer.ConfigTest do
     assert config.intake.options[:tls] == true
     assert {:scram_sha_512, "ankusa", "kafka-leak"} = config.intake.options[:sasl]
     assert Ankusa.Intake.topic(config) == "ankusa.intake.eu"
+    assert Ankusa.Intake.module(config) == Ankusa.Intake.Kafka
   end
 
   test "ANKUSA_WAL_TYPE=dual and ANKUSA_INTAKE_NODE_ID reach the same keys" do
