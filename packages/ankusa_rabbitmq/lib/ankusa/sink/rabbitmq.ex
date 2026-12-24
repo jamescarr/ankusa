@@ -42,7 +42,7 @@ defmodule Ankusa.Sink.RabbitMQ do
                              `134_217_728`, RabbitMQ's default `max_message_size`
                              (128 MiB). Lower it to the broker's own setting
     * `:retry_ms`          — reconnect backoff in milliseconds, default `5_000`
-    * `:confirm_timeout_ms` — publisher-confirm wait in milliseconds, default `5_000`
+    * `:timeout_ms`        — publisher-confirm wait in milliseconds, default `5_000`
     * `:idle_timeout_ms`   — close the connection after this long without a
                               delivery, default `600_000` (10 min); `0` never.
                               Never under the publish call's 15 s plus 1 s.
@@ -57,6 +57,9 @@ defmodule Ankusa.Sink.RabbitMQ do
   alias Ankusa.Sink.Reaper
 
   @default_max_message_bytes 134_217_728
+
+  # Names the options had before they shared one vocabulary with every sink.
+  @renamed [confirm_timeout_ms: :timeout_ms]
 
   @impl Ankusa.Sink.Messaging
   def max_message_bytes(opts),
@@ -76,7 +79,7 @@ defmodule Ankusa.Sink.RabbitMQ do
   end
 
   defp idle_ms(opts) do
-    confirm = Keyword.get(opts, :confirm_timeout_ms, 0)
+    confirm = Keyword.get(opts, :timeout_ms, 0)
     Reaper.idle_ms(opts, max(confirm, Connection.call_timeout_ms()) + 1_000)
   end
 
@@ -98,6 +101,9 @@ defmodule Ankusa.Sink.RabbitMQ do
 
   @impl Ankusa.Sink
   def template_keys, do: [:routing_key]
+
+  @impl Ankusa.Sink
+  def validate_opts!(opts), do: Messaging.refuse_renamed!(__MODULE__, opts, @renamed)
 
   @impl true
   def describe(subject, opts) do
@@ -166,7 +172,7 @@ defmodule Ankusa.Sink.RabbitMQ do
         exchange: exchange,
         url: fn -> url end
       ] ++
-        Keyword.take(opts, [:exchange_type, :retry_ms, :confirm_timeout_ms, :max_inflight])
+        Keyword.take(opts, [:exchange_type, :retry_ms, :timeout_ms, :max_inflight])
 
     %{id: {Connection, instance, key}, start: {Connection, :start_link, [conn_opts]}}
   end

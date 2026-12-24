@@ -31,7 +31,7 @@ refuses to boot without an authenticator. Workers send the token as
 ## Config
 
 `/etc/ankusa/gateway.yml` (`ANKUSA_CONFIG`), the full image's format
-(`config_version: 2`) restricted to the sections a gateway reads:
+(`config_version: 3`) restricted to the sections a gateway reads:
 `config_version node log listener metrics tracing secrets egress storage
 claim_check gateway`. A section only the full image reads (`sources`,
 `dispatch`, `admin`, …) exits 78 naming it. `node.roles`, when present, must be
@@ -39,7 +39,7 @@ claim_check gateway`. A section only the full image reads (`sources`,
 `auth`, `max_concurrent_reads`, `integrity_check`) is migrated on load.
 
 ```yaml
-config_version: 2
+config_version: 3
 node:
   data_dir: /var/lib/ankusa
 metrics:

@@ -903,15 +903,16 @@ defmodule AnkusaServer.ConfigTest do
     defp load_versioned(value),
       do: Config.load!(path: tmp_config("config_version: #{value}\n" <> @minimal), env: %{})
 
-    test "a file without the key is version 1, migrated to 2, and so is one that says 1" do
-      assert %{doc: %{"config_version" => 2}} = Config.load!(path: tmp_config(@minimal), env: %{})
-      assert %{doc: %{"config_version" => 2}} = load_versioned(1)
-      assert %{doc: %{"config_version" => 2}} = load_versioned(2)
+    test "a file without the key is version 1, migrated to 3, and so is one that says 1 or 2" do
+      assert %{doc: %{"config_version" => 3}} = Config.load!(path: tmp_config(@minimal), env: %{})
+      assert %{doc: %{"config_version" => 3}} = load_versioned(1)
+      assert %{doc: %{"config_version" => 3}} = load_versioned(2)
+      assert %{doc: %{"config_version" => 3}} = load_versioned(3)
     end
 
     test "a version this image does not read is refused, naming the key" do
-      error = assert_raise ConfigError, fn -> load_versioned(3) end
-      assert error.message =~ "config_version: 3 is newer than this image reads (up to 2)"
+      error = assert_raise ConfigError, fn -> load_versioned(4) end
+      assert error.message =~ "config_version: 4 is newer than this image reads (up to 3)"
 
       for bad <- ["0", "-1", "1.5", "\"1\"", "true", "[1]"] do
         error = assert_raise ConfigError, fn -> load_versioned(bad) end
@@ -943,6 +944,87 @@ defmodule AnkusaServer.ConfigTest do
       assert_raise ConfigError, ~r/no migration from version 2 to 3/, fn ->
         Config.migrate!(%{}, 3, %{1 => & &1})
       end
+    end
+  end
+
+  describe "the sink options of config_version 3" do
+    @sources """
+    sources:
+      demo:
+        verify: {type: none}
+        sinks: [%SINK%]
+    """
+
+    defp load_sink(sink, version) do
+      yaml = "config_version: #{version}\n" <> String.replace(@sources, "%SINK%", sink)
+      config = Config.load!(path: tmp_config(yaml), env: %{}).config
+      {Ankusa.SourceStore.Static, store} = config.source_store
+      store[:sources]["demo"] |> Keyword.fetch!(:sinks) |> hd()
+    end
+
+    test "a file of config_version 3 refuses the old names" do
+      error =
+        assert_raise ConfigError, fn ->
+          load_sink(
+            "{type: nats, servers: \"n:4222\", subject: s, publish_timeout_ms: 1}",
+            3
+          )
+        end
+
+      assert error.message =~ ~s(unknown key "publish_timeout_ms")
+    end
+
+    test "a file of an older version has them renamed" do
+      assert {Ankusa.Sink.NATS, nats} =
+               load_sink(
+                 "{type: nats, servers: \"n:4222\", subject: s, publish_timeout_ms: 7}",
+                 2
+               )
+
+      assert nats[:timeout_ms] == 7
+      refute Keyword.has_key?(nats, :publish_timeout_ms)
+
+      assert {Ankusa.Sink.Kafka, kafka} =
+               load_sink(
+                 "{type: kafka, brokers: [\"b:9092\"], topic: t, ssl: true, max_record_bytes: 5000}",
+                 1
+               )
+
+      assert kafka[:tls] == true
+      assert kafka[:max_message_bytes] == 5000
+    end
+
+    test "the kafka and rabbitmq sinks take timeout_ms, every network sink the same three names" do
+      assert {Ankusa.Sink.Kafka, kafka} =
+               load_sink(
+                 "{type: kafka, brokers: [\"b:9092\"], topic: t, timeout_ms: 750, tls: true, max_message_bytes: 9}",
+                 3
+               )
+
+      assert {kafka[:timeout_ms], kafka[:tls], kafka[:max_message_bytes]} == {750, true, 9}
+
+      assert {Ankusa.Sink.RabbitMQ, rabbit} =
+               load_sink("{type: rabbitmq, exchange: x, timeout_ms: 750}", 3)
+
+      assert rabbit[:timeout_ms] == 750
+    end
+
+    test "a spec read from a store or an API call has its sink options renamed" do
+      spec = %{
+        "verify" => %{"type" => "none"},
+        "sinks" => [
+          %{
+            "type" => "redis",
+            "url" => "redis://r",
+            "channel" => "c",
+            "publish_timeout_ms" => 300
+          }
+        ]
+      }
+
+      opts = Config.source_from_map!("s", spec)
+      assert [{Ankusa.Sink.Redis, redis}] = Keyword.fetch!(opts, :sinks)
+      assert redis[:timeout_ms] == 300
     end
   end
 
@@ -1345,7 +1427,7 @@ defmodule AnkusaServer.ConfigTest do
 
       # what stays in core stays
       assert loaded.config.claim_check.read_cache_bytes == 0
-      assert loaded.doc["config_version"] == 2
+      assert loaded.doc["config_version"] == 3
       refute Map.has_key?(loaded.doc["claim_check"], "port")
     end
 
@@ -1695,7 +1777,7 @@ defmodule AnkusaServer.ConfigTest do
            } = config.intake
 
     assert config.intake.options[:brokers] == ["kafka-1:9092", "kafka-2:9092"]
-    assert config.intake.options[:ssl] == true
+    assert config.intake.options[:tls] == true
     assert {:scram_sha_512, "ankusa", "kafka-leak"} = config.intake.options[:sasl]
     assert Ankusa.Intake.topic(config) == "ankusa.intake.eu"
   end
@@ -3890,7 +3972,7 @@ defmodule AnkusaServer.ConfigTest do
            ] = source.sinks
 
     assert kafka[:brokers] == ["b:9092"]
-    assert kafka[:ssl] == true
+    assert kafka[:tls] == true
     assert kafka[:sasl] == {:scram_sha_512, "u", "p"}
     assert kafka[:idle_timeout_ms] == 120_000
 
@@ -3898,7 +3980,7 @@ defmodule AnkusaServer.ConfigTest do
     assert nats[:servers] == ["n1:4222", "n2:4222"]
     assert nats[:subject] == "ankusa.full"
     assert nats[:inline_max_bytes] == 4096
-    assert nats[:publish_timeout_ms] == 250
+    assert nats[:timeout_ms] == 250
     assert nats[:username] == "nu"
     assert nats[:password] == "np"
     assert nats[:idle_timeout_ms] == 30_000
@@ -3906,7 +3988,7 @@ defmodule AnkusaServer.ConfigTest do
     assert redis[:url] == "redis://redis:6379"
     assert redis[:channel] == "ankusa.full"
     assert redis[:inline_max_bytes] == 2048
-    assert redis[:publish_timeout_ms] == 300
+    assert redis[:timeout_ms] == 300
     assert redis[:idle_timeout_ms] == 60_000
 
     assert sqs[:queue_url] == "https://sqs.us-east-1.amazonaws.com/1/h.fifo"

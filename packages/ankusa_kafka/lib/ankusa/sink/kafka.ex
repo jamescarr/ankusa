@@ -26,7 +26,7 @@ defmodule Ankusa.Sink.Kafka do
   `deliver/3` returns `:ok` only after every in-sync replica has the record
   (`required_acks: -1`, not configurable). A record the broker will never take
   is `{:error, {:permanent, reason}}`, dead-lettered at once (see "Error
-  classes" in `Ankusa.Sink`): a value plus key over `:max_record_bytes` is
+  classes" in `Ankusa.Sink`): a value plus key over `:max_message_bytes` is
   refused before it is produced (a body that cannot fit at all; a message whose
   inline base64 would not fit is checked in instead, see
   `Ankusa.Sink.Message`), and a produce the broker answers with
@@ -58,7 +58,7 @@ defmodule Ankusa.Sink.Kafka do
   changes, and per-topic producers from there. brod requires the client id to
   be a registered atom, so it is `:"ankusa_kafka.<instance>.<client>"`: both
   parts are config atoms, so the atom count is bounded and two instances never
-  share a client. The client's brokers and ssl/sasl settings are fixed by the
+  share a client. The client's brokers and tls/sasl settings are fixed by the
   first delivery that starts it; use a different `:client` for a different
   cluster.
 
@@ -74,18 +74,19 @@ defmodule Ankusa.Sink.Kafka do
                               `(Envelope.t() -> String.t())`;
                               default `"\#{tenant_id}/\#{source_id}"`
     * `:inline_max_bytes`   — default 64 KiB (65,536), configurable
-    * `:max_record_bytes`   — the largest value + key produced; default
+    * `:max_message_bytes`  — the largest value + key produced; default
                               `1_000_000` (the broker's `message.max.bytes`
                               default, 1 MiB, less batch overhead). Raise it
                               with the topic's `max.message.bytes`
-    * `:produce_timeout_ms` — broker ack timeout and the longest `deliver/3`
+    * `:timeout_ms`         — broker ack timeout and the longest `deliver/3`
                               waits for it; default `5_000`
     * `:client`             — atom naming the brod client; default `:default`
     * `:idle_timeout_ms`    — stop the brod client after this long without a
                               delivery through it, default `600_000` (10 min);
-                              `0` never. Never under `:produce_timeout_ms` plus
+                              `0` never. Never under `:timeout_ms` plus
                               1 s. See `Ankusa.Sink.Reaper`
-    * `:ssl`, `:sasl`       — passed to brod's client config when given
+    * `:tls`, `:sasl`       — passed to brod's client config when given (`:tls`
+                              is brod's `:ssl`: `true`, or `:ssl` options)
   """
 
   use Ankusa.Sink.Messaging
@@ -94,7 +95,10 @@ defmodule Ankusa.Sink.Kafka do
   alias Ankusa.Sink.{Connections, Description, Message, Messaging}
   alias Ankusa.Sink.Reaper
 
-  @default_max_record_bytes 1_000_000
+  @default_max_message_bytes 1_000_000
+
+  # Names the options had before they shared one vocabulary with every sink.
+  @renamed [produce_timeout_ms: :timeout_ms, max_record_bytes: :max_message_bytes, ssl: :tls]
 
   # Produce error codes no retry can fix.
   @permanent_codes [:message_too_large, :invalid_message, :invalid_record]
@@ -102,12 +106,25 @@ defmodule Ankusa.Sink.Kafka do
   # The message ceiling is the record's: `Message.encode/4` checks the value
   # against it before `publish/4`, which then adds the key.
   @impl Ankusa.Sink.Messaging
-  def max_message_bytes(opts), do: Keyword.get(opts, :max_record_bytes, @default_max_record_bytes)
+  def max_message_bytes(opts),
+    do: Keyword.get(opts, :max_message_bytes, @default_max_message_bytes)
+
+  @impl Ankusa.Sink
+  def validate_opts!(opts), do: Messaging.refuse_renamed!(__MODULE__, opts, @renamed)
+
+  @doc false
+  # `:tls` under brod's name `:ssl`, and `:sasl`: the connection options of a
+  # sink's, or of the intake's, opts.
+  @spec brod_connection_opts(keyword()) :: keyword()
+  def brod_connection_opts(opts) do
+    for {key, value} <- Keyword.take(opts, [:tls, :sasl]),
+        do: {if(key == :tls, do: :ssl, else: key), value}
+  end
 
   @impl true
   def publish(payload, %Envelope{} = env, ctx, opts) do
     topic = Messaging.resolve(Keyword.fetch!(opts, :topic), env)
-    timeout = Keyword.get(opts, :produce_timeout_ms, 5_000)
+    timeout = Keyword.get(opts, :timeout_ms, 5_000)
     client = client_id(ctx.instance, Keyword.get(opts, :client, :default))
     key = lane_or_configured_key(ctx, env, opts)
 
@@ -246,7 +263,7 @@ defmodule Ankusa.Sink.Kafka do
         auto_start_producers: true,
         allow_topic_auto_creation: false,
         default_producer_config: [required_acks: -1, ack_timeout: timeout]
-      ] ++ Keyword.take(opts, [:ssl, :sasl])
+      ] ++ brod_connection_opts(opts)
 
     # brod_sup hides a SASL password in a closure (brod_utils:init_sasl_opt/1) before
     # starting a client; this starts brod_client directly, so it does the same, or the

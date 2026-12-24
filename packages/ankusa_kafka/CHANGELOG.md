@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `Ankusa.Sink.Kafka` options `produce_timeout_ms`, `max_record_bytes`
+  and `ssl` are now `timeout_ms`, `max_message_bytes` and `tls`, the names every
+  sink uses. The old names are refused at boot (`was renamed`), not ignored.
+  `Ankusa.Intake.Kafka` reads `intake.options` (was `intake.kafka`), with `tls`
+  for `ssl`, and declares itself as the `:kafka` intake adapter.
+
 ## [0.8.0] - 2026-12-04
 
 ### Added

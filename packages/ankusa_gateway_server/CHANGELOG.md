@@ -6,6 +6,11 @@ All notable changes to the Ankusa gateway image are documented here. It is the
 
 ## [Unreleased]
 
+### Changed
+
+- Reads `config_version: 3` (the full image's format; a gateway file has no sinks
+  or intake, so versions 1 and 2 load as before).
+
 ## [0.1.0] - 2026-12-04
 
 ### Changed

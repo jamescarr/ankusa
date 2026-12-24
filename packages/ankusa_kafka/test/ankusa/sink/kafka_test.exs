@@ -219,9 +219,9 @@ defmodule Ankusa.Sink.KafkaTest do
     refute Enum.any?(topics, &(&1.name == topic))
   end
 
-  test "an unreachable broker fails within produce_timeout_ms instead of hanging" do
+  test "an unreachable broker fails within timeout_ms instead of hanging" do
     inst = :"kafka_down_#{System.unique_integer([:positive])}"
-    opts = [brokers: ["127.0.0.1:1"], topic: "whatever", produce_timeout_ms: 1_000]
+    opts = [brokers: ["127.0.0.1:1"], topic: "whatever", timeout_ms: 1_000]
 
     {elapsed_us, result} = :timer.tc(fn -> Kafka.deliver(envelope(), ctx(inst), opts) end)
 
@@ -233,7 +233,7 @@ defmodule Ankusa.Sink.KafkaTest do
     instance: inst,
     topic: topic
   } do
-    opts = opts(topic, idle_timeout_ms: 1_000, produce_timeout_ms: 5_000)
+    opts = opts(topic, idle_timeout_ms: 1_000, timeout_ms: 5_000)
     assert :ok = Kafka.deliver(envelope(), ctx(inst), opts)
 
     client = :"ankusa_kafka.#{inst}.default"
@@ -314,7 +314,7 @@ defmodule Ankusa.Sink.KafkaTest do
     hw
   end
 
-  test "a body over max_record_bytes by itself is permanent and never produced", %{
+  test "a body over max_message_bytes by itself is permanent and never produced", %{
     instance: inst,
     topic: topic
   } do
@@ -328,7 +328,7 @@ defmodule Ankusa.Sink.KafkaTest do
     assert high_watermark(topic) == 0
   end
 
-  test "an inline record whose base64 would pass max_record_bytes is produced as a claim", %{
+  test "an inline record whose base64 would pass max_message_bytes is produced as a claim", %{
     instance: inst,
     topic: topic
   } do
@@ -349,7 +349,7 @@ defmodule Ankusa.Sink.KafkaTest do
     assert {:ok, ^body} = ClaimCheck.redeem(inst, decoded["claim"], decoded["sha256"])
   end
 
-  test "raising max_record_bytes (with the topic's limit) produces it", %{instance: inst} do
+  test "raising max_message_bytes (with the topic's limit) produces it", %{instance: inst} do
     topic = "ankusa.big.#{System.unique_integer([:positive])}"
 
     :ok =
@@ -376,7 +376,7 @@ defmodule Ankusa.Sink.KafkaTest do
              Kafka.deliver(
                env,
                ctx(inst),
-               opts(topic, inline_max_bytes: 4_000_000, max_record_bytes: 2_000_000)
+               opts(topic, inline_max_bytes: 4_000_000, max_message_bytes: 2_000_000)
              )
 
     assert high_watermark(topic) == 1

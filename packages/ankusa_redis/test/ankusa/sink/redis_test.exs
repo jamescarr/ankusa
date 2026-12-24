@@ -229,7 +229,7 @@ defmodule Ankusa.Sink.RedisTest do
     channel: channel
   } do
     {ps, ref} = subscribe!(channel)
-    opts = [url: @url, channel: channel, idle_timeout_ms: 1_000, publish_timeout_ms: 5_000]
+    opts = [url: @url, channel: channel, idle_timeout_ms: 1_000, timeout_ms: 5_000]
     assert :ok = deliver(envelope(), ctx(inst), opts)
     assert receive_message(ps, ref) == channel
 

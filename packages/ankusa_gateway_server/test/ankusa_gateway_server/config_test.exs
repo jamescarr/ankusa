@@ -55,7 +55,7 @@ defmodule AnkusaGatewayServer.ConfigTest do
              auth: %{authenticators: [%{type: :token, config: %{tokens: [%{id: "worker"}]}}]}
            } = loaded.gateway
 
-    assert loaded.doc["config_version"] == 2
+    assert loaded.doc["config_version"] == 3
   end
 
   test "the image's own gateway.yml loads" do
@@ -682,8 +682,8 @@ defmodule AnkusaGatewayServer.ConfigTest do
   # ── the document: versions, overrides, interpolation ────────────────────────
 
   test "a version this image does not read, or not a number, is refused" do
-    assert error!("config_version: 3\n") =~
-             "config_version: 3 is newer than this image reads (up to 2)"
+    assert error!("config_version: 4\n") =~
+             "config_version: 4 is newer than this image reads (up to 3)"
 
     assert error!("config_version: 0\n") == "config_version: expected a positive integer, got 0"
 
@@ -701,7 +701,7 @@ defmodule AnkusaGatewayServer.ConfigTest do
 
     assert loaded.gateway.max_concurrent_requests == 7
     assert loaded.gateway.claims.integrity_check == :off
-    assert loaded.doc["config_version"] == 2
+    assert loaded.doc["config_version"] == 3
   end
 
   test "migration: mode none empties the chain, allow_insecure is kept, jwt and mtls carry their block" do

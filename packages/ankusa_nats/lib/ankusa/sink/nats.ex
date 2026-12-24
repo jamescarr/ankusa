@@ -21,7 +21,7 @@ defmodule Ankusa.Sink.NATS do
   acknowledgement** — the `{"stream": ..., "seq": ...}` the server sends back
   once the message is committed to the stream. It is not "the bytes reached a
   socket": the publish is a NATS request with a reply inbox, and the reply is
-  awaited (bounded by `:publish_timeout_ms`, default 5s), the equivalent of
+  awaited (bounded by `:timeout_ms`, default 5s), the equivalent of
   RabbitMQ's publisher confirms and Kafka's `acks=all`. Everything else is an
   `{:error, reason}` that dispatch retries, then dead-letters: `:publish_timeout`
   when the ack never arrives, `:no_stream` when no stream covers the subject,
@@ -92,12 +92,12 @@ defmodule Ankusa.Sink.NATS do
                                is `{:error, {:permanent, {:message_too_large,
                                size, max}}}`. Raise it with the server's
                                `max_payload`
-    * `:publish_timeout_ms`  — how long `deliver/3` waits for the JetStream
+    * `:timeout_ms`          — how long `deliver/3` waits for the JetStream
                                publish ack; default `5_000`
     * `:connection`          — atom naming the gnat connection; default `:default`
     * `:idle_timeout_ms`     — close the connection after this long without a
                                delivery through it, default `600_000` (10 min);
-                               `0` never. Never under `:publish_timeout_ms` plus
+                               `0` never. Never under `:timeout_ms` plus
                                1 s. See `Ankusa.Sink.Reaper`
     * `:client_name`         — the name this client reports to NATS monitoring
     * `:tls`, `:ssl_opts`, `:tcp_opts`, `:connection_timeout`, `:ping_interval`,
@@ -111,7 +111,7 @@ defmodule Ankusa.Sink.NATS do
 
   `:no_responders` is always on. It costs nothing when the server answers, and
   it turns "no stream covers this subject and nothing else is listening" into
-  an immediate `{:error, :no_stream}` rather than a `:publish_timeout_ms`
+  an immediate `{:error, :no_stream}` rather than a `:timeout_ms`
   hang.
   """
 
@@ -121,7 +121,10 @@ defmodule Ankusa.Sink.NATS do
   alias Ankusa.Sink.{Connections, Description, Message, Messaging}
   alias Ankusa.Sink.Reaper
 
-  @default_publish_timeout_ms 5_000
+  @default_timeout_ms 5_000
+
+  # Names the options had before they shared one vocabulary with every sink.
+  @renamed [publish_timeout_ms: :timeout_ms]
 
   # gnat's connection_settings, minus the `:host`/`:port` this sink derives from
   # `:servers` and minus `:name`, which `:client_name` maps onto.
@@ -133,7 +136,7 @@ defmodule Ankusa.Sink.NATS do
 
   @impl true
   def publish(payload, %Envelope{} = env, ctx, opts) do
-    timeout = Keyword.get(opts, :publish_timeout_ms, @default_publish_timeout_ms)
+    timeout = Keyword.get(opts, :timeout_ms, @default_timeout_ms)
     connection = Keyword.get(opts, :connection, :default)
 
     with {:ok, conn} <- connection(ctx.instance, connection, opts, timeout) do
@@ -144,6 +147,9 @@ defmodule Ankusa.Sink.NATS do
 
   @impl Ankusa.Sink
   def template_keys, do: [:subject]
+
+  @impl Ankusa.Sink
+  def validate_opts!(opts), do: Messaging.refuse_renamed!(__MODULE__, opts, @renamed)
 
   @impl true
   def describe(subject, opts) do

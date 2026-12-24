@@ -54,4 +54,4 @@ data:
             # Inside the consumer's `ankusa.>` stream.
             subject: ankusa.durable
             inline_max_bytes: {{ int .Values.ankusa.inlineMaxBytes }}
-            publish_timeout_ms: 4000
+            timeout_ms: 4000

@@ -79,7 +79,10 @@ defmodule AnkusaServer.Config do
   claims through the instance's claim engine (`claim_check: :external`), so the
   `claim_check:` section configures one engine for both.
 
-  `config_version: 2` moved the gateway's keys out of `claim_check:` (see
+  `config_version: 3` gave the sinks one spelling of `timeout_ms`,
+  `max_message_bytes` and `tls` (see `AnkusaServer.SinkOptionNames`, which
+  renames them in an older file on load). `config_version: 2` moved the gateway's
+  keys out of `claim_check:` (see
   `migrate_gateway_keys/1`, which rewrites a version-1 file on load).
   """
 
@@ -118,7 +121,7 @@ defmodule AnkusaServer.Config do
   @intake_types ~w(kafka)
   @intake_keys ~w(type node_id fleet topic kafka publish_timeout_ms reconcile_deadline_ms breaker_failures probe_ms retry_after_s offset_flush_ms pending max_record_bytes recover_on_boot verify_topic)
   @intake_pending_keys ~w(max_records max_bytes)
-  @intake_kafka_keys ~w(brokers ssl sasl)
+  @intake_kafka_keys ~w(brokers tls sasl)
   @blob_store_keys ~w(type root s3 gcs)
   @backup_keys ~w(enabled interval_ms keep store secondary timeout_ms verify_interval_ms
                   signing_key final_timeout_ms max_age_ms require_fresh)
@@ -202,15 +205,15 @@ defmodule AnkusaServer.Config do
   @log_sink_keys ~w(type filter)
   @http_sink_keys ~w(type url method headers timeout_ms secret allow_unsigned max_response_bytes cacertfile allow_insecure_tls) ++
                     @core_sink_keys
-  @rabbitmq_sink_keys ~w(type url exchange exchange_type routing_key inline_max_bytes max_message_bytes max_inflight idle_timeout_ms) ++
+  @rabbitmq_sink_keys ~w(type url exchange exchange_type routing_key inline_max_bytes max_message_bytes timeout_ms max_inflight idle_timeout_ms) ++
                         @core_sink_keys
-  @kafka_sink_keys ~w(type brokers topic key inline_max_bytes max_record_bytes ssl sasl idle_timeout_ms) ++
+  @kafka_sink_keys ~w(type brokers topic key inline_max_bytes max_message_bytes timeout_ms tls sasl idle_timeout_ms) ++
                      @core_sink_keys
   @sasl_keys ~w(mechanism username password)
-  @nats_sink_keys ~w(type servers subject inline_max_bytes max_message_bytes publish_timeout_ms tls auth idle_timeout_ms) ++
+  @nats_sink_keys ~w(type servers subject inline_max_bytes max_message_bytes timeout_ms tls auth idle_timeout_ms) ++
                     @core_sink_keys
   @nats_auth_keys ~w(username password token nkey_seed jwt)
-  @redis_sink_keys ~w(type url channel inline_max_bytes max_message_bytes publish_timeout_ms idle_timeout_ms) ++
+  @redis_sink_keys ~w(type url channel inline_max_bytes max_message_bytes timeout_ms idle_timeout_ms) ++
                      @core_sink_keys
   @batch_sink_keys ~w(batch batch_linger_ms batch_max_entries batch_max_bytes batch_queue_max batch_queue_max_bytes batch_queue_tenant_max batch_max_inflight)
   @sqs_sink_keys ~w(type queue_url region endpoint message_group_id inline_max_bytes max_message_bytes timeout_ms access_key_id secret_access_key session_token) ++
@@ -235,14 +238,17 @@ defmodule AnkusaServer.Config do
 
   # The version of the file format this image reads (`config_version`). A file
   # without the key is version 1: every file written before it existed.
-  @config_version 2
+  @config_version 3
 
   # `from => fun`: rewrites a document of version `from` into one of `from + 1`,
   # on the YAML map as written (before `${…}` is substituted). A format change
   # that renames or moves a key adds its step here and bumps `@config_version`;
   # the files of the older version keep loading. A remote capture: a module
   # attribute cannot hold a local one.
-  @migrations %{1 => &AnkusaGatewayServer.Document.migrate_gateway_keys/1}
+  @migrations %{
+    1 => &AnkusaGatewayServer.Document.migrate_gateway_keys/1,
+    2 => &AnkusaServer.SinkOptionNames.migrate/1
+  }
 
   @typedoc """
   A loaded config plus the log level and banner switch the file asked for, and
@@ -853,7 +859,7 @@ defmodule AnkusaServer.Config do
         path = path ++ ["kafka"]
 
         [brokers: string_list!(kafka["brokers"], path ++ ["brokers"])]
-        |> put_opt(:ssl, bool_opt(kafka, "ssl", path))
+        |> put_opt(:tls, bool_opt(kafka, "tls", path))
         |> put_opt(:sasl, sasl(kafka["sasl"], path ++ ["sasl"]))
     end
   end
@@ -1571,7 +1577,10 @@ defmodule AnkusaServer.Config do
   # it is written, with the same message the file gets.
   @spec source_from_map!(String.t(), map(), Ankusa.HttpClient.Egress.policy()) :: keyword()
   def source_from_map!(source_id, spec, egress) do
-    source_opts!(spec, ["sources", source_id], egress)
+    # A stored or submitted spec carries no `config_version`: the sink options
+    # renamed by version 3 are renamed here, on every decode.
+    path = ["sources", source_id]
+    source_opts!(AnkusaServer.SinkOptionNames.source(spec, path), path, egress)
   end
 
   defp source_opts!(source, path, egress) do
@@ -2305,6 +2314,7 @@ defmodule AnkusaServer.Config do
          |> put_opt(:routing_key, string_opt(sink, "routing_key", path))
          |> put_opt(:inline_max_bytes, int_opt(sink, "inline_max_bytes", path))
          |> put_opt(:max_message_bytes, positive_int_opt(sink, "max_message_bytes", path))
+         |> put_opt(:timeout_ms, int_opt(sink, "timeout_ms", path))
          |> put_opt(:max_inflight, int_opt(sink, "max_inflight", path))
          |> put_opt(:idle_timeout_ms, int_opt(sink, "idle_timeout_ms", path))
          |> ordering(sink, path)}
@@ -2319,8 +2329,9 @@ defmodule AnkusaServer.Config do
          ]
          |> put_opt(:key, string_opt(sink, "key", path))
          |> put_opt(:inline_max_bytes, int_opt(sink, "inline_max_bytes", path))
-         |> put_opt(:max_record_bytes, int_opt(sink, "max_record_bytes", path))
-         |> put_opt(:ssl, bool_opt(sink, "ssl", path))
+         |> put_opt(:max_message_bytes, int_opt(sink, "max_message_bytes", path))
+         |> put_opt(:timeout_ms, int_opt(sink, "timeout_ms", path))
+         |> put_opt(:tls, bool_opt(sink, "tls", path))
          |> put_opt(:sasl, sasl(sink["sasl"], path ++ ["sasl"]))
          |> put_opt(:idle_timeout_ms, int_opt(sink, "idle_timeout_ms", path))
          |> ordering(sink, path)}
@@ -2335,7 +2346,7 @@ defmodule AnkusaServer.Config do
           ]
           |> put_opt(:inline_max_bytes, int_opt(sink, "inline_max_bytes", path))
           |> put_opt(:max_message_bytes, positive_int_opt(sink, "max_message_bytes", path))
-          |> put_opt(:publish_timeout_ms, int_opt(sink, "publish_timeout_ms", path))
+          |> put_opt(:timeout_ms, int_opt(sink, "timeout_ms", path))
           |> put_opt(:tls, bool_opt(sink, "tls", path))
           |> put_opt(:idle_timeout_ms, int_opt(sink, "idle_timeout_ms", path))
 
@@ -2352,7 +2363,7 @@ defmodule AnkusaServer.Config do
          ]
          |> put_opt(:inline_max_bytes, int_opt(sink, "inline_max_bytes", path))
          |> put_opt(:max_message_bytes, positive_int_opt(sink, "max_message_bytes", path))
-         |> put_opt(:publish_timeout_ms, int_opt(sink, "publish_timeout_ms", path))
+         |> put_opt(:timeout_ms, int_opt(sink, "timeout_ms", path))
          |> put_opt(:idle_timeout_ms, int_opt(sink, "idle_timeout_ms", path))
          |> ordering(sink, path)}
 

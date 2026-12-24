@@ -60,7 +60,7 @@ defmodule Ankusa.Intake.Kafka do
   ## Options (`intake.options`)
 
     * `:brokers` — required, `"host:port"` strings
-    * `:ssl`, `:sasl` — as `Ankusa.Sink.Kafka`
+    * `:tls`, `:sasl` — as `Ankusa.Sink.Kafka`
     * `:health_interval_ms` — how often `ready?/1` is refreshed, default `1_000`
   """
 
@@ -549,6 +549,7 @@ defmodule Ankusa.Intake.Kafka do
   defp build_settings(instance) do
     config = Ankusa.config(instance)
     opts = config.intake.options
+    Ankusa.Sink.Messaging.refuse_renamed!(__MODULE__, opts, ssl: :tls)
 
     brokers =
       case Keyword.get(opts, :brokers) do
@@ -561,10 +562,10 @@ defmodule Ankusa.Intake.Kafka do
       topic: Intake.topic(config),
       node: config.intake.node_id,
       endpoints: Enum.map(brokers, &endpoint/1),
-      client_opts: :brod_utils.init_sasl_opt(Keyword.take(opts, [:ssl, :sasl])),
+      client_opts: :brod_utils.init_sasl_opt(Ankusa.Sink.Kafka.brod_connection_opts(opts)),
       conn:
         opts
-        |> Keyword.take([:ssl, :sasl])
+        |> Ankusa.Sink.Kafka.brod_connection_opts()
         |> :brod_utils.init_sasl_opt()
         |> Keyword.merge(connect_timeout: 3_000, request_timeout: 5_000),
       publish_timeout_ms: config.intake.publish_timeout_ms,

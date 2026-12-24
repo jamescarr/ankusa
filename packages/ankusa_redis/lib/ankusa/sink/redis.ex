@@ -67,11 +67,11 @@ defmodule Ankusa.Sink.Redis do
     * `:inline_max_bytes`   — default 64 KiB (65,536), configurable
     * `:max_message_bytes`  — the largest message published; default
                               `536_870_912`, Redis's `proto-max-bulk-len` (512 MiB)
-    * `:publish_timeout_ms` — how long `deliver/3` waits for the `PUBLISH`
+    * `:timeout_ms`         — how long `deliver/3` waits for the `PUBLISH`
                               reply; default `5_000`
     * `:idle_timeout_ms`    — close the connection after this long without a
                               delivery through it, default `600_000` (10 min);
-                              `0` never. Never under `:publish_timeout_ms` plus
+                              `0` never. Never under `:timeout_ms` plus
                               1 s. See `Ankusa.Sink.Reaper`
   """
 
@@ -81,7 +81,10 @@ defmodule Ankusa.Sink.Redis do
   alias Ankusa.Sink.{Connections, Description, Messaging}
   alias Ankusa.Sink.Reaper
 
-  @default_publish_timeout_ms 5_000
+  @default_timeout_ms 5_000
+
+  # Names the options had before they shared one vocabulary with every sink.
+  @renamed [publish_timeout_ms: :timeout_ms]
 
   @default_max_message_bytes 536_870_912
 
@@ -92,7 +95,7 @@ defmodule Ankusa.Sink.Redis do
   @impl true
   def publish(payload, %Envelope{} = env, ctx, opts) do
     url = Keyword.fetch!(opts, :url)
-    timeout = Keyword.get(opts, :publish_timeout_ms, @default_publish_timeout_ms)
+    timeout = Keyword.get(opts, :timeout_ms, @default_timeout_ms)
 
     with {:ok, conn} <- connection(ctx.instance, url, Reaper.idle_ms(opts, timeout + 1_000)) do
       publish_channel(
@@ -106,6 +109,9 @@ defmodule Ankusa.Sink.Redis do
 
   @impl Ankusa.Sink
   def template_keys, do: [:channel]
+
+  @impl Ankusa.Sink
+  def validate_opts!(opts), do: Messaging.refuse_renamed!(__MODULE__, opts, @renamed)
 
   @impl true
   def describe(subject, opts) do
