@@ -79,6 +79,20 @@ defmodule Ankusa.Sink.Messaging do
   end
 
   @doc """
+  Raise `ArgumentError` for the first option of `opts` written under a name
+  `renamed` (`old: :new`) lists. A sink's `c:Ankusa.Sink.validate_opts!/1` calls
+  it for an option that was renamed, so the old spelling is refused instead of
+  ignored (a dropped `ssl: true` would connect in plaintext).
+  """
+  @spec refuse_renamed!(module(), keyword(), [{atom(), atom()}]) :: :ok
+  def refuse_renamed!(mod, opts, renamed) do
+    Enum.each(renamed, fn {old, new} ->
+      if Keyword.has_key?(opts, old),
+        do: raise(ArgumentError, "#{inspect(mod)}: #{old} was renamed #{new}")
+    end)
+  end
+
+  @doc """
   `c:Ankusa.Sink.deliver/3` for a sink that `use`s this module: encode, then
   `mod.publish/4`. A failed claim check-in is `{:error, {:claim_check,
   reason}}`, and a message over `c:max_message_bytes/1` that no claim check can

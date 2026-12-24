@@ -184,7 +184,109 @@ defmodule Ankusa.Sink do
   """
   @callback batched?(opts :: keyword()) :: boolean()
 
-  @optional_callbacks inline_max_bytes: 1, durable?: 1, describe: 2, batched?: 1
+  @doc """
+  The option keys of this sink that take a `{{ var }}` template
+  (`Ankusa.Sink.Template`), per hook.
+
+  A sink that implements it has a `{{` in any other string option refused (those
+  are a connection's or a batcher's identity); a sink that does not is left
+  untouched by `Ankusa.Sink.Template`.
+  """
+  @callback template_keys() :: [atom()]
+
+  @doc """
+  Raise `ArgumentError` unless `opts` is a usable config for this sink. Run at
+  boot (`validate_config!/1`, for every static, lifecycle and overflow sink) and
+  by the image's config loader, so a bad sink fails at load, not at its first
+  delivery.
+  """
+  @callback validate_opts!(opts :: keyword()) :: :ok
+
+  @doc """
+  Can this sink show its consumer the order of an `ordered: true` lane
+  (`Ankusa.Ordering`) with these opts? `{:error, reason}` is appended to the
+  sink's label in the error the source's builder raises.
+  """
+  @callback validate_ordered(opts :: keyword()) :: :ok | {:error, String.t()}
+
+  @doc """
+  Does this sink read an `:ordering_key` option of its own when the sink is not
+  `ordered: true`? Without it, `ordering_key` needs `ordered: true`.
+  """
+  @callback own_ordering_key?() :: boolean()
+
+  @optional_callbacks inline_max_bytes: 1,
+                      durable?: 1,
+                      describe: 2,
+                      batched?: 1,
+                      template_keys: 0,
+                      validate_opts!: 1,
+                      validate_ordered: 1,
+                      own_ordering_key?: 0
+
+  @doc """
+  Resolve `c:template_keys/0` for `mod`; `nil` for a sink that doesn't implement
+  it.
+  """
+  @spec template_keys(module()) :: [atom()] | nil
+  def template_keys(mod) when is_atom(mod) do
+    if Code.ensure_loaded?(mod) and function_exported?(mod, :template_keys, 0),
+      do: mod.template_keys(),
+      else: nil
+  end
+
+  @doc """
+  Resolve `c:validate_opts!/1` for `mod`; `:ok` for a sink that doesn't
+  implement it. The callback's `ArgumentError` propagates.
+  """
+  @spec validate_opts!(module(), keyword()) :: :ok
+  def validate_opts!(mod, opts) when is_atom(mod) do
+    if Code.ensure_loaded?(mod) and function_exported?(mod, :validate_opts!, 1),
+      do: mod.validate_opts!(opts),
+      else: :ok
+  end
+
+  @doc """
+  Resolve `c:validate_ordered/1` for `mod`; `:ok` for a sink that doesn't
+  implement it.
+  """
+  @spec validate_ordered(module(), keyword()) :: :ok | {:error, String.t()}
+  def validate_ordered(mod, opts) when is_atom(mod) do
+    if Code.ensure_loaded?(mod) and function_exported?(mod, :validate_ordered, 1),
+      do: mod.validate_ordered(opts),
+      else: :ok
+  end
+
+  @doc """
+  Resolve `c:own_ordering_key?/0` for `mod`; `false` for a sink that doesn't
+  implement it.
+  """
+  @spec own_ordering_key?(module()) :: boolean()
+  def own_ordering_key?(mod) when is_atom(mod) do
+    Code.ensure_loaded?(mod) and function_exported?(mod, :own_ordering_key?, 0) and
+      mod.own_ordering_key?() == true
+  end
+
+  @doc """
+  Run `c:validate_opts!/1` for every sink the config names: lifecycle sinks, the
+  DLQ's overflow sink (`queue.dlq.overflow_sink`) and the static sources' sinks.
+  Raises `ArgumentError`.
+  """
+  @spec validate_config!(Ankusa.Config.t()) :: :ok
+  def validate_config!(%Ankusa.Config{} = config) do
+    static =
+      config
+      |> Ankusa.Queue.static_sources()
+      |> Enum.flat_map(fn {_id, source} -> source.sinks end)
+
+    config.lifecycle.sinks
+    |> Enum.concat(List.wrap(config.queue.dlq.overflow_sink))
+    |> Enum.concat(static)
+    |> Enum.each(fn
+      {mod, opts} when is_atom(mod) and is_list(opts) -> validate_opts!(mod, opts)
+      _other -> :ok
+    end)
+  end
 
   @doc """
   Resolve `c:batched?/1` for `mod` with `opts`; `false` for a sink that doesn't

@@ -78,7 +78,7 @@ defmodule Bench.Intake do
       if mode == :dual,
         do: [
           wal: :dual,
-          intake: %{type: :memory, node_id: "bench", memory: [latency_ms: latency_ms]},
+          intake: %{type: :memory, node_id: "bench", options: [latency_ms: latency_ms]},
           backup: %{enabled: true, interval_ms: 3_600_000, max_age_ms: 3_600_000}
         ],
         else: []

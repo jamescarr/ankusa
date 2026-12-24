@@ -23,7 +23,7 @@
 # `dispatch.sink_concurrency`, `dispatch.tenants`, `metrics.detail` and
 # `admin.gauge_interval_ms`; a change to any other key is refused with `409`
 # naming it, and needs a restart. See docs/configuration.md#reloading-the-config.
-config_version: 2
+config_version: 3
 
 node:
   # [env ANKUSA_ROLES] which OTP roles run here. One all-roles process is fine
@@ -693,7 +693,7 @@ wal:
 #   # topic: ankusa.intake.default
 #   kafka:
 #     brokers: ["kafka-1:9092", "kafka-2:9092", "kafka-3:9092"]
-#     ssl: false
+#     tls: false
 #     # sasl: {mechanism: scram_sha_512, username: ankusa, password: "${KAFKA_PASSWORD}"}
 #   publish_timeout_ms: 2000        # 100-60000, under the batcher's 15 s record deadline: one publish attempt
 #   reconcile_deadline_ms: 20000    # 1000-600000; under fleet.pending_ttl_ms when dedupe.scope is fleet
@@ -1426,9 +1426,9 @@ sources:
         inline_max_bytes: 8192
         # The largest value + key produced; a bigger record is dead-lettered at
         # once instead of being retried against the broker's message.max.bytes.
-        max_record_bytes: 1000000
+        max_message_bytes: 1000000
         # Omit both to talk to a plaintext broker.
-        ssl: false
+        tls: false
         sasl:
           # plain | scram_sha_256 | scram_sha_512
           mechanism: plain
@@ -1448,7 +1448,7 @@ sources:
         # by itself is dead-lettered at once, with no server call.
         max_message_bytes: 1048576
         # How long to wait for JetStream's publish ack.
-        publish_timeout_ms: 5000
+        timeout_ms: 5000
         tls: false
         # Exactly one scheme: username/password, token, or nkey_seed (+ jwt).
         # Omit the block for a server that needs no credentials.
@@ -1469,7 +1469,7 @@ sources:
         # The largest message published (default 512 MiB, Redis's own limit).
         max_message_bytes: 536870912
         # How long to wait for Redis to answer the PUBLISH.
-        publish_timeout_ms: 5000
+        timeout_ms: 5000
       - type: sqs
         # The queue must exist: the sink never creates one, so a missing queue
         # is an error (retried, then dead-lettered). A URL ending .fifo is a

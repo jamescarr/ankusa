@@ -120,6 +120,13 @@ defmodule Ankusa.SourceOrderingTest do
       refute Keyword.has_key?(elem(hd(source.sinks), 1), :ordered)
     end
 
+    test "a sink that declares no ordering_key of its own refuses one, naming the module" do
+      error =
+        assert_raise ArgumentError, fn -> new([{No.Such.Sink, ordering_key: "x"}]) end
+
+      assert error.message =~ ~r/ordering_key needs ordered: true \(No\.Such\.Sink takes no/
+    end
+
     test "Pub/Sub keeps its own ordering_key when unordered, and takes the lane's when ordered" do
       for key <- ["tenant-key", fn env -> env.source_id end] do
         source = new([{GooglePubSub, project: "p", topic: "t", ordering_key: key}])

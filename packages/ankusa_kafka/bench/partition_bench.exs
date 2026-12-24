@@ -82,7 +82,7 @@ config =
       node_id: "bench-node",
       topic: topic,
       publish_timeout_ms: 10_000,
-      kafka: [brokers: brokers]
+      options: [brokers: brokers]
     },
     backup: %{enabled: true, interval_ms: 30_000, max_age_ms: 60_000}
   )

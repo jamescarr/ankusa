@@ -9,7 +9,7 @@
 #
 # See ../README.md.
 
-config_version: 2
+config_version: 3
 
 node:
   data_dir: /var/lib/ankusa

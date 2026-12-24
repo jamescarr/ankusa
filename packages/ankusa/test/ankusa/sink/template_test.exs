@@ -11,18 +11,30 @@ defmodule Ankusa.Sink.TemplateTest do
   alias Ankusa.{Config, Envelope, Source}
   alias Ankusa.Sink
 
-  alias Ankusa.Sink.{
-    GooglePubSub,
-    Http,
-    Kafka,
-    Log,
-    Messaging,
-    NATS,
-    RabbitMQ,
-    Redis,
-    SQS,
-    Template
-  }
+  alias Ankusa.Sink.{GooglePubSub, Http, Log, Messaging, SQS, Template}
+
+  # The adapter sinks live in packages core does not depend on: each stub is a
+  # sink that implements only the callback `Ankusa.Sink.Template` reads, with the
+  # keys the real one declares.
+  defmodule Kafka do
+    @moduledoc false
+    def template_keys, do: [:topic, :key]
+  end
+
+  defmodule RabbitMQ do
+    @moduledoc false
+    def template_keys, do: [:routing_key]
+  end
+
+  defmodule NATS do
+    @moduledoc false
+    def template_keys, do: [:subject]
+  end
+
+  defmodule Redis do
+    @moduledoc false
+    def template_keys, do: [:channel]
+  end
 
   defp env(overrides \\ %{}) do
     struct(

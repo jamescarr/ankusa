@@ -1154,6 +1154,57 @@ defmodule Ankusa.Queue.DeliveriesTest do
       assert DlqReaper.overflow_refused(inst) == 0
     end
 
+    test "dlq reaper: a pass whose overflow sink confirms nothing logs one warning with its module and the first reason, and a pass with a confirm logs none" do
+      parent = self()
+
+      answers = fn env ->
+        :persistent_term.get({parent, :answers}) |> Map.get(env.seq, {:error, :down})
+      end
+
+      on_exit(fn -> :persistent_term.erase({parent, :answers}) end)
+
+      inst =
+        overflow_node(
+          %{max_rows_per_tenant: 1, overflow_sink: overflow(answers, secret: "s3cret-opt")},
+          roles: [:edge]
+        )
+
+      [head | rest] = kill_one_sink(inst, "acme", 12)
+      long = {:error, {:status, 503, "x" <> String.duplicate("é", 2_000)}}
+      :persistent_term.put({parent, :answers}, %{head => long})
+      start_supervised!({DlqReaper, instance: inst})
+
+      log =
+        ExUnit.CaptureLog.capture_log([level: :warning], fn ->
+          assert {:ok, %{published: 0, stalled: true}} = DlqReaper.reap(inst)
+        end)
+
+      assert [line] = log |> String.split("\n") |> Enum.filter(&(&1 =~ "dlq overflow sink"))
+      assert line =~ "Ankusa.Queue.DeliveriesTest.OverflowSink"
+      assert line =~ "attempts failed: 8"
+      assert line =~ ~s({:status, 503, "xé)
+      assert String.valid?(line)
+      # Cut to 1 024 bytes on a character boundary: a two-byte `é` straddles it.
+      assert [_, reason] = Regex.run(~r/first reason: (.*)$/, line)
+      assert byte_size(reason) == 1_023
+      refute log =~ "s3cret-opt"
+
+      # The head still fails, every other row is confirmed: the first round has
+      # seven confirms, so the pass goes on and walks past the head to the last
+      # row, and nothing stalls.
+      :persistent_term.put(
+        {parent, :answers},
+        rest |> Map.new(&{&1, :ok}) |> Map.put(head, {:error, :down})
+      )
+
+      log =
+        ExUnit.CaptureLog.capture_log([level: :warning], fn ->
+          assert {:ok, %{published: 11, stalled: false}} = DlqReaper.reap(inst)
+        end)
+
+      refute log =~ "dlq overflow sink"
+    end
+
     test "dlq reaper: rows the sink refuses for good are walked past, and none is offered twice" do
       parent = self()
       on_exit(fn -> :persistent_term.erase({parent, :refused}) end)

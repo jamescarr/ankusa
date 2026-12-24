@@ -3,7 +3,7 @@ defmodule AnkusaGatewayServer.Config do
   The gateway image's config file (`jamescarr/ankusa-gateway`), turned into an
   `%Ankusa.Gateway.Config{}`.
 
-  The format is `jamescarr/ankusa`'s (`config_version: 2`), restricted to the
+  The format is `jamescarr/ankusa`'s (`config_version: 3`), restricted to the
   sections a gateway reads: `config_version node log listener metrics tracing
   secrets egress storage claim_check gateway`. A section only the full image
   reads (`sources`, `dispatch`, `admin`, …) is refused by name; anything else
@@ -56,8 +56,12 @@ defmodule AnkusaGatewayServer.Config do
 
   @default_path "/etc/ankusa/gateway.yml"
   @fallback_path "./gateway.yml"
-  @config_version 2
-  @migrations %{1 => &AnkusaGatewayServer.Document.migrate_gateway_keys/1}
+  @config_version 3
+  # Version 3 renamed sink and intake options, which a gateway file has none of.
+  @migrations %{
+    1 => &AnkusaGatewayServer.Document.migrate_gateway_keys/1,
+    2 => &Function.identity/1
+  }
 
   @root_keys ~w(config_version node log listener metrics tracing secrets egress storage claim_check gateway)
   # What the full image reads and this one does not.
