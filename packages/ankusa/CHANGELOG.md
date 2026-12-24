@@ -94,6 +94,16 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
   a {module, opts} sink, got …` (the opts are never printed). Elixir config
   only: the YAML key comes with the image's loader. The drill case
   `bench/tenant_drill/case_dlq_overflow.exs` proves it. No store format change.
+- **A warning when the overflow sink confirms nothing.** A pass whose round of
+  overflow publishes confirmed nothing (the pass that reports `stalled: true`)
+  logs one warning, `[ankusa] dlq overflow sink <module> confirmed no dead
+  letter this pass (attempts failed: <n>), first reason: <reason>`: the sink's
+  module, how many attempts of that round failed and the first failure's
+  reason, inspected as dispatch records the error `GET /v1/dlq` shows and cut to
+  1 024 bytes on a character boundary, as a dead letter's `reason` is, never
+  the sink's opts. A stall ends the pass's publishing and the next pass
+  waits 10 s, so a failing sink is at most one line every 10 s; a pass with a
+  confirm logs none. `docs/runbooks/dlq-growth.md` step 6 points at it.
 - **Alerts, runbook actions and panels for a tenant's DLQ share and the
   overflow sink.** `deploy/monitoring/prometheus-rules.yaml` gains
   `AnkusaDLQTenantFull` (warning: `ankusa_dlq_tenants_full` above 0 for 10

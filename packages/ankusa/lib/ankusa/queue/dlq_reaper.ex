@@ -44,7 +44,10 @@ defmodule Ankusa.Queue.DlqReaper do
   `dispatch.attempt_timeout_ms`, once a row a pass. A row the sink confirmed is
   evicted; any other falls back to the archived test. A round in which the sink
   confirmed nothing ends the pass's publishing, whatever its failures were, and
-  the pass reports `stalled: true`, so the next one waits the full 10 s. A row
+  the pass reports `stalled: true`, so the next one waits the full 10 s; that
+  round logs one warning naming the sink's module, how many attempts failed and
+  the first failure's reason, cut to 1 024 bytes (never the sink's opts), so a
+  failing sink is at most one line every 10 s. A row
   the sink refused for good (a `:permanent` failure) is entered in a named ETS
   table this process owns (`:"ankusa_dlq_refused_<instance>"`, `seq =>
   retry_at`, an hour on, at most 10 000 rows, the expired ones dropped at the
@@ -331,8 +334,9 @@ defmodule Ankusa.Queue.DlqReaper do
   # (`fun`, `nil` with no overflow sink, a closure so the sink's opts are no
   # argument a crash report prints), whether a round stalled, whether time ran
   # out (`more`), the rows confirmed, the rows offered and not confirmed this
-  # pass (`offered`, `{seq, sink}`: once a row a pass), and the deadlines in
-  # monotonic ms: `deadline` for the step running, `end` for the pass.
+  # pass (`offered`, `{seq, sink}`: once a row a pass), the deadlines in
+  # monotonic ms: `deadline` for the step running, `end` for the pass, and the
+  # sink's module (`mod`, for the stall warning; the opts stay in the closure).
   defp publisher(%{instance: instance} = state, opts) do
     publish_ms = Keyword.get(opts, :publish_ms, @publish_ms)
     now = now_ms()
@@ -349,7 +353,8 @@ defmodule Ankusa.Queue.DlqReaper do
       stalled: false,
       more: false,
       published: 0,
-      offered: %{}
+      offered: %{},
+      mod: nil
     }
 
     case state.sink do
@@ -363,7 +368,7 @@ defmodule Ankusa.Queue.DlqReaper do
           Sink.attempt(mod, env, 1, nil, fn -> Sink.safe_deliver(mod, env, ctx, sink_opts) end)
         end
 
-        %{pub | fun: attempt}
+        %{pub | fun: attempt, mod: mod}
     end
   end
 
@@ -794,10 +799,25 @@ defmodule Ankusa.Queue.DlqReaper do
           Map.put(acc, {seq, sink}, true)
         end)
 
-      if ok == [],
-        do: {%{pub | stalled: true}, confirmed},
-        else: rounds(instance, names, rest, pub, confirmed)
+      if ok == [] do
+        log_stall(pub, failed)
+        {%{pub | stalled: true}, confirmed}
+      else
+        rounds(instance, names, rest, pub, confirmed)
+      end
     end
+  end
+
+  # The pass's one line about a stalled sink: its module, the attempts that
+  # failed and the first failure's reason, inspected as dispatch records the
+  # error `GET /v1/dlq` shows and cut to 1 024 bytes. Never the sink's opts.
+  defp log_stall(pub, [{_row, {:error, reason}} | _] = failed) do
+    text = Sink.Message.cut_reason(inspect(reason, limit: 50, printable_limit: 4096))
+
+    Logger.warning(
+      "[ankusa] dlq overflow sink #{inspect(pub.mod)} confirmed no dead letter this pass " <>
+        "(attempts failed: #{length(failed)}), first reason: #{text}"
+    )
   end
 
   # One task per row under the reaper's own supervisor, each given

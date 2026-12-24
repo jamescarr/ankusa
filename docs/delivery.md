@@ -1785,7 +1785,11 @@ on a node that archives and brings back the refusal on one that does not. A
 round in which the sink confirmed nothing ends the publishing for the rest of
 the pass, whatever its failures were (a sink that answers `401` for every row
 is as unusable as one that is down), and the next pass waits the full 10 s: a
-failing sink sees at most 8 attempts every 10 s. A row the sink refused for
+failing sink sees at most 8 attempts every 10 s. That round logs one warning,
+`[ankusa] dlq overflow sink <module> confirmed no dead letter this pass
+(attempts failed: <n>), first reason: <reason>`, with the first failure's
+reason as `GET /v1/dlq` shows a row's, cut to 1 024 bytes, and never the
+sink's opts: at most one line every 10 s. A row the sink refused for
 good (a `:permanent` failure, a body it always answers `413` to) is not offered
 again for an hour (at most 10 000 such rows are remembered, in memory;
 `ankusa_dlq_overflow_refused` is the count), so a cluster of them is walked
