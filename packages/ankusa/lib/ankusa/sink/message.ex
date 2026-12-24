@@ -341,10 +341,13 @@ defmodule Ankusa.Sink.Message do
   def dead_letter(_ctx), do: nil
 
   # At most 1 024 bytes, ending on a whole UTF-8 character: step back from the
-  # cut over at most three continuation bytes (`0b10xxxxxx`).
-  defp cut_reason(reason) when byte_size(reason) <= @dead_reason_max_bytes, do: reason
+  # cut over at most three continuation bytes (`0b10xxxxxx`). The DLQ reaper
+  # cuts the reason it logs for a stalled overflow sink with it too.
+  @doc false
+  @spec cut_reason(String.t()) :: String.t()
+  def cut_reason(reason) when byte_size(reason) <= @dead_reason_max_bytes, do: reason
 
-  defp cut_reason(reason),
+  def cut_reason(reason),
     do: binary_part(reason, 0, char_boundary(reason, @dead_reason_max_bytes, 3))
 
   defp char_boundary(reason, offset, steps) when steps > 0 do
