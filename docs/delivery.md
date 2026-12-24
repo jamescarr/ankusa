@@ -1700,7 +1700,9 @@ counts the tenants refused). A pass examines the tenants it refused before and
 the next 1 000 tenants that have dead rows, from a cursor that wraps, so a
 tenant over its share is seen within (tenants with dead letters ÷ 1 000)
 passes. A tenant is refused only after a pass saw it, so it can overshoot by
-what dies in between; the node's ceilings are the bound that always holds.
+what dies in between; the node's ceilings are the bound that always holds. A
+tenant refused for 10 minutes raises `AnkusaDLQTenantFull`
+([runbook](https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/dlq-growth.md)).
 
 **A pass**, every 10 s, runs in this order: the tenants over a share, the
 node's ceilings, then `retention_days`. The first two decide whether a hook is
@@ -1725,6 +1727,25 @@ It belongs to no source, so it takes no template, filter or ordering, like a
 lifecycle sink; an `Ankusa.Sink.Http` there is checked against `egress` at
 boot, `GET /v1/config` shows its module and none of its secrets, and it is not
 reloadable.
+
+In the container's YAML it is one sink entry, shaped like a source's, under
+`queue.dlq`:
+
+```yaml
+queue:
+  dlq:
+    max_rows_per_tenant: 3000000
+    overflow_sink:
+      type: sqs
+      queue_url: https://sqs.us-east-1.amazonaws.com/123456789012/ankusa-dead-letters
+      region: us-east-1
+```
+
+Any sink type goes (`http` takes `secret` or `secret_file:`, like a source's).
+`check-config` refuses a `filter`, a `{{ }}` template and `ordered` on it,
+a plain `http://` URL without `egress.allow_insecure_http`, and a share above
+the node's ceiling of its kind, each naming the `queue.dlq.…` key, with exit
+78. A config reload that changes it is `409 not_reloadable`.
 
 **What is published, and when.** With a sink configured, every row the reaper
 is about to evict on its own account (retention, a tenant's share, a node
@@ -1773,7 +1794,9 @@ share is read past a chunk that evicted nothing, so a cluster of refused rows
 is walked past within the pass and never holds up the rows behind it. A sink
 that refuses every row for good (`401` for a revoked credential) is offered
 each row once an hour until 10 000 are remembered; the first refusal past that
-is not remembered and stalls the pass.
+is not remembered and stalls the pass. A sink that fails for 15 minutes raises
+`AnkusaDLQOverflowFailing`
+([runbook](https://github.com/jamescarr/ankusa/blob/main/docs/runbooks/dlq-growth.md)).
 
 **How long a backlog takes.** A pass publishes for 30 s at most, the shares and
 the ceilings for the first 22.5 s of it, so retention always has the last

@@ -620,7 +620,9 @@ it names is missing from a scrape.
 The alerts that fire on the series above ship in the repository, not as prose:
 [`deploy/monitoring/prometheus-rules.yaml`](https://github.com/jamescarr/ankusa/blob/main/deploy/monitoring/prometheus-rules.yaml)
 has one alert per row of the SLO table (its `slo` annotation repeats the row),
-plus ack error ratio, an open breaker, a growing dead-letter queue, a stale
+plus ack error ratio, an open breaker, a growing or full dead-letter queue, a
+tenant refused at its share of it (`ankusa_dlq_tenants_full`), its overflow sink
+failing (`ankusa_dlq_overflow_total{result="failed"}`), a stale
 backup, a low disk, store write failures, a failure domain going down (`ankusa_instance_subtree_down_total`),
 intake log failures, one tenant's `429 tenant_overload`, a node's share of
 `429 rate_limited`, a quarantine pen filling or refusing with `503 quarantine_full`,

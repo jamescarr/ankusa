@@ -151,7 +151,8 @@ defmodule AnkusaServer.Config do
   @quarantine_keys ~w(burst rate max_bytes retention_days hold_total_bytes hold_max_hooks hold_max_bytes hold_rate hold_burst)
   @audit_keys ~w(retention_days max_rows max_bytes outbox_max_backlog)
   @queue_keys ~w(dlq rocksdb max_oldest_due_ms)
-  @dlq_keys ~w(retention_days max_rows max_bytes max_rows_per_tenant max_bytes_per_tenant)
+  @dlq_keys ~w(retention_days max_rows max_bytes max_rows_per_tenant max_bytes_per_tenant
+               overflow_sink)
   @archive_keys ~w(retention_days)
   @rocksdb_keys ~w(block_cache_bytes bloom_bits_per_key max_open_files compaction_style rate_limiter_bytes_per_sec max_background_jobs write_buffer_bytes)
   # The column families whose memtable `queue.rocksdb.write_buffer_bytes` sizes.
@@ -331,11 +332,13 @@ defmodule AnkusaServer.Config do
 
   # `secret_file:` is `secret:` read from a file (one path, or a list for a
   # rotation window). It means something only where a `secret` does: a verifier,
-  # and an HTTP sink of a source or of `lifecycle`. A spec an API client
-  # submits never goes through here, so it cannot name a file of this host.
+  # and an HTTP sink of a source, of `lifecycle`, or the DLQ's overflow sink. A
+  # spec an API client submits never goes through here, so it cannot name a file
+  # of this host.
   defp secret_file_site?(["sources", _id, "verify"]), do: true
   defp secret_file_site?(["sources", _id, "sinks", index]) when is_integer(index), do: true
   defp secret_file_site?(["lifecycle", "sinks", index]) when is_integer(index), do: true
+  defp secret_file_site?(["queue", "dlq", "overflow_sink"]), do: true
   defp secret_file_site?(_path), do: false
 
   # ── 3. env overrides ────────────────────────────────────────────────────────
@@ -433,7 +436,7 @@ defmodule AnkusaServer.Config do
         fleet_section(doc) ++
         quarantine_section(doc) ++
         audit_section(doc) ++
-        queue_section(doc) ++
+        queue_section(doc, egress) ++
         archive_section(doc) ++
         tenants_section(doc) ++
         batcher_section(doc) ++
@@ -1308,7 +1311,7 @@ defmodule AnkusaServer.Config do
   # ── queue (dlq, rocksdb) and archive ────────────────────────────────────────
 
   # Types only; the ranges are core's (`Ankusa.Config`).
-  defp queue_section(doc) do
+  defp queue_section(doc, egress) do
     queue = section!(doc, "queue", @queue_keys, [])
     dlq = section!(queue, "dlq", @dlq_keys, ["queue"])
 
@@ -1327,11 +1330,48 @@ defmodule AnkusaServer.Config do
             |> put_opt(
               :max_bytes_per_tenant,
               int_opt(dlq, "max_bytes_per_tenant", ["queue", "dlq"])
-            ),
+            )
+            |> put_opt(:overflow_sink, overflow_sink!(dlq["overflow_sink"], egress)),
           rocksdb: rocksdb_opts(queue)
         ]
         |> put_opt(:max_oldest_due_ms, int_opt(queue, "max_oldest_due_ms", ["queue"]))
     ]
+  end
+
+  # The DLQ's overflow sink (ADR 0009 §3): one sink of any type, read by the same
+  # walker as a source's. It belongs to no source, so like a lifecycle sink it
+  # takes no filter, no template and no ordering, and an HTTP one is held to the
+  # egress policy.
+  defp overflow_sink!(nil, _egress), do: nil
+
+  defp overflow_sink!(raw, egress) do
+    path = ["queue", "dlq", "overflow_sink"]
+    {module, opts} = sink = sink!(raw, path)
+    refuse_filter!(sink, path, "the overflow sink")
+    refuse_ordering!(sink, path)
+    reject_templates!([sink], path, "the overflow sink")
+
+    if module == Ankusa.Sink.Http,
+      do: check_sink_scheme!(opts[:url], egress, path ++ ["url"])
+
+    sink
+  end
+
+  # `ordered` and a lane `ordering_key` are core's source-level options (ADR
+  # 0004); the plain-string `ordering_key` is `google_pubsub`'s own key and stays.
+  defp refuse_ordering!({_module, opts}, path) do
+    key =
+      cond do
+        Keyword.has_key?(opts, :ordered) -> "ordered"
+        not (is_nil(opts[:ordering_key]) or is_binary(opts[:ordering_key])) -> "ordering_key"
+        true -> nil
+      end
+
+    if key do
+      raise ConfigError,
+        message:
+          "#{render_path(path ++ [key])}: the overflow sink belongs to no source and takes no ordering"
+    end
   end
 
   defp rocksdb_opts(queue) do
@@ -1491,7 +1531,7 @@ defmodule AnkusaServer.Config do
         lifecycle = section!(doc, "lifecycle", @lifecycle_keys, [])
         sinks = sinks!(lifecycle, ["lifecycle"])
         refuse_filters!(sinks, ["lifecycle"])
-        reject_lifecycle_templates!(sinks)
+        reject_templates!(sinks, ["lifecycle", "sinks"], "lifecycle sinks")
         check_sink_schemes!(sinks, egress, ["lifecycle"])
         [lifecycle: %{sinks: sinks}]
     end
@@ -1582,11 +1622,12 @@ defmodule AnkusaServer.Config do
       reraise ConfigError, [message: error.message], __STACKTRACE__
   end
 
-  # A lifecycle event has no source's hook to read a variable from.
-  defp reject_lifecycle_templates!(sinks) do
+  # A lifecycle event or a dead letter has no source's hook to read a variable
+  # from.
+  defp reject_templates!(sinks, path, what) do
     if Ankusa.Sink.Template.templated?(sinks) do
       raise ConfigError,
-        message: "lifecycle.sinks: templates are not supported on lifecycle sinks"
+        message: "#{render_path(path)}: templates are not supported on #{what}"
     end
   end
 
@@ -1614,19 +1655,23 @@ defmodule AnkusaServer.Config do
     end
   end
 
-  # A filter selects hooks by their content; a lifecycle event is not a hook, and
-  # nothing would read the option.
+  # A filter selects hooks by their content; a lifecycle event is not a hook, a
+  # dead letter is a hook already selected, and nothing would read the option.
   defp refuse_filters!(sinks, path) do
     sinks
     |> Enum.with_index()
-    |> Enum.each(fn {{_module, opts}, index} ->
-      if Keyword.has_key?(opts, :filter) do
-        raise ConfigError,
-          message:
-            "#{render_path(path ++ ["sinks", index, "filter"])}: " <>
-              "a filter selects hooks by their content and does not apply to lifecycle events"
-      end
+    |> Enum.each(fn {sink, index} ->
+      refuse_filter!(sink, path ++ ["sinks", index], "lifecycle events")
     end)
+  end
+
+  defp refuse_filter!({_module, opts}, path, what) do
+    if Keyword.has_key?(opts, :filter) do
+      raise ConfigError,
+        message:
+          "#{render_path(path ++ ["filter"])}: " <>
+            "a filter selects hooks by their content and does not apply to #{what}"
+    end
   end
 
   # `nil`, a preset name (`github`, `stripe`, …), or a map with exactly one of

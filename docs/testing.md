@@ -1479,7 +1479,10 @@ docker compose down -v
 is self-checking the same way: its `run.sh` plays a control plane against two
 nodes and one Redis, and exits non-zero unless every answer is the one ADR 0007
 gives (quota refusals and holds, the fleet's usage, a fleet release, a
-suspension, a reset, the five tenant lifecycle event types, the quota metric).
+suspension, a reset, the five tenant lifecycle event types, the quota metric)
+and ADR 0009 (a tenant's dead letters cut to its share, the rest at the
+overflow sink, `ankusa_dlq_overflow_total`, and the `archive` label on
+`/ready`).
 CI installs and typechecks its receiver (`mise run check:examples`); the stack
 is run by hand, on fresh volumes:
 

@@ -90,6 +90,17 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
   them on a node that archives nothing, and the node no longer stays
   `dlq_full` behind them. A transient or throttled failure, a timeout, or a
   refusal the full table cannot remember still stalls the pass.
+- **Alerts, runbook actions and panels for a tenant's DLQ share and the
+  overflow sink.** `deploy/monitoring/prometheus-rules.yaml` gains
+  `AnkusaDLQTenantFull` (warning: `ankusa_dlq_tenants_full` above 0 for 10
+  minutes) and `AnkusaDLQOverflowFailing` (warning: dead letters the overflow
+  sink failed to confirm, `ankusa_dlq_overflow_total{result="failed"}`, for 15
+  minutes), each with a `promtool` unit test. `docs/runbooks/dlq-growth.md`
+  covers both: a tenant at its share (find it, fix its destination and replay,
+  or configure `queue.dlq.overflow_sink`, and only then raise its share), a
+  failing overflow sink, and rows the sink refuses for good. The dashboard's
+  Delivery row gains "Tenants at their DLQ share" and "Dead letters leaving the
+  node" (evictions by reason, overflow publishes by result).
 - **An archive on the node's own disk with no retention says so.** A node
   with the `:storage` role whose `storage.blob_store` is `LocalFS` (the
   default) and whose `archive.retention_days` is `nil` (the default) keeps

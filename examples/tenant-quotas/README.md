@@ -4,18 +4,22 @@ A product that sells plans sets each customer's limit and period quota in
 Ankusa, and decides what happens past it: one plan's hooks are refused, another's
 are held until the customer upgrades. Here two Ankusa edge nodes count every
 tenant's quota once, in Redis, and share the plans and suspensions a control
-plane writes through either node. `run.sh` plays the control plane over real
+plane writes through either node. A tenant whose endpoint is gone fills only
+its own share of a node's dead-letter queue, and what the node evicts from it
+goes to an overflow sink first. `run.sh` plays the control plane over real
 HTTP and asserts every answer. The reference is
-[Quotas](../../docs/multi-tenancy.md#quotas) and
-[ADR 0007](../../docs/adr/0007-tenant-quotas-and-policy-quarantine.md).
+[Quotas](../../docs/multi-tenancy.md#quotas),
+[ADR 0007](../../docs/adr/0007-tenant-quotas-and-policy-quarantine.md) and,
+for the dead letters,
+[ADR 0009](../../docs/adr/0009-dlq-tenant-share-and-overflow-sink.md).
 
 ## What's here
 
 | File | What it is |
 | --- | --- |
 | `docker-compose.yml` | Redis (the fleet store), two Ankusa nodes built from this checkout, `ankusa-a` and `ankusa-b`, each with its own store, and the receiver |
-| `ankusa.yml` | The one config both nodes run: tenant URLs, quotas and overrides shared through Redis, a lifecycle sink, one `orders` source |
-| `receiver/` | TypeScript: a plain `node:http` server that verifies each delivery's signature with `receiveDelivery` and prints one line per hook and per lifecycle event |
+| `ankusa.yml` | The one config both nodes run: tenant URLs, quotas and overrides shared through Redis, a lifecycle sink, a tenant's share of the dead-letter queue and its overflow sink, one `orders` source |
+| `receiver/` | TypeScript: a plain `node:http` server that verifies each delivery's signature with `receiveDelivery` and prints one line per hook, per lifecycle event and per dead letter; it answers the tenant `dead-co`'s hooks `410 Gone` |
 | `run.sh` | The walk-through: every request and its answer, an `OK` line at the end, or a non-zero exit with the services' logs |
 
 ## The config
@@ -37,6 +41,11 @@ lifecycle:
   sinks:
     - {type: http, url: http://receiver:3000/lifecycle, secret: ${SINK_WHSEC}, allow_unsigned: false}
 
+queue:
+  dlq:
+    max_rows_per_tenant: 2       # a tenant's share of the node's dead-letter queue
+    overflow_sink: {type: http, url: http://receiver:3000/dead, secret: ${SINK_WHSEC}, allow_unsigned: false}
+
 sources:
   orders:
     verify: {type: none}
@@ -49,6 +58,13 @@ There is no plan object in Ankusa: the control plane writes each tenant's whole
 limit, quota included, with `PUT /v1/tenants/{tenant}/rate-limit`. The shared
 overrides need Redis 6.2 or later; `docker-compose.yml` pins the image
 `packages/ankusa_redis` tests against.
+
+A share of two dead rows is tiny on purpose (the default is 30 % of
+`queue.dlq.max_rows`): five dead letters are enough to see the cut. The
+[overflow sink](../../docs/delivery.md#the-overflow-sink) gets every row the
+reaper evicts on its own account, before it is evicted. There is no `storage`
+or `archive` section, so each node archives to its own disk and keeps every
+segment; its `/ready` says so.
 
 ## Run it
 
@@ -176,8 +192,49 @@ spent.
     ankusa_quota_exceeded_total{action="rejected",instance="default",tenant_id="free-co"} 3
     ```
 
+12. **A dead endpoint.** Five `dead-co` hooks to node A, all `201`. The
+    receiver answers each delivery `410 Gone`, which is permanent, so each hook
+    dies on its first attempt and node A holds five dead letters, three past
+    `dead-co`'s share of two. Within one pass of the DLQ reaper (every 10 s) it
+    publishes the three oldest to the overflow sink and evicts them:
+
+    ```
+    dead tenant=dead-co id=01a2a57a-3c1d-… sink=0 class=permanent attempts=1
+    ```
+
+    A dead letter is the hook's own body, signed like any delivery, with what
+    the delivery died with in five headers:
+
+    ```
+    x-ankusa-dead-sink: 0
+    x-ankusa-dead-error-class: permanent
+    x-ankusa-dead-reason: {:sink, Ankusa.Sink.Http, {:permanent, {:status, 410}}}
+    x-ankusa-dead-attempts: 1
+    x-ankusa-dead-lettered-at: 1766500000000
+    ```
+
+    `GET /v1/dlq?tenant=dead-co` on A answers `"total": 2`: the two newest
+    stay, replayable with a `kind: dlq` job. A tenant still over its share
+    after a pass, with nothing more the reaper may evict, is refused alone,
+    `503 dlq_tenant_full`; every other tenant keeps getting `201`.
+
+13. **The overflow sink's confirms** on node A's `/metrics`, summed over the
+    `result="published"` samples: 3.
+
+    ```
+    ankusa_dlq_overflow_total{instance="default",result="published",tenant_id="dead-co"} 3
+    ```
+
+14. **A label on `/ready`.** Node A archives to its own disk with no
+    `archive.retention_days`, so its archive only grows. `/ready` stays `200`
+    and says so:
+
+    ```
+    {"status":"ready","archive":"failing","instance":"default","store":"ok","reasons":{"archive":"no_retention"}}
+    ```
+
 The last line `run.sh` prints:
 
 ```
-OK: free-co 5 accepted, 3 refused; pro-co 5 accepted, 3 held and released; suspension 403 then lifted; quota reset; 5 lifecycle event types
+OK: free-co 5 accepted, 3 refused; pro-co 5 accepted, 3 held and released; suspension 403 then lifted; quota reset; 5 lifecycle event types; dead-co 3 dead letters overflowed, 2 kept
 ```
