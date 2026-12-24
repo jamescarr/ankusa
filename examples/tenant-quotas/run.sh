@@ -16,6 +16,9 @@
 #    9  tiny-co fills its one-hook share on node A
 #   10  the five lifecycle event types at the receiver
 #   11  ankusa_quota_exceeded_total on the nodes' /metrics
+#   12  dead-co's five dead letters cut to its share of two, three at the receiver's /dead
+#   13  ankusa_dlq_overflow_total on node A's /metrics
+#   14  node A's /ready names its local archive with no retention
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -138,6 +141,12 @@ until_receiver() {
 
 at_least() { [ "$(count_hooks "$1")" -ge "$2" ] && [ "$(count_replayed "$1")" -ge "$3" ]; }
 seen_event() { receiver_log | grep -qx "event type=$1"; }
+
+# The distinct ids of the hooks the receiver answered 410 (`gone`), and of the
+# dead letters it got on /dead (`dead`), for a tenant.
+line_ids() { receiver_log | awk -v kind="$1" -v tenant="tenant=$2" '$1 == kind && $2 == tenant {print $3}' | sort -u; }
+count_ids() { line_ids "$1" "$2" | grep -c . || true; }
+at_least_ids() { [ "$(count_ids "$1" "$2")" -ge "$3" ]; }
 
 FREE='{"rate":50,"burst":100,"quota":{"period":"day","hooks":5}}'
 PRO='{"rate":50,"burst":100,"quota":{"period":"day","hooks":5,"on_exceed":"quarantine"},"hold":{"max_hooks":100}}'
@@ -279,5 +288,45 @@ total() {
 # while the suspension reaches node A.
 [ "$(total rejected free-co)" -ge 4 ] || fail "expected at least 4 free-co refusals counted, got $(total rejected free-co)"
 
+step "12. dead-co's endpoint is gone: five dead letters, two kept on node A, three at the receiver's /dead"
+accepted=""
+for i in 1 2 3 4 5; do
+  expect_hook A dead-co 201 '.status == "accepted"'
+  accepted+="id=$(printf '%s' "$BODY" | jq -r '.id')"$'\n'
+  [ "$i" = 5 ] || sleep 0.2
+done
+until_receiver "five dead-co hooks answered 410" at_least_ids gone dead-co 5
+# The reaper passes every 10 s; its first pass after the five died publishes
+# the three oldest to the overflow sink and evicts them.
+until_receiver "three dead-co dead letters" at_least_ids dead dead-co 3
+sleep 2   # a fourth dead letter, which should not come, had time to show up
+receiver_log | grep '^gone tenant=dead-co '
+receiver_log | grep '^dead tenant=dead-co '
+[ "$(count_ids gone dead-co)" = 5 ] || fail "expected 5 dead-co hooks answered 410, got $(count_ids gone dead-co)"
+[ "$(count_ids dead dead-co)" = 3 ] || fail "expected 3 dead-co dead letters at the receiver, got $(count_ids dead dead-co)"
+if receiver_log | grep '^dead tenant=dead-co ' | grep -qv ' sink=0 class=permanent attempts=1$'; then
+  fail "a dead-co dead letter did not die at sink 0, permanent, on its first attempt"
+fi
+until_admin "$WAIT_SECONDS" A '/v1/dlq?tenant=dead-co' '.total == 2'
+kept=$(printf '%s' "$BODY" | jq -r '.entries[] | "id=\(.id)"' | sort -u)
+overflowed=$(line_ids dead dead-co)
+# Every one of the five accepted hooks is either kept or overflowed, never both.
+[ "$(printf '%s\n%s\n' "$kept" "$overflowed" | sort)" = "$(printf '%s' "$accepted" | sort)" ] \
+  || fail "the kept ($kept) and overflowed ($overflowed) dead letters are not the five accepted hooks"
+
+step "13. The overflow sink's confirms on node A's /metrics"
+echo "$ curl -s $ADMIN_A/metrics | grep 'ankusa_dlq_overflow_total{'"
+lines=$(curl -sS "$ADMIN_A/metrics" | grep 'ankusa_dlq_overflow_total{' || true)
+printf '%s\n' "$lines"
+published=$(printf '%s' "$lines" | awk '/result="published"/ {sum += $NF} END {print sum + 0}')
+[ "$published" = 3 ] || fail "expected 3 dead letters published to the overflow sink, got $published"
+
+step "14. Node A's /ready: ready, and its archive has no retention"
+out=$(curl -sS -w '\n%{http_code}' "$INGEST_A/ready") || fail "GET /ready on A did not connect"
+BODY=$(printf '%s' "$out" | sed '$d')
+STATUS=$(printf '%s' "$out" | tail -n 1)
+echo "A: GET /ready -> $STATUS $BODY"
+expect 200 '.status == "ready" and .archive == "failing" and .reasons == {"archive": "no_retention"}'
+
 echo
-echo "OK: free-co 5 accepted, 3 refused; pro-co 5 accepted, 3 held and released; suspension 403 then lifted; quota reset; 5 lifecycle event types"
+echo "OK: free-co 5 accepted, 3 refused; pro-co 5 accepted, 3 held and released; suspension 403 then lifted; quota reset; 5 lifecycle event types; dead-co 3 dead letters overflowed, 2 kept"
