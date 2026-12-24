@@ -62,7 +62,7 @@ config =
     intake: %{
       type: :kafka,
       node_id: "ankusa-a",
-      kafka: [brokers: ["kafka-1:9092", "kafka-2:9092", "kafka-3:9092"]]
+      options: [brokers: ["kafka-1:9092", "kafka-2:9092", "kafka-3:9092"]]
     },
     backup: %{
       enabled: true,

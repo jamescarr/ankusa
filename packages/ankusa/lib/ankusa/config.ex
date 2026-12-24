@@ -123,8 +123,8 @@ defmodule Ankusa.Config do
               # a delivery attempt (the sink call, plus the fallback claim check-in
               # when a pack failed) that has not returned after this is killed and
               # counts as a failed attempt. Keep it above every sink's own timeout
-              # (http `timeout_ms` 5 s, nats/redis `publish_timeout_ms` 5 s, kafka
-              # produce 5 s, the rabbitmq connection call 15 s).
+              # (every sink's `timeout_ms`, 5 s by default, and the rabbitmq
+              # connection call, 15 s).
               attempt_timeout_ms: 30_000,
               # per-sink isolation, keyed by {tenant_id, source_id, sink index, sink
               # module}: at most sink_concurrency attempts of one sink of one

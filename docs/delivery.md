@@ -854,7 +854,7 @@ flows straight into the source's `Ankusa.RetryPolicy`:
 | `:ok` | Confirmed and not returned: at least one queue accepted it. |
 | `{:error, {:unroutable, routing_key}}` | The exchange routed it to no queue. |
 | `{:error, :nacked}` | The broker refused it, e.g. a queue's `reject-publish` overflow. |
-| `{:error, :confirm_timeout}` | No confirm within `:confirm_timeout_ms` (milliseconds, default 5000). |
+| `{:error, :confirm_timeout}` | No confirm within `:timeout_ms` (milliseconds, default 5000). |
 | `{:error, :busy}` | `:max_inflight` publishes already await confirms on this connection; nothing was sent. |
 | `{:error, :expired}` | The caller's deadline passed while the publish waited in the connection's mailbox; it was never sent, so an abandoned call is never published behind the caller's back. |
 | `{:error, {:channel_closed, reason}}` | The broker closed the channel before the confirm (a publish to a deleted exchange is a `404`). The channel is reopened at once on the same connection, re-declaring the exchange. |
