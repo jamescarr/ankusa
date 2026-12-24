@@ -1694,9 +1694,9 @@ defmodule AnkusaServer.ConfigTest do
              verify_topic: false
            } = config.intake
 
-    assert config.intake.kafka[:brokers] == ["kafka-1:9092", "kafka-2:9092"]
-    assert config.intake.kafka[:ssl] == true
-    assert {:scram_sha_512, "ankusa", "kafka-leak"} = config.intake.kafka[:sasl]
+    assert config.intake.options[:brokers] == ["kafka-1:9092", "kafka-2:9092"]
+    assert config.intake.options[:ssl] == true
+    assert {:scram_sha_512, "ankusa", "kafka-leak"} = config.intake.options[:sasl]
     assert Ankusa.Intake.topic(config) == "ankusa.intake.eu"
   end
 

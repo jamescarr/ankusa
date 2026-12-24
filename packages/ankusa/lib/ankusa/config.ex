@@ -552,9 +552,10 @@ defmodule Ankusa.Config do
             # acked hook is also confirmed in a replicated broker log. Read only
             # under `wal: :dual`, where `type` and `node_id` are required;
             # `node_id` is the node's stable identity, the same on a replacement.
-            # `type` is `:kafka`, `:jetstream` or `:memory` (the test double). `topic`
-            # defaults to `ankusa.intake.<fleet>`. `kafka`/`jetstream`/`memory`
-            # are the adapter's own options (a keyword list), passed through.
+            # `type` names a declared intake adapter (`Ankusa.Intake.adapters/0`:
+            # `:kafka` from `ankusa_kafka`, `:memory` the test double). `topic`
+            # defaults to `ankusa.intake.<fleet>`. `options` is the adapter's own
+            # options (a keyword list), passed through whole.
             # `publish_timeout_ms` is the one attempt's deadline; a record the
             # reconciler has not completed within `reconcile_deadline_ms` is stuck
             # and releases its fleet dedupe claim. The pending set is bounded by
@@ -565,9 +566,7 @@ defmodule Ankusa.Config do
               node_id: nil,
               fleet: "default",
               topic: nil,
-              kafka: [],
-              jetstream: [],
-              memory: [],
+              options: [],
               publish_timeout_ms: 2_000,
               reconcile_deadline_ms: 20_000,
               breaker_failures: 3,
@@ -1287,8 +1286,8 @@ defmodule Ankusa.Config do
       config,
       [:intake, :type],
       "intake.type",
-      "nil, :kafka, :jetstream or :memory",
-      &(&1 in [nil, :kafka, :jetstream, :memory])
+      "nil or an atom naming an intake adapter",
+      &is_atom/1
     )
 
     check!(
@@ -1323,7 +1322,7 @@ defmodule Ankusa.Config do
     intake = config.intake
 
     if intake.type == nil,
-      do: raise(ArgumentError, "wal: :dual needs intake.type (:kafka or :jetstream)")
+      do: raise(ArgumentError, "wal: :dual needs intake.type (an intake adapter, e.g. :kafka)")
 
     if intake.node_id == nil,
       do: raise(ArgumentError, "wal: :dual needs intake.node_id, stable across a replacement")
@@ -1494,18 +1493,19 @@ defmodule Ankusa.Config do
     %{acc | dispatch: %{merged | tenants: merge_tenants(acc.dispatch.tenants, merged.tenants)}}
   end
 
-  # `intake.pending` is one level down, and the adapter blocks are the
-  # adapter's own vocabulary: a keyword list, taken whole.
+  # `intake.pending` is one level down, and `intake.options` is the adapter's
+  # own vocabulary: a keyword list, taken whole.
   defp put_section(acc, :intake, v) do
     incoming = section_map(v, "intake")
     {pending, incoming} = Map.pop(incoming, :pending)
+    {options, incoming} = Map.pop(incoming, :options)
 
-    {adapters, incoming} = Map.split(incoming, [:kafka, :jetstream, :memory])
+    merged = merge_known!(acc.intake, incoming, "intake")
 
-    adapters =
-      Map.new(adapters, fn {k, opts} -> {k, adapter_opts(opts, "intake.#{k}")} end)
-
-    merged = acc.intake |> then(&merge_known!(&1, incoming, "intake")) |> Map.merge(adapters)
+    merged =
+      if options == nil,
+        do: merged,
+        else: %{merged | options: adapter_opts(options, "intake.options")}
 
     pending =
       if pending == nil,

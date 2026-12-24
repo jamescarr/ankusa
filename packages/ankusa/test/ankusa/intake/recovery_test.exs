@@ -25,7 +25,7 @@ defmodule Ankusa.Intake.RecoveryTest do
   end
 
   defp log_config(path, overrides \\ []),
-    do: dual_config([intake: %{memory: [path: path], offset_flush_ms: 100}] ++ overrides)
+    do: dual_config([intake: %{options: [path: path], offset_flush_ms: 100}] ++ overrides)
 
   defp start(config) do
     ExUnit.Callbacks.start_supervised!({Ankusa.Instance, config})

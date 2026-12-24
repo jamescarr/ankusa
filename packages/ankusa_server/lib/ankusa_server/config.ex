@@ -821,7 +821,7 @@ defmodule AnkusaServer.Config do
           |> put_map(:node_id, string_opt(intake, "node_id", path))
           |> put_map(:fleet, string_opt(intake, "fleet", path))
           |> put_map(:topic, string_opt(intake, "topic", path))
-          |> put_map(:kafka, intake_kafka(intake, path))
+          |> put_map(:options, intake_kafka(intake, path))
           |> put_map(:publish_timeout_ms, int_opt(intake, "publish_timeout_ms", path))
           |> put_map(:reconcile_deadline_ms, int_opt(intake, "reconcile_deadline_ms", path))
           |> put_map(:breaker_failures, int_opt(intake, "breaker_failures", path))

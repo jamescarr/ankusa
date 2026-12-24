@@ -51,6 +51,8 @@ defmodule AnkusaKafka.MixProject do
   def application do
     [
       extra_applications: [:logger],
+      # The intake adapters this application ships (`Ankusa.Intake.adapters/0`).
+      env: [ankusa_intake_adapters: [kafka: Ankusa.Intake.Kafka]],
       mod: {Ankusa.Sink.Kafka.Application, []}
     ]
   end

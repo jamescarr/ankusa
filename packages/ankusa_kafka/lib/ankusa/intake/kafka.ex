@@ -57,7 +57,7 @@ defmodule Ankusa.Intake.Kafka do
   `retention.ms` at least twice `backup.max_age_ms` (or infinite) and
   `max.message.bytes` at least `intake.max_record_bytes`.
 
-  ## Options (`intake.kafka`)
+  ## Options (`intake.options`)
 
     * `:brokers` — required, `"host:port"` strings
     * `:ssl`, `:sasl` — as `Ankusa.Sink.Kafka`
@@ -548,12 +548,12 @@ defmodule Ankusa.Intake.Kafka do
 
   defp build_settings(instance) do
     config = Ankusa.config(instance)
-    opts = config.intake.kafka
+    opts = config.intake.options
 
     brokers =
       case Keyword.get(opts, :brokers) do
         [_ | _] = brokers -> brokers
-        _ -> raise ArgumentError, "intake.kafka.brokers is required for intake.type: :kafka"
+        _ -> raise ArgumentError, "intake.options: brokers is required for intake.type: :kafka"
       end
 
     %{

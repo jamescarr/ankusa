@@ -258,7 +258,7 @@ defmodule Ankusa.Intake.KafkaTest do
               node_id: node_id,
               topic: topic,
               publish_timeout_ms: @publish_timeout_ms,
-              kafka: [brokers: @brokers, health_interval_ms: 200]
+              options: [brokers: @brokers, health_interval_ms: 200]
             },
             intake
           ),
@@ -766,7 +766,7 @@ defmodule Ankusa.Intake.KafkaTest do
       assert {:error, {:intake_topic, :not_found}} = Kafka.verify(instance)
 
       configure(instance, "ankusa.intake.test.missing", "node-a", %{
-        kafka: [brokers: ["127.0.0.1:1"]]
+        options: [brokers: ["127.0.0.1:1"]]
       })
 
       restart_adapter_without_client(instance)
