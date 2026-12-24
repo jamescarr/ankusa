@@ -145,6 +145,9 @@ An unresolvable URL shape returns `:error`, which the router turns into a
   dlq_tenant_full` with `Retry-After: 60`. Every other tenant keeps getting
   `201`; `503 dlq_full`, which answers everyone, means the node's own ceilings
   ([delivery](delivery.md#retention-and-the-dlq-ceilings)).
+  [`examples/tenant-quotas/`](https://github.com/jamescarr/ankusa/tree/main/examples/tenant-quotas/)
+  shows a tenant's dead letters cut to a share of two, the rest published to
+  the [overflow sink](delivery.md#the-overflow-sink) first.
 
 Resolution order for a given request: `route.tenant_id` (if the resolver set
 one) wins; otherwise `source.tenant_id` (if the source's config set one);

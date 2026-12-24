@@ -60,7 +60,8 @@ services:
       - ankusa-b-data:/var/lib/ankusa
 
   # Verifies every delivery's signature with the sinks' secret, and prints one
-  # line per hook and per lifecycle event.
+  # line per hook, per lifecycle event and per dead letter. It answers the
+  # tenant dead-co's hooks 410 Gone.
   receiver:
     build:
       context: ../..
