@@ -1,0 +1,3 @@
+[check:links] $ ~/orca/workspaces/ankusa/mantaray.plan-loop/i-388/.mise/tasks/check/links
+no relative links escaping README.md/docs/
+rc=0

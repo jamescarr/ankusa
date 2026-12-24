@@ -1,0 +1,10 @@
+[check:monitoring] $ ~/orca/workspaces/ankusa/mantaray.plan-loop/i-388/.mise/tasks/check/monitoring
+Checking deploy/monitoring/prometheus-rules.yaml
+  SUCCESS: 31 rules found
+
+  SUCCESS
+
+dashboard: OK (43 panels)
+alerts: 31, SLO rows covered: 8
+rules: OK runbooks: OK
+rc=0
