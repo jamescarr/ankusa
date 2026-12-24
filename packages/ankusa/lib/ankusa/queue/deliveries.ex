@@ -1215,14 +1215,14 @@ defmodule Ankusa.Queue.Deliveries do
     {lo, hi} = Keys.range(<<?X, ord::32>>)
     lower = if after_key, do: after_key <> <<0>>, else: lo
 
+    page = fn key, _value, {n, acc, _last} ->
+      {^ord, at, seq, sink} = Keys.decode_dead_by_tenant(key)
+      acc = [{Keys.dead(at, seq, sink), seq, sink} | acc]
+      if n + 1 >= limit, do: {:halt, {n + 1, acc, key}}, else: {:cont, {n + 1, acc, key}}
+    end
+
     with {:ok, {n, rows, last}} <-
-           Store.fold(instance, :dead_by_tenant, {lower, hi}, {0, [], nil}, fn key,
-                                                                               _value,
-                                                                               {n, acc, _last} ->
-             {^ord, at, seq, sink} = Keys.decode_dead_by_tenant(key)
-             acc = [{Keys.dead(at, seq, sink), seq, sink} | acc]
-             if n + 1 >= limit, do: {:halt, {n + 1, acc, key}}, else: {:cont, {n + 1, acc, key}}
-           end),
+           Store.fold(instance, :dead_by_tenant, {lower, hi}, {0, [], nil}, page),
          {:ok, candidates} <- candidates_of(instance, ord, Enum.reverse(rows)) do
       {:ok, candidates, last, n < limit}
     end
