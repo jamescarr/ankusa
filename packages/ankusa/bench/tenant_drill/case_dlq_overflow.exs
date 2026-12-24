@@ -14,8 +14,10 @@
 #     nothing, `ankusa_dlq_overflow_total{result="failed"}` is above 0 and
 #     `noisy`'s next hook is `503 dlq_tenant_full`;
 #   * with one that answers `{:error, {:permanent, :unauthorized}}` for every
-#     row and twenty rows over the share: a pass makes eight attempts, evicts
-#     nothing, is `stalled`, and `next_delay/1` is 10 000 ms;
+#     row and twenty rows over the share: a pass offers each of the twenty-two
+#     rows once, evicts nothing, is not `stalled` (every refusal is remembered,
+#     so none of them is offered again for an hour), and `next_delay/1` is
+#     10 000 ms;
 #   * with `retention_days: 1` and the recording sink: twelve rows three days
 #     old, two for each of six tenants (all within their share), and `noisy`'s
 #     five rows; one `reap(chunk: 2, max_chunks: 4)` publishes and evicts
@@ -131,7 +133,7 @@ fn ->
   # rewritten with the older time, in one synced batch.
   age = fn config, tenant ->
     {:ok, ord} = Tenants.ord(config.instance, tenant)
-    {:ok, candidates} = Deliveries.dead_candidates_of(config.instance, ord, 1_000)
+    {:ok, candidates, _last, true} = Deliveries.dead_candidates_of(config.instance, ord, 1_000)
     shift = 3 * 86_400_000
 
     ops =
@@ -284,11 +286,11 @@ fn ->
      "ankusa_dlq_overflow_total{result=failed} is #{inspect(down_failed)}"},
     {down_next == 503 and is_map(down_body) and down_body["error"] == "dlq_tenant_full",
      "with the overflow sink down noisy's next hook answered #{down_next} #{inspect(down_body)}"},
-    {unauthorized_calls == 8,
-     "a sink refusing every row was offered #{unauthorized_calls} attempts, not 8"},
-    {unauthorized_result.evicted == 0 and unauthorized_result.stalled,
+    {unauthorized_calls == 22,
+     "a sink refusing every row was offered #{unauthorized_calls} attempts, not 22"},
+    {unauthorized_result.evicted == 0 and not unauthorized_result.stalled,
      "the refused pass answered #{inspect(unauthorized_result)}"},
-    {unauthorized_next_ms == 10_000, "the stalled pass's next_delay is #{unauthorized_next_ms}"},
+    {unauthorized_next_ms == 10_000, "the refused pass's next_delay is #{unauthorized_next_ms}"},
     {aged_before == 12, "the aged backlog holds #{aged_before} rows, not 12"},
     {aged_order == "noisy_first",
      "the aged pass published #{inspect(aged_sent)}; noisy's oldest are #{inspect(noisy_oldest)}"},

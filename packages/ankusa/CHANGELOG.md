@@ -44,7 +44,7 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
   examines the tenants it refused before and the next 1 000 with dead rows,
   from a cursor over the per-tenant index. `DlqReaper.reap/2` takes `chunk` and
   `max_chunks` for a test or a drill and its result gains `tenants_full`;
-  `Deliveries.dead_ords/3` and `dead_candidates_of/3` read the per-tenant
+  `Deliveries.dead_ords/3` and `dead_candidates_of/4` read the per-tenant
   index. Each share must be at most the node's ceiling of its kind, or the
   config does not load. `ingest.v1.yaml` lists `dlq_full` and
   `dlq_tenant_full`; the drill case `bench/tenant_drill/case_dlq_share.exs`
@@ -76,7 +76,8 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
   pass (`reap/2`'s new `publish_ms`). A row the sink confirmed may now be
   evicted even when its hook is not archived, so a node without the `:storage`
   role can drain its DLQ; any other row falls back to the archived test. A
-  round with no confirm ends the pass's publishing (`stalled: true` in
+  round with no confirm and a failure that is not a remembered refusal (below)
+  ends the pass's publishing (`stalled: true` in
   `reap/2`'s result, which also gains `published`; `next_delay/1` then waits
   10 s), and a row refused for good is not offered again for an hour (an ETS
   table the reaper owns, at most 10 000 rows; `DlqReaper.overflow_refused/1`,
@@ -94,6 +95,16 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
   a {module, opts} sink, got …` (the opts are never printed). Elixir config
   only: the YAML key comes with the image's loader. The drill case
   `bench/tenant_drill/case_dlq_overflow.exs` proves it. No store format change.
+  A round whose failures are all refusals for good that the table remembered
+  does not stall the pass: the next round goes on, a chunk that may evict
+  fewer rows than it wants tries the rows behind them, and the shares step
+  reads past a tenant's chunk that evicted nothing while the sink may still be
+  offered rows (`Deliveries.dead_candidates_of/4` takes a start-after key and
+  answers `{:ok, candidates, last_key, exhausted?}`). A tenant whose oldest
+  rows the sink refuses for good is no longer stuck `dlq_tenant_full` behind
+  them on a node that archives nothing, and the node no longer stays
+  `dlq_full` behind them. A transient or throttled failure, a timeout, or a
+  refusal the full table cannot remember still stalls the pass.
 - **A warning when the overflow sink confirms nothing.** A pass whose round of
   overflow publishes confirmed nothing (the pass that reports `stalled: true`)
   logs one warning, `[ankusa] dlq overflow sink <module> confirmed no dead
