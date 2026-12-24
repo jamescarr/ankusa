@@ -7,6 +7,20 @@ own ([`docs/releasing.md`](../../docs/releasing.md)).
 
 ## [Unreleased]
 
+### Changed
+
+- **`config_version: 3`: one name for the options the sinks share.** `timeout_ms`
+  (the delivery deadline), `max_message_bytes` and `tls`: `kafka` `max_record_bytes`
+  and `ssl` become `max_message_bytes` and `tls`, `nats` and `redis`
+  `publish_timeout_ms` becomes `timeout_ms`, `intake.kafka.ssl` becomes `tls`;
+  `kafka` and `rabbitmq` sinks also take `timeout_ms`. A file of version 1 or 2
+  keeps loading (the old names are renamed on load), a source spec in the store
+  or sent to the API too; a version-3 file with an old name fails with `unknown
+  key`. `config-examples/` are at version 3.
+- Every sink's own option check (`Ankusa.Sink.validate_opts!/1`) runs at load, so
+  a renamed option or an out-of-range value names its sink path instead of
+  surfacing at the first delivery.
+
 ### Added
 
 - `queue.dlq.max_rows_per_tenant` and `queue.dlq.max_bytes_per_tenant`

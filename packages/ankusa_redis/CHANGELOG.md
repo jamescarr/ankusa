@@ -6,6 +6,11 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** the `publish_timeout_ms` option is now `timeout_ms`, the name
+  every sink uses. The old name is refused at boot (`was renamed`), not ignored.
+
 ### Added
 
 - **`Ankusa.RateLimiter.Store.Redis` keeps a fleet's overrides and

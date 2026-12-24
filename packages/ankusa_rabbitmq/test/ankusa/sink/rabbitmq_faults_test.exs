@@ -123,7 +123,7 @@ defmodule Ankusa.Sink.RabbitMQFaultsTest do
 
   test "a broker killed with max_inflight publishes awaiting their confirms answers every one, and :ok only for what it kept",
        %{instance: inst, exchange: exchange, queue: queue} do
-    opts = opts(exchange, max_inflight: 4, confirm_timeout_ms: 60_000, retry_ms: 200)
+    opts = opts(exchange, max_inflight: 4, timeout_ms: 60_000, retry_ms: 200)
     warm = envelope()
     assert :ok = deliver_when_connected(warm, ctx(inst), opts)
     conn = connection(inst, exchange)
@@ -178,9 +178,9 @@ defmodule Ankusa.Sink.RabbitMQFaultsTest do
     assert MapSet.subset?(MapSet.new(kept), MapSet.new(ids(queue)))
   end
 
-  test "a confirm that outlasts confirm_timeout_ms is an error, and the message is still the broker's",
+  test "a confirm that outlasts timeout_ms is an error, and the message is still the broker's",
        %{instance: inst, exchange: exchange, queue: queue} do
-    opts = opts(exchange, confirm_timeout_ms: 300)
+    opts = opts(exchange, timeout_ms: 300)
     assert :ok = deliver_when_connected(envelope(), ctx(inst), opts)
     assert length(drain(queue)) == 1
 

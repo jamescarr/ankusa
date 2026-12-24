@@ -27,7 +27,7 @@ defmodule AnkusaGatewayServer.DocumentTest do
 
     File.cd!(dir, fn ->
       assert Config.load!(env: %{}).gateway.port == 4321
-      assert Config.load!(env: %{}).doc["config_version"] == 2
+      assert Config.load!(env: %{}).doc["config_version"] == 3
     end)
   end
 

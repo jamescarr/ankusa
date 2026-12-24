@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** the `publish_timeout_ms` option is now `timeout_ms`, the name
+  every sink uses. The old name is refused at boot (`was renamed`), not ignored.
+
 ## [0.8.0] - 2026-12-04
 
 ### Changed

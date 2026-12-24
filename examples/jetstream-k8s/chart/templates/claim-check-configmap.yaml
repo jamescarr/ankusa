@@ -10,7 +10,7 @@ metadata:
     {{- include "demo.labels" "claim-check" | nindent 4 }}
 data:
   gateway.yml: |
-    config_version: 2
+    config_version: 3
     node:
       data_dir: /var/lib/ankusa
     log:

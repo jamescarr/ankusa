@@ -102,7 +102,7 @@ defmodule Ankusa.Sink.NATSFaultsTest do
 
   test "a server killed mid-publish fails the delivery retryably, and the retry stores the message once",
        %{instance: inst, stream: stream, subject: subject} do
-    opts = opts(subject, publish_timeout_ms: 15_000)
+    opts = opts(subject, timeout_ms: 15_000)
     deliver_until_ok!(envelope(), ctx(inst), opts)
     assert stored(stream) == 1
 
@@ -125,9 +125,9 @@ defmodule Ankusa.Sink.NATSFaultsTest do
     assert stored?(stream, 2)
   end
 
-  test "publish_timeout_ms expiring mid-flight is an error, and the retry is collapsed by Nats-Msg-Id",
+  test "timeout_ms expiring mid-flight is an error, and the retry is collapsed by Nats-Msg-Id",
        %{instance: inst, stream: stream, subject: subject} do
-    opts = opts(subject, publish_timeout_ms: 500)
+    opts = opts(subject, timeout_ms: 500)
     deliver_until_ok!(envelope(), ctx(inst), opts)
     assert stored(stream) == 1
 
@@ -146,7 +146,7 @@ defmodule Ankusa.Sink.NATSFaultsTest do
 
   test "a JetStream ack lost with the connection is an error, and the retry is collapsed by Nats-Msg-Id",
        %{instance: inst, stream: stream, subject: subject} do
-    opts = opts(subject, publish_timeout_ms: 2_000)
+    opts = opts(subject, timeout_ms: 2_000)
     deliver_until_ok!(envelope(), ctx(inst), opts)
     assert stored(stream) == 1
 

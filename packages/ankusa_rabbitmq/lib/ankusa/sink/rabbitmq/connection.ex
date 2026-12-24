@@ -9,7 +9,7 @@ defmodule Ankusa.Sink.RabbitMQ.Connection do
   the exchange accepted the message. A message the exchange routes to no queue
   is `{:error, {:unroutable, routing_key}}`, one the broker refuses (a queue's
   `reject-publish` overflow) is `{:error, :nacked}`, and no confirm within
-  `:confirm_timeout_ms` milliseconds is `{:error, :confirm_timeout}`.
+  `:timeout_ms` milliseconds is `{:error, :confirm_timeout}`.
 
   ## Confirms are asynchronous
 
@@ -120,7 +120,7 @@ defmodule Ankusa.Sink.RabbitMQ.Connection do
       exchange: Keyword.fetch!(opts, :exchange),
       exchange_type: Keyword.get(opts, :exchange_type, :topic),
       retry_ms: Keyword.get(opts, :retry_ms, @default_retry_ms),
-      confirm_timeout_ms: Keyword.get(opts, :confirm_timeout_ms, @default_confirm_timeout_ms),
+      confirm_timeout_ms: Keyword.get(opts, :timeout_ms, @default_confirm_timeout_ms),
       max_inflight: Keyword.get(opts, :max_inflight, @default_max_inflight),
       conn: nil,
       conn_ref: nil,

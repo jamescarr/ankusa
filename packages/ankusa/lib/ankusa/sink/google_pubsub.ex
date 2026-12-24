@@ -239,8 +239,15 @@ defmodule Ankusa.Sink.GooglePubSub do
   its `batch_*` options are in range (see "opts"). The image's config loader
   calls it, so a bad value fails at load instead of at the first delivery.
   """
+  @impl Ankusa.Sink
   @spec validate_opts!(keyword()) :: :ok
   def validate_opts!(opts), do: Batcher.validate_opts!(Codec, opts)
+
+  @impl Ankusa.Sink
+  def template_keys, do: [:ordering_key]
+
+  @impl Ankusa.Sink
+  def own_ordering_key?, do: true
 
   @doc """
   The `{:error, reason}` for a Pub/Sub error `google_status` that answered a whole

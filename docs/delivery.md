@@ -648,7 +648,7 @@ each drop is counted as `ankusa_sink_headers_dropped_total{reason="count" |
 message is therefore `inline_max_bytes × 4/3` (base64) plus about 1 KiB of
 envelope plus at most `forward_headers_max_bytes`; the default 64 KiB is about
 106 KiB. Before publishing, every queue sink checks the message against its
-limit (`max_message_bytes`; `max_record_bytes` for Kafka): an inline message
+limit (`max_message_bytes`): an inline message
 over it is checked in and sent as a claim instead, and a body that is over it
 by itself (`inline_max_bytes` at least its size) is dead-lettered at once as
 `{:permanent, {:message_too_large, size, max}}`, with no broker call.
@@ -854,7 +854,7 @@ flows straight into the source's `Ankusa.RetryPolicy`:
 | `:ok` | Confirmed and not returned: at least one queue accepted it. |
 | `{:error, {:unroutable, routing_key}}` | The exchange routed it to no queue. |
 | `{:error, :nacked}` | The broker refused it, e.g. a queue's `reject-publish` overflow. |
-| `{:error, :confirm_timeout}` | No confirm within `:confirm_timeout_ms` (milliseconds, default 5000). |
+| `{:error, :confirm_timeout}` | No confirm within `:timeout_ms` (milliseconds, default 5000). |
 | `{:error, :busy}` | `:max_inflight` publishes already await confirms on this connection; nothing was sent. |
 | `{:error, :expired}` | The caller's deadline passed while the publish waited in the connection's mailbox; it was never sent, so an abandoned call is never published behind the caller's back. |
 | `{:error, {:channel_closed, reason}}` | The broker closed the channel before the confirm (a publish to a deleted exchange is a `404`). The channel is reopened at once on the same connection, re-declaring the exchange. |
@@ -905,7 +905,7 @@ every topic it can render must already exist.
 
 **`deliver/3` returns `:ok` only once every in-sync replica has the record**
 (`required_acks: -1`, then a synchronous wait bounded by
-`:produce_timeout_ms`, default 5s), the Kafka equivalent of RabbitMQ's
+`:timeout_ms`, default 5s), the Kafka equivalent of RabbitMQ's
 publisher confirms. brod's producer is not idempotent, and a produce that
 timed out cannot be cancelled, so it may still land and its retry duplicate
 it. Delivery is at-least-once anyway, and consumers dedupe on the
@@ -913,12 +913,12 @@ it. Delivery is at-least-once anyway, and consumers dedupe on the
 
 **A record the broker will never take is dead-lettered at once**
 (`{:permanent, reason}`): one whose value plus key exceeds
-`:max_record_bytes` (default 1,000,000, just under the broker's 1 MiB
+`:max_message_bytes` (default 1,000,000, just under the broker's 1 MiB
 `message.max.bytes`; raise it with the topic's `max.message.bytes`) is refused
 before it is produced, and a broker `message_too_large`, `invalid_message` or
 `invalid_record` is permanent too. Retrying any of them for days would only
 fill the log. A raised `:inline_max_bytes` does not make that a trap: an inline
-message whose base64 would pass `:max_record_bytes` is checked in and sent as a
+message whose base64 would pass `:max_message_bytes` is checked in and sent as a
 claim, and only a body that is over the limit by itself is refused.
 
 **Client lifecycle**: one brod client per `(instance, :client)`, started on
@@ -944,7 +944,7 @@ sinks: [
    subject: "ankusa.events",                     # or a 1-arity fun: &"ankusa.#{&1.source_id}"
    inline_max_bytes: 65_536,                     # above this the message carries a claim reference
    auth: [username: "ankusa", password: "..."],  # or token:, or nkey_seed: + jwt:
-   publish_timeout_ms: 5_000}
+   timeout_ms: 5_000}
 ]
 ```
 
@@ -965,7 +965,7 @@ nats stream add ANKUSA --subjects="ankusa.>"
 **`deliver/3` returns `:ok` only once the stream has it.** The publish is a
 NATS request with a reply inbox, and the reply is JetStream's own publish
 acknowledgement, `{"stream":"ANKUSA","seq":42}`, awaited up to
-`:publish_timeout_ms` (default 5s). A timeout, a rejected message
+`:timeout_ms` (default 5s). A timeout, a rejected message
 (`{"error":{"code":400,"description":"message size exceeds maximum allowed"}}`),
 a permission violation, or no answering stream all come back as
 `{:error, reason}`. Note that an error ack carries `"seq": 0` *and* an
@@ -1026,7 +1026,7 @@ sinks: [
    url: "redis://:password@localhost:6379/0",  # rediss:// for TLS
    channel: "ankusa.events",                   # or a 1-arity fun: &"ankusa.#{&1.source_id}"
    inline_max_bytes: 65_536,                   # above this the message carries a claim reference
-   publish_timeout_ms: 5_000}
+   timeout_ms: 5_000}
 ]
 ```
 

@@ -74,7 +74,7 @@ defmodule Ankusa.CrashHarness do
   defp dual(log) do
     [
       wal: :dual,
-      intake: %{type: :memory, node_id: "crash", memory: [path: log]},
+      intake: %{type: :memory, node_id: "crash", options: [path: log]},
       backup: %{enabled: true, interval_ms: 3_600_000, max_age_ms: 3_600_000}
     ]
   end

@@ -99,6 +99,7 @@ defmodule Ankusa.Instance do
     Ankusa.Store.Backup.validate_config!(config)
     Ankusa.BlobStore.validate_config!(config)
     Ankusa.HttpClient.Egress.validate_config!(config)
+    Ankusa.Sink.validate_config!(config)
     Ankusa.HttpClient.Pools.validate_config!(config)
     Ankusa.Intake.validate_config!(config)
     config = Ankusa.SourceStore.Static.build(config)

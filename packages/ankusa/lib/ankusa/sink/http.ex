@@ -181,6 +181,9 @@ defmodule Ankusa.Sink.Http do
   end
 
   @impl true
+  def template_keys, do: [:url, :headers]
+
+  @impl true
   def describe(_subject, opts) do
     {protocol, host} = destination(Keyword.get(opts, :url))
 
@@ -304,6 +307,7 @@ defmodule Ankusa.Sink.Http do
   call it, so a bad sink fails at load instead of at its first delivery; the
   admin API turns the same failure into `400 invalid_source`.
   """
+  @impl Ankusa.Sink
   @spec validate_opts!(keyword()) :: :ok
   def validate_opts!(opts) do
     validate_computed!(opts)

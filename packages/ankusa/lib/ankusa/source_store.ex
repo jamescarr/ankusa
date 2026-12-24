@@ -448,6 +448,7 @@ defmodule Ankusa.SourceStore.Static do
     Ankusa.Verifier.validate_config!(updated)
     Ankusa.Verifier.validate_shared!(updated)
     Ankusa.HttpClient.Egress.validate_config!(updated)
+    Ankusa.Sink.validate_config!(updated)
 
     new = updated |> Ankusa.Queue.static_sources() |> Map.new()
 

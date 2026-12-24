@@ -41,6 +41,8 @@ defmodule Ankusa.MixProject do
       # sinks; :xmerl parses S3's ListObjectsV2 XML. HTTP is `Req` (which brings
       # its own Finch/Mint TLS stack), so `:inets` is no longer needed.
       extra_applications: [:logger, :crypto, :xmerl],
+      # The intake adapters this application ships (`Ankusa.Intake.adapters/0`).
+      env: [ankusa_intake_adapters: [memory: Ankusa.Intake.Memory]],
       mod: {Ankusa.Application, []}
     ]
   end
