@@ -96,11 +96,8 @@ defmodule Ankusa.Ordering do
   defp ordered_sink!(label, mod, opts) do
     key = key_spec!(label, Keyword.get(opts, :ordering_key))
 
-    if mod == Ankusa.Sink.SQS and not fifo?(Keyword.get(opts, :queue_url)) do
-      raise ArgumentError,
-            "#{label}: ordered: true needs a FIFO queue (queue_url ending in .fifo): " <>
-              "a standard queue cannot show its consumer an order"
-    end
+    with {:error, reason} <- Ankusa.Sink.validate_ordered(mod, opts),
+         do: raise(ArgumentError, "#{label}: #{reason}")
 
     {{mod, Keyword.drop(opts, [:ordered, :ordering_key])}, {:ordered, key}}
   end
@@ -108,10 +105,10 @@ defmodule Ankusa.Ordering do
   defp unordered_sink!(label, mod, opts) do
     opts = Keyword.delete(opts, :ordered)
 
-    if Keyword.has_key?(opts, :ordering_key) and mod != Ankusa.Sink.GooglePubSub do
+    if Keyword.has_key?(opts, :ordering_key) and not Ankusa.Sink.own_ordering_key?(mod) do
       raise ArgumentError,
-            "#{label}: ordering_key needs ordered: true (only Ankusa.Sink.GooglePubSub " <>
-              "takes an ordering_key of its own)"
+            "#{label}: ordering_key needs ordered: true (#{inspect(mod)} " <>
+              "takes no ordering_key of its own)"
     end
 
     {{mod, opts}, nil}
@@ -153,11 +150,6 @@ defmodule Ankusa.Ordering do
           "#{label}: with ordered: true, ordering_key must be {:header, name}, " <>
             "{:json, \"a.b\"} or {mod, fun, args}, got: #{inspect(other)}"
   end
-
-  defp fifo?(queue_url) when is_binary(queue_url),
-    do: queue_url |> String.trim_trailing("/") |> String.ends_with?(".fifo")
-
-  defp fifo?(_queue_url), do: false
 
   # ── what the instance's config says about it ──────────────────────────────
 

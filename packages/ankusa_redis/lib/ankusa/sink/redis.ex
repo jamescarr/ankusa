@@ -104,6 +104,9 @@ defmodule Ankusa.Sink.Redis do
     end
   end
 
+  @impl Ankusa.Sink
+  def template_keys, do: [:channel]
+
   @impl true
   def describe(subject, opts) do
     uri = URI.parse(Keyword.fetch!(opts, :url))

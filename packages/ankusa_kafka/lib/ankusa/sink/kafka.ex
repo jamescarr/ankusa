@@ -138,6 +138,9 @@ defmodule Ankusa.Sink.Kafka do
   defp permanent?(list) when is_list(list), do: Enum.any?(list, &permanent?/1)
   defp permanent?(_other), do: false
 
+  @impl Ankusa.Sink
+  def template_keys, do: [:topic, :key]
+
   @impl true
   def describe(subject, opts) do
     topic = Messaging.static(Keyword.fetch!(opts, :topic))

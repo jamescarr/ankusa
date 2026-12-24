@@ -480,6 +480,7 @@ defmodule AnkusaServer.Config do
       Ankusa.BlobStore.validate_config!(config)
       Ankusa.Lifecycle.validate_config!(config)
       Ankusa.HttpClient.Egress.validate_config!(config)
+      Ankusa.Sink.validate_config!(config)
       # After core's checks, so a bad store is named under the node's key
       # first.
       gateway = gateway_section(doc, gateway?)
@@ -1474,13 +1475,6 @@ defmodule AnkusaServer.Config do
     end
   end
 
-  defp validate_http_sink!(opts, path) do
-    Ankusa.Sink.Http.validate_opts!(opts)
-  rescue
-    error in ArgumentError ->
-      reraise ConfigError, [message: "#{render_path(path)}: #{error.message}"], __STACKTRACE__
-  end
-
   # ── sources ─────────────────────────────────────────────────────────────────
 
   # A URL with no `type` means Redis, as for `routes.store`: a file that sets
@@ -2261,6 +2255,7 @@ defmodule AnkusaServer.Config do
   defp sink!(sink, path) do
     sink = expect_map(sink, path)
     {module, opts} = typed_sink!(sink, path)
+    validate_sink!(module, opts, path)
     {module, put_opt(opts, :filter, filter!(sink["filter"], path ++ ["filter"]))}
   end
 
@@ -2298,7 +2293,6 @@ defmodule AnkusaServer.Config do
           |> put_opt(:allow_unsigned, bool_opt(sink, "allow_unsigned", path))
           |> ordering(sink, path)
 
-        validate_http_sink!(opts, path)
         {Ankusa.Sink.Http, opts}
 
       "rabbitmq" ->
@@ -2381,7 +2375,6 @@ defmodule AnkusaServer.Config do
           |> ordering(sink, path)
           |> Kernel.++(batch_opts(sink, path))
 
-        validate_batch_sink!(Ankusa.Sink.SQS, opts, path)
         {Ankusa.Sink.SQS, opts}
 
       "google_pubsub" ->
@@ -2399,7 +2392,6 @@ defmodule AnkusaServer.Config do
            |> put_opt(:timeout_ms, int_opt(sink, "timeout_ms", path))) ++
             batch_opts(sink, path) ++ gcp_auth!(sink, path)
 
-        validate_batch_sink!(Ankusa.Sink.GooglePubSub, opts, path)
         {Ankusa.Sink.GooglePubSub, opts}
     end
   end
@@ -2442,7 +2434,7 @@ defmodule AnkusaServer.Config do
 
   # The batching options of `Ankusa.Sink.SQS` and `Ankusa.Sink.GooglePubSub`
   # (`Ankusa.Sink.Batcher`). Types only here; the ranges are the sink's, checked
-  # by `validate_batch_sink!/3`.
+  # by `validate_sink!/3`.
   defp batch_opts(sink, path) do
     [
       batch: bool_opt(sink, "batch", path),
@@ -2457,10 +2449,11 @@ defmodule AnkusaServer.Config do
     |> Enum.reject(fn {_key, value} -> is_nil(value) end)
   end
 
-  # A batch option out of range fails at load, naming the sink, like a bad
-  # `Sink.Http` (`validate_http_sink!/2`), not at the first delivery.
-  defp validate_batch_sink!(mod, opts, path) do
-    mod.validate_opts!(opts)
+  # A sink's own option check (`c:Ankusa.Sink.validate_opts!/1`: a bad HTTP
+  # signing setup, a batch option out of range, a renamed option) fails at load,
+  # naming the sink, not at the first delivery.
+  defp validate_sink!(module, opts, path) do
+    Ankusa.Sink.validate_opts!(module, opts)
   rescue
     error in ArgumentError ->
       reraise ConfigError, [message: "#{render_path(path)}: #{error.message}"], __STACKTRACE__

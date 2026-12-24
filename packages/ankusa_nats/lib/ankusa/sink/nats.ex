@@ -142,6 +142,9 @@ defmodule Ankusa.Sink.NATS do
     end
   end
 
+  @impl Ankusa.Sink
+  def template_keys, do: [:subject]
+
   @impl true
   def describe(subject, opts) do
     %Description{

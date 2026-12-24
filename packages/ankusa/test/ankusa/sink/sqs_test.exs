@@ -766,6 +766,23 @@ defmodule Ankusa.Sink.SQSTest do
 
       assert message =~ ":batch_max_entries"
     end
+
+    test "boot validates the sinks of the config, not only the HTTP ones" do
+      bad = {SQS, queue_url: "https://sqs/q", region: "r", batch_max_entries: 0}
+
+      lifecycle = Ankusa.Config.new(lifecycle: %{sinks: [bad]})
+
+      assert_raise ArgumentError, ~r/:batch_max_entries must be an integer from 1 to 10/, fn ->
+        Sink.validate_config!(lifecycle)
+      end
+
+      static =
+        Ankusa.Config.new(
+          source_store: {Ankusa.SourceStore.Static, sources: %{"s" => [sinks: [bad]]}}
+        )
+
+      assert_raise ArgumentError, ~r/:batch_max_entries/, fn -> Sink.validate_config!(static) end
+    end
   end
 
   # "20260524T000000Z" -> {{2026, 5, 24}, {0, 0, 0}}

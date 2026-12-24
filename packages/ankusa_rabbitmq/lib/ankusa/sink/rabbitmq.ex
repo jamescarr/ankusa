@@ -96,6 +96,9 @@ defmodule Ankusa.Sink.RabbitMQ do
   defp maybe_put_amqp(headers, name, value) when is_binary(value),
     do: [{name, :longstr, value} | headers]
 
+  @impl Ankusa.Sink
+  def template_keys, do: [:routing_key]
+
   @impl true
   def describe(subject, opts) do
     uri = URI.parse(Keyword.get(opts, :url, Connection.default_url()))
