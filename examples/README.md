@@ -163,6 +163,10 @@ plan that refuses hooks past five a day (`429 quota_exceeded`) and another one
 that holds them (`202 quarantined`), reads the usage, releases the held hooks
 with one fleet replay once the second tenant upgrades, suspends and resumes a
 tenant, resets a quota, fills a tenant's hold share, and asserts that the
-receiver got every delivery and the five tenant lifecycle event types.
+receiver got every delivery and the five tenant lifecycle event types. A third
+tenant, whose endpoint answers `410 Gone`, keeps two dead letters on its node,
+its share of the dead-letter queue, while the other three reach the
+receiver's overflow sink with the sink and error class they died with; the
+node's `/ready` names its local archive with no retention.
 
 [`tenant-quotas/`](tenant-quotas/)

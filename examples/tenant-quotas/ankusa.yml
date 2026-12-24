@@ -45,6 +45,23 @@ dispatch:
     max_ms: 4000
     max_attempts: 6
 
+# A tenant's share of this node's dead-letter queue: two rows (the default is
+# 30 % of queue.dlq.max_rows), so a tenant whose destination is gone keeps its
+# two newest dead letters and the reaper evicts the rest. Before it evicts a row
+# it publishes it to the overflow sink, the hook plus the sink, the error class
+# and the attempts it died with, signed like the `orders` sink. This file has no
+# `storage` or `archive` section, so each node archives to its own disk with no
+# retention, and its /ready says so.
+queue:
+  dlq:
+    max_rows_per_tenant: 2
+    overflow_sink:
+      type: http
+      url: http://receiver:3000/dead
+      secret: ${SINK_WHSEC}
+      allow_unsigned: false
+      timeout_ms: 5000
+
 # The receiver is plain http on the compose network, at a private address, which
 # the egress policy refuses by default. A production sink is an https:// URL on
 # a public name and needs none of this (docs/configuration.md#egress).
