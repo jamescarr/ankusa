@@ -120,23 +120,11 @@ defmodule Ankusa.HttpClient.Egress do
 
   @doc """
   Raise `ArgumentError`, naming the key, unless `config.egress` is a well-formed
-  policy (`Ankusa.Config` calls it, and so does the instance at boot), and unless
-  every `Ankusa.Sink.Http` the config names — lifecycle sinks, the DLQ's
-  overflow sink (`queue.dlq.overflow_sink`) and the static sources — passes
-  `Ankusa.Sink.Http.validate_opts!/1`.
+  policy (`Ankusa.Config` calls it, and so does the instance at boot). The sinks
+  the config names are checked by `Ankusa.Sink.validate_config!/1`.
   """
   @spec validate_config!(Ankusa.Config.t()) :: :ok
-  def validate_config!(%{egress: egress} = config) do
-    validate_policy!(egress)
-
-    config.lifecycle.sinks
-    |> Enum.concat(List.wrap(config.queue.dlq.overflow_sink))
-    |> Enum.concat(static_sinks(config))
-    |> Enum.each(fn
-      {Ankusa.Sink.Http, opts} -> Ankusa.Sink.Http.validate_opts!(opts)
-      _other -> :ok
-    end)
-  end
+  def validate_config!(%{egress: egress}), do: validate_policy!(egress)
 
   @doc "Raise `ArgumentError` unless `policy` is a well-formed policy map. See `validate_config!/1`."
   @spec validate_policy!(term()) :: :ok
@@ -328,8 +316,4 @@ defmodule Ankusa.HttpClient.Egress do
   # Hostnames compare lowercased, without the root dot (`Metadata.Google.Internal.`).
   defp normalize_host(host),
     do: host |> String.trim() |> String.trim_trailing(".") |> String.downcase()
-
-  defp static_sinks(config) do
-    config |> Ankusa.Queue.static_sources() |> Enum.flat_map(fn {_id, source} -> source.sinks end)
-  end
 end

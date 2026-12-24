@@ -434,7 +434,7 @@ defmodule Ankusa.Sink.NATSTest do
     stream: stream,
     admin: admin
   } do
-    opts = opts(subject, idle_timeout_ms: 1_000, publish_timeout_ms: 5_000)
+    opts = opts(subject, idle_timeout_ms: 1_000, timeout_ms: 5_000)
     assert :ok = deliver(envelope(), ctx(inst), opts)
 
     sup = Ankusa.whereis(inst, {:nats_sup, :default})

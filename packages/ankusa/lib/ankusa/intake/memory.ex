@@ -3,7 +3,7 @@ defmodule Ankusa.Intake.Memory do
   An in-memory `Ankusa.Intake` for tests, benches and the fleet drill's fake. Not
   a production mode: its "replicas" are one process.
 
-  Options (`intake.memory`): `path` (a file every record is appended to and the
+  Options (`intake.options`): `path` (a file every record is appended to and the
   log is reloaded from at start, so a replacement node started on an empty data
   directory finds the log of the node it replaces) and `latency_ms` (every
   confirm is delayed by it).
@@ -130,7 +130,7 @@ defmodule Ankusa.Intake.Memory do
   @impl GenServer
   def init(opts) do
     instance = Keyword.fetch!(opts, :instance)
-    options = Ankusa.config(instance).intake.memory
+    options = Ankusa.config(instance).intake.options
     path = Keyword.get(options, :path)
 
     state = %{
@@ -306,7 +306,7 @@ defmodule Ankusa.Intake.Memory do
     {position, state}
   end
 
-  # The log file is the test's own (`intake.memory.path`), never request input.
+  # The log file is the test's own (`intake.options[:path]`), never request input.
   # sobelow_skip ["Traversal.FileModule"]
   defp store(state, stamped) do
     records = Enum.reduce(stamped, state.records, &Map.put(&2, &1.position, &1))

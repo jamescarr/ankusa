@@ -16,7 +16,7 @@
 # `Authorization: Bearer $CLAIM_CHECK_TOKEN` (generate one with
 # `openssl rand -hex 32`). Keep port 4001 on your internal network anyway.
 
-config_version: 2
+config_version: 3
 
 node:
   roles: [edge, dispatch, storage, claim_check]

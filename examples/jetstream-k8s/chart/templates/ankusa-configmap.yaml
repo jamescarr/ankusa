@@ -40,4 +40,4 @@ data:
             servers: {{ printf "%s:%d" .Values.nats.host (int .Values.nats.port) | quote }}
             subject: ankusa.demo
             inline_max_bytes: {{ int .Values.ankusa.inlineMaxBytes }}
-            publish_timeout_ms: 4000
+            timeout_ms: 4000

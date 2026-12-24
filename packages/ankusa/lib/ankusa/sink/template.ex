@@ -40,11 +40,14 @@ defmodule Ankusa.Sink.Template do
 
   ## Where
 
-  The keys that take a template, per sink module (`keys/1`): `Sink.Kafka`
-  `topic` and `key`, `Sink.RabbitMQ` `routing_key`, `Sink.NATS` `subject`,
-  `Sink.Redis` `channel`, `Sink.SQS` `message_group_id`, `Sink.GooglePubSub`
-  `ordering_key` (an unordered sink's own key) and `Sink.Http` `url` and every
-  value of `headers`. A `{{` in any other string option of one of those sinks
+  The keys that take a template are each sink's own
+  `c:Ankusa.Sink.template_keys/0`: `Sink.Kafka` `topic` and `key`,
+  `Sink.RabbitMQ` `routing_key`, `Sink.NATS` `subject`, `Sink.Redis` `channel`,
+  `Sink.SQS` `message_group_id`, `Sink.GooglePubSub` `ordering_key` (an
+  unordered sink's own key) and `Sink.Http` `url` and every value of
+  `headers`. A sink that implements no `template_keys/0` (`Sink.Log`, a
+  third-party sink) is left as written. A `{{` in any other string option of
+  one of the others
   (`queue_url`, `project`, `exchange`, `brokers`, `servers`, a broker `url`,
   `secret`, …) is an error: those are a connection's or a batcher's identity.
   Credentials (`password`, `token`, …) are never read for templates.
@@ -71,16 +74,6 @@ defmodule Ankusa.Sink.Template do
 
   @typedoc "A compiled template: literal text and variables, in order."
   @type t :: {:template, [binary() | {:var, String.t(), String.t() | nil}]}
-
-  @keys %{
-    Ankusa.Sink.Kafka => [:topic, :key],
-    Ankusa.Sink.RabbitMQ => [:routing_key],
-    Ankusa.Sink.NATS => [:subject],
-    Ankusa.Sink.Redis => [:channel],
-    Ankusa.Sink.SQS => [:message_group_id],
-    Ankusa.Sink.GooglePubSub => [:ordering_key],
-    Ankusa.Sink.Http => [:url, :headers]
-  }
 
   # Options that hold a secret a person chose: never judged for `{{`.
   @credential_keys [
@@ -236,10 +229,6 @@ defmodule Ankusa.Sink.Template do
 
   # ── a source's sinks ──────────────────────────────────────────────────────
 
-  @doc "The option keys of sink module `mod` that take a template."
-  @spec keys(module()) :: [atom()]
-  def keys(mod), do: Map.get(@keys, mod, [])
-
   @doc """
   Compile the templates of every sink entry of `source_id`; an entry that is
   not a `{module, keyword}` is left as it is. Raises `ArgumentError` naming the
@@ -264,11 +253,11 @@ defmodule Ankusa.Sink.Template do
   @spec normalize_sink!(String.t(), {module(), keyword()} | term()) ::
           {module(), keyword()} | term()
   def normalize_sink!(label, {mod, opts} = sink) when is_atom(mod) and is_list(opts) do
-    if Map.has_key?(@keys, mod) and Keyword.keyword?(opts) do
-      templatable = keys(mod)
+    with true <- Keyword.keyword?(opts),
+         templatable when is_list(templatable) <- Ankusa.Sink.template_keys(mod) do
       {mod, Enum.map(opts, fn {key, value} -> {key, option!(label, templatable, key, value)} end)}
     else
-      sink
+      _no_templates -> sink
     end
   end
 
@@ -328,7 +317,7 @@ defmodule Ankusa.Sink.Template do
   def templated?(sinks) when is_list(sinks) do
     Enum.any?(sinks, fn
       {mod, opts} when is_atom(mod) and is_list(opts) ->
-        templatable = keys(mod)
+        templatable = Ankusa.Sink.template_keys(mod) || []
 
         Enum.any?(opts, fn
           {:headers, headers} when is_list(headers) -> Enum.any?(headers, &template_header?/1)

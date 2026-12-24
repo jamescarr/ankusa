@@ -81,7 +81,7 @@ defmodule Ankusa.Sink.RedisFaultsTest do
 
   test "a server killed mid-PUBLISH fails the delivery retryably, and the retry reaches a subscriber",
        %{instance: inst, channel: channel, subscriber: subscriber} do
-    opts = opts(channel, publish_timeout_ms: 15_000)
+    opts = opts(channel, timeout_ms: 15_000)
     warm = envelope()
     deliver_until_ok!(warm, ctx(inst), opts)
     assert heard?(subscriber, warm.id)
@@ -106,9 +106,9 @@ defmodule Ankusa.Sink.RedisFaultsTest do
     assert heard?(subscriber, env.id)
   end
 
-  test "publish_timeout_ms expiring mid-flight is an error, and the message is still the subscriber's",
+  test "timeout_ms expiring mid-flight is an error, and the message is still the subscriber's",
        %{instance: inst, channel: channel, subscriber: subscriber} do
-    opts = opts(channel, publish_timeout_ms: 500)
+    opts = opts(channel, timeout_ms: 500)
     warm = envelope()
     deliver_until_ok!(warm, ctx(inst), opts)
     assert heard?(subscriber, warm.id)
@@ -128,7 +128,7 @@ defmodule Ankusa.Sink.RedisFaultsTest do
 
   test "a PUBLISH reply lost with the connection is an error, and the retry is answered :ok only once heard",
        %{instance: inst, channel: channel, subscriber: subscriber} do
-    opts = opts(channel, publish_timeout_ms: 2_000)
+    opts = opts(channel, timeout_ms: 2_000)
     warm = envelope()
     deliver_until_ok!(warm, ctx(inst), opts)
     assert heard?(subscriber, warm.id)

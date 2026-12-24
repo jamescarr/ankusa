@@ -270,6 +270,19 @@ release, many roles, config decides what boots. See
    processes do: this is what lets the facade (`Ankusa.Sink`'s `deliver/3`
    call sites, for example) dispatch to your adapter without `ankusa` core
    knowing your package exists.
+
+   Core learns the rest of what it needs about a sink from optional
+   `Ankusa.Sink` callbacks, never from the module's name:
+   `template_keys/0` (the options that take a `{{ var }}` template),
+   `validate_opts!/1` (run at boot and by the image's loader),
+   `validate_ordered/1` and `own_ordering_key?/0` (what `ordered: true` and
+   `ordering_key` may say about the sink). Name the options every sink shares
+   `timeout_ms`, `max_message_bytes` and `tls`.
+
+   An intake log adapter (`wal.type: dual`) implements `Ankusa.Intake` and
+   declares itself in its `mix.exs`: `env: [ankusa_intake_adapters: [<type>:
+   <Module>]]`. `intake.type` names it, and its own options are
+   `intake.options`.
 4. **Verify against real infrastructure, not mocks.** `ankusa_rabbitmq`,
    `ankusa_kafka`, `ankusa_nats`, and `ankusa_redis` are tested against real
    RabbitMQ/Redpanda/NATS/Redis containers: a protocol implementation (AMQP

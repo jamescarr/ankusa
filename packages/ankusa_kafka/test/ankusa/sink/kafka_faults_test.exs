@@ -122,7 +122,7 @@ defmodule Ankusa.Sink.KafkaFaultsTest do
 
   test "a broker killed mid-produce fails the delivery retryably, and the retry lands",
        %{instance: inst, topic: topic} do
-    opts = opts(topic, produce_timeout_ms: 2_000)
+    opts = opts(topic, timeout_ms: 2_000)
     warm = envelope()
     deliver_until_ok!(warm, ctx(inst), opts)
 
@@ -147,9 +147,9 @@ defmodule Ankusa.Sink.KafkaFaultsTest do
     assert env.id in held
   end
 
-  test "produce_timeout_ms expiring mid-flight is an error, and the record is still the broker's",
+  test "timeout_ms expiring mid-flight is an error, and the record is still the broker's",
        %{instance: inst, topic: topic} do
-    opts = opts(topic, produce_timeout_ms: 500)
+    opts = opts(topic, timeout_ms: 500)
     deliver_until_ok!(envelope(), ctx(inst), opts)
 
     Toxiproxy.toxic!(@api, "redpanda", "latency", "downstream", %{latency: 3_000})
@@ -168,7 +168,7 @@ defmodule Ankusa.Sink.KafkaFaultsTest do
 
   test "a produce acknowledgement lost with the connection is an error, and the record is the broker's",
        %{instance: inst, topic: topic} do
-    opts = opts(topic, produce_timeout_ms: 3_000)
+    opts = opts(topic, timeout_ms: 3_000)
     deliver_until_ok!(envelope(), ctx(inst), opts)
 
     # The broker receives the record; its acknowledgement is dropped and the

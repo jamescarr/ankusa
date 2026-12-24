@@ -1112,7 +1112,7 @@ broker. Each test creates its own topic in `setup` and deletes it in
 group is involved. Covers: inline record round-trip (value, key, headers,
 event timestamp), fat record claim check-in plus redeem, `:key` as a static
 string and as a function, an unknown topic being an error that is **not**
-auto-created, and an unreachable broker failing within `produce_timeout_ms`
+auto-created, and an unreachable broker failing within `timeout_ms`
 instead of hanging.
 
 brod's `crc32cer` NIF compiles from source, so the first `mix deps.compile`
@@ -1359,8 +1359,7 @@ there, and what the retry added. Four scenarios, each in every suite:
   `Nats-Msg-Id`). Redis: the `PUBLISH` is held in the proxy when the server
   dies, so no subscriber ever receives it; the delivery fails retryably and the
   retry reaches a fresh subscriber.
-- **the per-publish timeout expiring mid-flight** (`confirm_timeout_ms`,
-  `produce_timeout_ms`, `publish_timeout_ms`): the reply is delayed past the
+- **the per-publish timeout expiring mid-flight** (every sink's `timeout_ms`): the reply is delayed past the
   timeout, the answer is that timeout's error, and the broker holds the message
   anyway.
 - **an acknowledgement lost with its connection** (RabbitMQ's confirm, Kafka's

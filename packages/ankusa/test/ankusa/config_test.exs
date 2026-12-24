@@ -1922,6 +1922,7 @@ defmodule Ankusa.ConfigTest do
       assert %{
                fleet: "default",
                topic: nil,
+               options: [],
                publish_timeout_ms: 2_000,
                reconcile_deadline_ms: 20_000,
                breaker_failures: 3,
@@ -1974,7 +1975,7 @@ defmodule Ankusa.ConfigTest do
             {:node_id, "Node A", ~r/intake\.node_id must be nil or a string of/},
             {:fleet, "", ~r/intake\.fleet must be a string of/},
             {:topic, "", ~r/intake\.topic must be nil or a non-empty string/},
-            {:type, :sqs, ~r/intake\.type must be nil, :kafka, :jetstream or :memory/}
+            {:type, "kafka", ~r/intake\.type must be nil or an atom naming an intake adapter/}
           ] do
         assert_raise ArgumentError, message, fn -> Config.new(dual(intake: %{key => bad})) end
       end
@@ -2021,19 +2022,27 @@ defmodule Ankusa.ConfigTest do
         Config.new(dual(intake: %{bogus: 1}))
       end
 
-      config =
-        Config.new(dual(intake: %{kafka: %{brokers: ["k:9092"], sasl: {:plain, "u", "p"}}}))
+      assert_raise ArgumentError, ~r/unknown Ankusa.Config key: intake.kafka/, fn ->
+        Config.new(dual(intake: %{kafka: []}))
+      end
 
-      assert Enum.sort(config.intake.kafka) == [brokers: ["k:9092"], sasl: {:plain, "u", "p"}]
+      config =
+        Config.new(dual(intake: %{options: %{brokers: ["k:9092"], sasl: {:plain, "u", "p"}}}))
+
+      assert Enum.sort(config.intake.options) == [brokers: ["k:9092"], sasl: {:plain, "u", "p"}]
     end
 
-    test "/v1/config redacts the adapter blocks (kafka sasl, jetstream credentials)" do
+    test "/v1/config redacts the adapter's options (sasl, URL userinfo, token)" do
       config =
         Config.new(
           dual(
             intake: %{
-              kafka: [brokers: ["k:9092"], sasl: {:plain, "user", "hunter2"}],
-              jetstream: [url: "nats://u:pw@n:4222", token: "tok-secret"]
+              options: [
+                brokers: ["k:9092"],
+                sasl: {:plain, "user", "hunter2"},
+                url: "nats://u:pw@n:4222",
+                token: "tok-secret"
+              ]
             }
           )
         )

@@ -120,7 +120,7 @@ Three ways to run it:
   [`ankusa_gateway/README.md`](https://github.com/jamescarr/ankusa/blob/main/packages/ankusa_gateway/README.md).
 
 ```yaml
-config_version: 2
+config_version: 3
 
 node:
   roles: [claim_check]

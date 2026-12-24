@@ -248,8 +248,23 @@ defmodule Ankusa.Sink.SQS do
   its `batch_*` options are in range (see "opts"). The image's config loader
   calls it, so a bad value fails at load instead of at the first delivery.
   """
+  @impl Ankusa.Sink
   @spec validate_opts!(keyword()) :: :ok
   def validate_opts!(opts), do: Batcher.validate_opts!(Codec, opts)
+
+  @impl Ankusa.Sink
+  def template_keys, do: [:message_group_id]
+
+  @not_fifo "ordered: true needs a FIFO queue (queue_url ending in .fifo): " <>
+              "a standard queue cannot show its consumer an order"
+
+  @impl Ankusa.Sink
+  def validate_ordered(opts) do
+    case Keyword.get(opts, :queue_url) do
+      url when is_binary(url) -> if fifo?(url), do: :ok, else: {:error, @not_fifo}
+      _other -> {:error, @not_fifo}
+    end
+  end
 
   @doc """
   The `{:error, reason}` for an SQS error `code`, whether it answered a whole

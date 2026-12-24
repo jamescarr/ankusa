@@ -367,7 +367,10 @@ defmodule Ankusa.HttpClient.EgressTest do
       ]
 
       lifecycle = Config.new(lifecycle: %{sinks: [{Ankusa.Sink.Http, insecure}]})
-      assert_raise ArgumentError, ~r/verify_none/, fn -> Egress.validate_config!(lifecycle) end
+
+      assert_raise ArgumentError, ~r/verify_none/, fn ->
+        Ankusa.Sink.validate_config!(lifecycle)
+      end
 
       source =
         Config.new(
@@ -376,10 +379,13 @@ defmodule Ankusa.HttpClient.EgressTest do
              sources: %{"s" => [sinks: [{Ankusa.Sink.Http, insecure}]]}}
         )
 
-      assert_raise ArgumentError, ~r/verify_none/, fn -> Egress.validate_config!(source) end
+      assert_raise ArgumentError, ~r/verify_none/, fn -> Ankusa.Sink.validate_config!(source) end
 
       overflow = Config.new(queue: %{dlq: %{overflow_sink: {Ankusa.Sink.Http, insecure}}})
-      assert_raise ArgumentError, ~r/verify_none/, fn -> Egress.validate_config!(overflow) end
+
+      assert_raise ArgumentError, ~r/verify_none/, fn ->
+        Ankusa.Sink.validate_config!(overflow)
+      end
 
       # the one way through is the explicit, per-sink flag
       allowed =
@@ -387,7 +393,7 @@ defmodule Ankusa.HttpClient.EgressTest do
           lifecycle: %{sinks: [{Ankusa.Sink.Http, [{:allow_insecure_tls, true} | insecure]}]}
         )
 
-      assert :ok = Egress.validate_config!(allowed)
+      assert :ok = Ankusa.Sink.validate_config!(allowed)
     end
 
     test "a cacertfile that is not a file fails at load" do
@@ -402,7 +408,7 @@ defmodule Ankusa.HttpClient.EgressTest do
         )
 
       assert_raise ArgumentError, ~r/cacertfile "\/nope\/ca.pem" is not a readable file/, fn ->
-        Egress.validate_config!(config)
+        Ankusa.Sink.validate_config!(config)
       end
     end
 
@@ -410,7 +416,7 @@ defmodule Ankusa.HttpClient.EgressTest do
       lifecycle = Config.new(lifecycle: %{sinks: [{Ankusa.Sink.Http, url: "https://h.example/"}]})
 
       assert_raise ArgumentError, ~r/requires secret/, fn ->
-        Egress.validate_config!(lifecycle)
+        Ankusa.Sink.validate_config!(lifecycle)
       end
 
       source =
@@ -420,14 +426,16 @@ defmodule Ankusa.HttpClient.EgressTest do
              sources: %{"s" => [sinks: [{Ankusa.Sink.Http, url: "https://h.example/"}]]}}
         )
 
-      assert_raise ArgumentError, ~r/requires secret/, fn -> Egress.validate_config!(source) end
+      assert_raise ArgumentError, ~r/requires secret/, fn ->
+        Ankusa.Sink.validate_config!(source)
+      end
 
       signed =
         Config.new(
           lifecycle: %{sinks: [{Ankusa.Sink.Http, url: "https://h.example/", secret: "s3cret"}]}
         )
 
-      assert :ok = Egress.validate_config!(signed)
+      assert :ok = Ankusa.Sink.validate_config!(signed)
     end
   end
 end

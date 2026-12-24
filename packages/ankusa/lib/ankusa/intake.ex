@@ -3,9 +3,12 @@ defmodule Ankusa.Intake do
   The intake log behind `wal: :dual` (ADR 0002): a replicated log an acked hook
   is also confirmed in, so a lost host does not lose it.
 
-  An adapter implements this behaviour (`Ankusa.Intake.Memory` is the test
-  double; `Ankusa.Intake.Kafka` ships in `ankusa_kafka`). Everything else is
-  core: the writer's dual commit (`Ankusa.Queue.Writer`), the pending set and
+  An adapter implements this behaviour and its OTP application declares it
+  under the `:ankusa_intake_adapters` key of its application env, as
+  `type: Module` (`Ankusa.Intake.Memory` is the test double, `:memory`;
+  `Ankusa.Intake.Kafka` ships in `ankusa_kafka`, `:kafka`). `intake.type` names
+  one, and `intake.options` is that adapter's own keyword list. Everything else
+  is core: the writer's dual commit (`Ankusa.Queue.Writer`), the pending set and
   breaker (`Ankusa.Intake.Pending`, `Ankusa.Intake.Gate`), the live reconciler
   that carries a half-persisted hook to completion
   (`Ankusa.Intake.Reconciler`), and boot recovery (`Ankusa.Intake.Recovery`).
@@ -90,19 +93,58 @@ defmodule Ankusa.Intake do
   @optional_callbacks assign_partition: 2
 
   @classes [:not_found, :unavailable, :throttled, :permanent]
+  @adapters_key {__MODULE__, :adapters}
 
   @doc "Whether the config runs the dual commit."
   @spec enabled?(Config.t()) :: boolean()
   def enabled?(%Config{wal: :dual}), do: true
   def enabled?(%Config{}), do: false
 
-  @doc "The adapter module `intake.type` names."
+  @doc """
+  Every declared adapter, `type => module`: the `:ankusa_intake_adapters` env of
+  each loaded application. The adapter packages are optional, so core names none
+  of them. Two applications declaring one type for different modules raise.
+  """
+  @spec adapters() :: %{atom() => module()}
+  def adapters do
+    # A process that only put `ankusa` on the code path (the crash harness, an
+    # `elixir script.exs` with `ERL_LIBS`) has not loaded its application, and
+    # with it the adapters core declares.
+    _ = Application.load(:ankusa)
+
+    for {app, _description, _version} <- Application.loaded_applications(),
+        {type, mod} <- Application.get_env(app, :ankusa_intake_adapters, []),
+        reduce: %{} do
+      %{^type => other} when other != mod ->
+        raise ArgumentError,
+              "intake type #{inspect(type)} is declared by both #{inspect(other)} and #{inspect(mod)}"
+
+      acc ->
+        Map.put(acc, type, mod)
+    end
+  end
+
+  @doc """
+  The adapter module `intake.type` names. The declared adapters are scanned once
+  per VM (and again for a type not seen yet): this is on the dual-commit path.
+  """
   @spec module(Config.t()) :: module()
-  def module(%Config{intake: %{type: :memory}}), do: Ankusa.Intake.Memory
-  # The adapter packages are optional: their modules are named at run time, never
-  # at compile time (`validate_config!/1` checks they are loaded).
-  def module(%Config{intake: %{type: :kafka}}), do: Module.concat(Ankusa.Intake, Kafka)
-  def module(%Config{intake: %{type: :jetstream}}), do: Module.concat(Ankusa.Intake, JetStream)
+  def module(%Config{intake: %{type: type}}) do
+    case :persistent_term.get(@adapters_key, %{}) do
+      %{^type => mod} ->
+        mod
+
+      _miss ->
+        adapters = adapters()
+        :persistent_term.put(@adapters_key, adapters)
+
+        Map.get(adapters, type) ||
+          raise ArgumentError,
+                "intake.type: #{inspect(type)} names no intake adapter (known: " <>
+                  "#{adapters |> Map.keys() |> Enum.sort() |> Enum.map_join(", ", &inspect/1)}); " <>
+                  "add its adapter package (see docs/packaging.md)"
+    end
+  end
 
   @doc "The log's name: `intake.topic`, else `ankusa.intake.<fleet>`."
   @spec topic(Config.t()) :: String.t()

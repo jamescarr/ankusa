@@ -11,6 +11,21 @@ accordance with SemVer. A pushed `<pkg>-vX.Y.Z` git tag publishes. See
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `intake.type` names a declared intake adapter and `intake.options`
+  is its own keyword list; the `intake.kafka`, `intake.jetstream` and
+  `intake.memory` keys are gone (`:jetstream` never had an adapter). An adapter
+  package declares its type under `:ankusa_intake_adapters` in its application
+  env (`Ankusa.Intake.adapters/0`); core declares `:memory`.
+- `Ankusa.Sink` gains the optional callbacks `template_keys/0`,
+  `validate_opts!/1`, `validate_ordered/1` and `own_ordering_key?/0`, and
+  `Ankusa.Sink.validate_config!/1` runs `validate_opts!/1` of every static,
+  lifecycle and overflow sink at boot (it was `Ankusa.HttpClient.Egress`, for
+  `Sink.Http` only). `Ankusa.Sink.Template` and `Ankusa.Ordering` read them
+  instead of naming sink modules, so a third-party sink can take templates and
+  say whether it can be ordered. `Ankusa.Sink.Template.keys/1` is gone.
+
 ### Added
 
 - **A tenant's share of the dead-letter queue** (ADR 0009 §1).
