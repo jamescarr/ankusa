@@ -44,6 +44,8 @@ fleet per console, or more than one console replica.
 ## Running the image
 
 ```bash
+# The https URL assumes a TLS-terminating proxy in front of port 4005; without
+# one, give http://localhost:4005, or every request is redirected to https.
 docker run --rm -p 4005:4005 \
   -e ANKUSA_CONSOLE_NODES=a=node-a.internal,b=node-b.internal \
   -e ANKUSA_CONSOLE_SERVICE_TOKEN="$CONSOLE_SERVICE_TOKEN" \
