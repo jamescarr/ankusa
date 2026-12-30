@@ -49,7 +49,7 @@ defmodule AnkusaConsole.Fleet.SnapshotsTest do
     before = Fleet.snapshot("a").checked_at_ms
 
     assert Fleet.poke(["a", "nope"], :liveness) == :ok
-    assert Fleet.poke(["a"], :audit) == :ok
+    assert Fleet.poke(["a"], :nope) == :ok
     eventually(fn -> Fleet.snapshot("a").checked_at_ms > before end, 3_000)
   end
 end

@@ -66,3 +66,9 @@ All notable changes to the Ankusa console are documented here. It is the
   (`read_each/3`); several nodes' pages of one list merged in key order
   (`merge_pages/3`); and whether the nodes agree
   (`AnkusaConsole.Fleet.Convergence`: in sync, drifted, unknown, shared).
+- Every node's audit trail, followed every 2 s (`AnkusaConsole.Activity`): a
+  change made on any node, by anyone, is a row of the fleet's activity (the
+  newest 2 000), a `{:changed, kind, key}` hint, and for a tenant suspended,
+  resumed, near or over its quota or with a full hold share, one alert
+  (`AnkusaConsole.Alerts`); a node whose trail was replaced or restored is
+  read again from its newest rows.

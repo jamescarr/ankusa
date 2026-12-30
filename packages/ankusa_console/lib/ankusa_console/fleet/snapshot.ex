@@ -18,7 +18,9 @@ defmodule AnkusaConsole.Fleet.Snapshot do
       `series` (`%{name => [number]}`, the last 120 values, oldest first) and
       `top_tenants` (at most 20 `%{tenant, pending, inflight, ingest_rate}`):
       the metrics probe (`AnkusaConsole.Fleet.Probe.Metrics`);
-    * `audit`: the audit probe (FLT-7);
+    * `audit`: `:following` once the audit probe
+      (`AnkusaConsole.Fleet.Probe.Audit`) reads the node's trail, `:forbidden`
+      when the service token lacks `audit:read`, `nil` before either;
     * `last_error`: the error of the first probe, in the poller's order, whose
       last run did not answer as it should (the liveness probe's only from its
       third miss in a row), or `nil`.
@@ -102,7 +104,7 @@ defmodule AnkusaConsole.Fleet.Snapshot do
           rates: %{optional(atom()) => float()},
           series: %{optional(atom()) => [number()]},
           top_tenants: [top_tenant()],
-          audit: term(),
+          audit: :following | :forbidden | nil,
           last_error: AnkusaConsole.Api.Error.t() | nil
         }
 

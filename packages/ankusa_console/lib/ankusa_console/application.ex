@@ -23,6 +23,9 @@ defmodule AnkusaConsole.Application do
         AnkusaConsole.Api.pools(config) ++
         [
           {Task.Supervisor, name: AnkusaConsole.TaskSupervisor},
+          # What the pollers' audit probes write: before the fleet that runs them.
+          AnkusaConsole.Activity,
+          AnkusaConsole.Alerts,
           {AnkusaConsole.Fleet.Supervisor, config},
           {AnkusaConsole.Sessions, ttl_ms: config.session_ttl_s * 1_000},
           AnkusaConsoleWeb.Endpoint
