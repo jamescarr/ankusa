@@ -40,6 +40,10 @@ defmodule AnkusaConsole.Events.Kafka do
   Every 60 s it reads the topic's partition count again the same way; when it
   changed, it starts the client and the subscriber again, so a partition added
   to the topic is read from then on (a client keeps the count it first read).
+  Every partition starts again from its newest record, so the events of the
+  moment the restart takes are left to the audit trail. A read that fails
+  changes nothing: the looks at the consumers say whether the brokers are
+  there.
 
   A SASL password reaches brod as a function (`:brod_utils.init_sasl_opt/1`),
   so neither the client's state nor its reports hold it.
@@ -108,8 +112,8 @@ defmodule AnkusaConsole.Events.Kafka do
           {:error, reason} -> {:reconnect, reason, %{link | client_pid: nil, subscriber: nil}}
         end
 
-      {:error, reason} ->
-        {:reconnect, reason, link}
+      {:error, _reason} ->
+        {:ignore, schedule_recount(link)}
     end
   end
 
