@@ -14,3 +14,6 @@ All notable changes to the Ankusa console are documented here. It is the
   Ankusa nodes and the NATS, Kafka and Redis brokers their lifecycle events go
   to, `dev/seed.exs`, and the test helpers (`AnkusaConsole.FleetCase`, a stub
   node, the brokers' stream and topic).
+- `DESIGN.md`: what the console looks like and how it behaves: layout, type,
+  the light and dark themes, status words, keys and states. Every UI change is
+  built to it.
