@@ -18,6 +18,14 @@ defmodule AnkusaConsoleWeb.RoutesLive do
     * `test`: `RoutesLive.DryRunComponent`, what each node would do with a
       request, prefilled from `method`, `path` and `ip`.
 
+  The page writes routes (`AnkusaConsole.Routes.Changes`) to every node that
+  holds them, one write at a time: a route the editor reviewed, the enabled
+  switch of a row or of the panel, Delete behind a confirmation, and on a
+  drifted route "Apply node a's definition to all". The write's result,
+  each node's answer, stays in the route's panel with Retry on the nodes that
+  failed; a route created from the New form opens in the panel once a node
+  took it.
+
   The page reads again, calmly (`AnkusaConsoleWeb.Refresh`), on
   `{:changed, :route, _}` (`{:changed, :ip_rules, _}` on the IP rules tab)
   and when a node's status changes; a paged list
@@ -31,7 +39,8 @@ defmodule AnkusaConsoleWeb.RoutesLive do
 
   alias AnkusaConsole.Api.Error
   alias AnkusaConsole.{Changed, Fleet, Routes}
-  alias AnkusaConsole.Routes.IpRules
+  alias AnkusaConsole.Fleet.Write
+  alias AnkusaConsole.Routes.{Changes, IpRules}
   alias AnkusaConsoleWeb.{Auth, Refresh}
   alias AnkusaConsoleWeb.RoutesLive.{DryRunComponent, EditorComponent, IpRulesComponent}
 
@@ -66,6 +75,7 @@ defmodule AnkusaConsoleWeb.RoutesLive do
        ip_rules: nil,
        open_value: "",
        open_error: nil,
+       write: nil,
        statuses: Map.new(snapshots, &{&1.node_id, &1.status})
      )
      |> put_facts(Map.new(snapshots, &{&1.node_id, &1.facts}))}
@@ -100,6 +110,7 @@ defmodule AnkusaConsoleWeb.RoutesLive do
         route_id: route_id,
         list_key: list_key
       )
+      |> drop_write()
 
     socket =
       cond do
@@ -122,6 +133,24 @@ defmodule AnkusaConsoleWeb.RoutesLive do
   defp enabled("true"), do: true
   defp enabled("false"), do: false
   defp enabled(_other), do: nil
+
+  # What the panel shows: a route's id, `:new` for the New form, or nothing.
+  defp panel_subject(%{route_id: id}) when is_binary(id), do: id
+  defp panel_subject(%{query: %{"new" => "1"}}), do: :new
+  defp panel_subject(_assigns), do: nil
+
+  # A write's result is shown in its panel. One the operator has seen there is
+  # dropped when they leave it; one that finished while they were elsewhere
+  # stays above the list until they open its route or dismiss it.
+  defp drop_write(%{assigns: %{write: %{subject: subject} = write}} = socket) do
+    cond do
+      subject == panel_subject(socket.assigns) -> assign(socket, :write, %{write | seen: true})
+      write.seen and not write.running -> assign(socket, :write, nil)
+      true -> socket
+    end
+  end
+
+  defp drop_write(socket), do: socket
 
   # ── reads ──────────────────────────────────────────────────────────────────
 
@@ -185,15 +214,20 @@ defmodule AnkusaConsoleWeb.RoutesLive do
 
   defp read_route(%{assigns: %{route_id: nil}} = socket), do: assign(socket, :detail, nil)
 
+  # The route read again keeps what the panel shows until the read lands: an
+  # editor open on it is not torn down by a change on the nodes.
   defp read_route(socket) do
+    %{route_id: id, detail: detail} = socket.assigns
+    shown = if match?({:ok, %{id: ^id}}, detail), do: detail, else: :loading
+
     if connected?(socket) do
-      %{operator: operator, route_id: id} = socket.assigns
+      operator = socket.assigns.operator
 
       socket
-      |> assign(:detail, :loading)
+      |> assign(:detail, shown)
       |> start_async(:route, fn -> {id, Routes.get(operator, id)} end)
     else
-      assign(socket, :detail, :loading)
+      assign(socket, :detail, shown)
     end
   end
 
@@ -209,6 +243,107 @@ defmodule AnkusaConsoleWeb.RoutesLive do
 
   def handle_async(:route, {:exit, _reason}, socket),
     do: {:noreply, assign(socket, :detail, {:error, "The console could not read this route."})}
+
+  def handle_async(:write, {:ok, outcome}, socket) do
+    {result, error} =
+      case outcome do
+        %Write.Result{} = result -> {result, nil}
+        {:ok, %Write.Result{} = result} -> {result, nil}
+        {:error, %Error{} = error} -> {nil, error}
+      end
+
+    if token_refused?(result, error) do
+      {:noreply, Auth.token_refused(socket)}
+    else
+      write = %{
+        socket.assigns.write
+        | running: false,
+          result: result,
+          error: error,
+          seen: socket.assigns.write.subject == panel_subject(socket.assigns)
+      }
+
+      {:noreply,
+       socket
+       |> assign(:write, write)
+       |> follow(write)
+       |> Refresh.now()}
+    end
+  end
+
+  def handle_async(:write, {:exit, _reason}, socket) do
+    write = %{
+      socket.assigns.write
+      | running: false,
+        error: "The console could not make this write.",
+        seen: socket.assigns.write.subject == panel_subject(socket.assigns)
+    }
+
+    {:noreply, assign(socket, :write, write)}
+  end
+
+  defp token_refused?(%Write.Result{outcomes: outcomes}, _error),
+    do: Enum.any?(outcomes, &match?(%{error: %Error{kind: :unauthorized}}, &1))
+
+  defp token_refused?(nil, error), do: match?(%Error{kind: :unauthorized}, error)
+
+  # A route a node took from the editor opens in the panel, its result above
+  # it, while the operator is still in that editor.
+  defp follow(socket, %{
+         action: {:put, _},
+         id: id,
+         subject: subject,
+         result: %Write.Result{} = result
+       }) do
+    %{query: query} = socket.assigns
+    in_editor? = query["edit"] == "1" or query["new"] == "1"
+
+    if in_editor? and subject == panel_subject(socket.assigns) and
+         Enum.any?(result.outcomes, &(&1.result == :applied)) do
+      path = if query["tab"] == "test", do: query["path"]
+
+      socket
+      |> assign(:write, %{socket.assigns.write | subject: id})
+      |> push_patch(to: routes_path(query, without_editor(%{"route" => id, "path" => path})))
+    else
+      socket
+    end
+  end
+
+  defp follow(socket, _write), do: socket
+
+  defp running?(%{running: true}), do: true
+  defp running?(_write), do: false
+
+  # One write at a time, in a task: the page stays live while the nodes answer.
+  defp start_write(socket, id, subject, action, only \\ nil) do
+    if running?(socket.assigns.write) do
+      socket
+    else
+      operator = socket.assigns.operator
+      opts = if only, do: [only: only], else: []
+
+      run =
+        case action do
+          {:put, definition} -> fn -> Changes.put(operator, id, definition, opts) end
+          {:set_enabled, enabled} -> fn -> Changes.set_enabled(operator, id, enabled, opts) end
+          :delete -> fn -> Changes.delete(operator, id, opts) end
+          {:apply_from, node_id} -> fn -> Changes.apply_from(operator, id, node_id, opts) end
+        end
+
+      socket
+      |> assign(:write, %{
+        id: id,
+        subject: subject,
+        action: action,
+        running: true,
+        result: nil,
+        error: nil,
+        seen: false
+      })
+      |> start_async(:write, run)
+    end
+  end
 
   defp refused?({:ok, %{failed: failed}}),
     do: Enum.any?(failed, &match?({_id, %Error{kind: :unauthorized}}, &1))
@@ -271,6 +406,12 @@ defmodule AnkusaConsoleWeb.RoutesLive do
      |> Refresh.dirty()}
   end
 
+  # The editor's reviewed route, to write.
+  def handle_info({:route_put, id, definition}, socket) do
+    subject = panel_subject(socket.assigns)
+    {:noreply, start_write(socket, id, subject, {:put, definition})}
+  end
+
   def handle_info(_message, socket), do: {:noreply, socket}
 
   # ── events ─────────────────────────────────────────────────────────────────
@@ -300,6 +441,55 @@ defmodule AnkusaConsoleWeb.RoutesLive do
 
   def handle_event("reload-route", _params, socket), do: {:noreply, read_route(socket)}
 
+  # The enabled switch of a row or of the panel: the route opens in the panel,
+  # where the write's result is shown.
+  def handle_event("set-enabled", %{"id" => input, "enabled" => enabled}, socket)
+      when enabled in ["true", "false"] do
+    with false <- running?(socket.assigns.write), {:ok, id} <- Routes.route_id(input) do
+      socket = start_write(socket, id, id, {:set_enabled, enabled == "true"})
+
+      if socket.assigns.route_id == id,
+        do: {:noreply, socket},
+        else:
+          {:noreply,
+           push_patch(socket,
+             to: routes_path(socket.assigns.query, without_editor(%{"route" => id}))
+           )}
+    else
+      _running_or_bad_id -> {:noreply, socket}
+    end
+  end
+
+  def handle_event("delete-route", _params, %{assigns: %{route_id: id}} = socket)
+      when is_binary(id),
+      do: {:noreply, start_write(socket, id, id, :delete)}
+
+  def handle_event("apply-from", %{"node" => node_id}, %{assigns: %{route_id: id}} = socket)
+      when is_binary(id),
+      do: {:noreply, start_write(socket, id, id, {:apply_from, node_id})}
+
+  def handle_event(
+        "retry-write",
+        %{"nodes" => nodes},
+        %{assigns: %{write: %{} = write}} = socket
+      ),
+      do:
+        {:noreply,
+         start_write(
+           socket,
+           write.id,
+           write.subject,
+           write.action,
+           String.split(nodes, ",", trim: true)
+         )}
+
+  def handle_event("dismiss-write", _params, %{assigns: %{write: %{running: false}}} = socket),
+    do: {:noreply, assign(socket, :write, nil)}
+
+  def handle_event(event, _params, socket)
+      when event in ~w(set-enabled delete-route apply-from retry-write dismiss-write),
+      do: {:noreply, socket}
+
   # ── addresses ──────────────────────────────────────────────────────────────
 
   # The page's address: the current parameters with `changes` (a nil drops
@@ -328,11 +518,17 @@ defmodule AnkusaConsoleWeb.RoutesLive do
 
   @impl true
   def render(assigns) do
+    write = assigns.write
+
     assigns =
       assign(assigns,
         editing?: assigns.query["edit"] == "1" and assigns.route_id != nil,
         new?: assigns.query["new"] == "1" and assigns.route_id == nil,
-        editable?: match?({:ok, %{route: %{}}}, assigns.detail)
+        editable?: match?({:ok, %{route: %{}}}, assigns.detail),
+        panel_write: if(write && write.subject == panel_subject(assigns), do: write),
+        other_write:
+          if(write && write.subject != panel_subject(assigns) && !write.seen, do: write),
+        running: running?(write)
       )
 
     ~H"""
@@ -394,6 +590,8 @@ defmodule AnkusaConsoleWeb.RoutesLive do
       </:header>
 
       <div class="space-y-5">
+        <.other_write :if={@other_write} write={@other_write} />
+
         <.storage_notes storage={@storage} />
 
         <nav aria-label="Routes" class="tabs tabs-border">
@@ -416,6 +614,7 @@ defmodule AnkusaConsoleWeb.RoutesLive do
           cursor={@cursor}
           query={@query}
           list_changed={@list_changed}
+          running={@running}
         />
 
         <.live_component
@@ -446,6 +645,8 @@ defmodule AnkusaConsoleWeb.RoutesLive do
           <.status kind={:convergence} state={elem(@detail, 1).convergence.status} />
         </:subtitle>
 
+        <.route_write :if={@panel_write} write={@panel_write} />
+
         <.live_component
           :if={@new? or (@editing? and @editable?)}
           module={EditorComponent}
@@ -453,7 +654,10 @@ defmodule AnkusaConsoleWeb.RoutesLive do
           operator={@operator}
           route={if @editing?, do: elem(@detail, 1)}
           prefill={Map.take(@query, ~w(tenant source_id path))}
-          close={close_path(@query)}
+          close={if @editing?, do: routes_path(@query, %{"edit" => nil}), else: close_path(@query)}
+          storage={@storage}
+          write={@panel_write}
+          running={@running}
         />
 
         <%!-- While an edit waits for the route, or it cannot be read, the panel says so. --%>
@@ -461,7 +665,19 @@ defmodule AnkusaConsoleWeb.RoutesLive do
           :if={@route_id && !(@editing? and @editable?)}
           id={@route_id}
           detail={@detail}
+          running={@running}
         />
+
+        <.confirm
+          :if={@route_id && !@editing? && @editable?}
+          id="route-delete"
+          title={"Delete route #{@route_id}?"}
+          verb={"Delete route #{@route_id}"}
+          on_confirm="delete-route"
+        >
+          It is removed from {names(holding(elem(@detail, 1)))}.
+          Requests for its path are refused once it is gone.
+        </.confirm>
 
         <:footer :if={@route_id && !@editing? && @editable?}>
           <.link
@@ -471,9 +687,72 @@ defmodule AnkusaConsoleWeb.RoutesLive do
           >
             <.icon name="hero-pencil-square-micro" class="size-4" /> Edit
           </.link>
+          <button
+            id="route-delete-button"
+            type="button"
+            class="btn btn-ghost btn-sm"
+            phx-click={open_confirm("route-delete")}
+            disabled={@running}
+          >
+            <.icon name="hero-trash-micro" class="size-4" /> Delete
+          </button>
         </:footer>
       </.panel>
     </Layouts.app>
+    """
+  end
+
+  attr :write, :map, required: true
+
+  # The panel's write: running, then each node's answer, kept on the page.
+  defp route_write(assigns) do
+    ~H"""
+    <div id="route-write" class="mb-5 space-y-3">
+      <p :if={@write.running} id="route-writing" role="status" class="text-base-content/70">
+        Writing to the nodes…
+      </p>
+      <.write_result :if={@write.result} id="route-result" result={@write.result} retry="retry-write" />
+      <.error
+        :if={@write.error}
+        id="route-write-error"
+        title="The route was not written"
+        error={@write.error}
+      />
+    </div>
+    """
+  end
+
+  attr :write, :map, required: true
+
+  # A write that finished, or still runs, while its panel is closed: above
+  # the list, until its route is opened or it is dismissed.
+  defp other_write(assigns) do
+    assigns =
+      assign(assigns, :label, if(assigns.write.subject == :new, do: "New route", else: "Route"))
+
+    ~H"""
+    <section id="route-write-other" aria-label="A write of a route" class="space-y-2">
+      <div class="flex flex-wrap items-center gap-3">
+        <h2 class="font-medium">{@label} <span class="font-mono">{@write.id}</span></h2>
+        <.link
+          :if={@write.subject != :new}
+          patch={~p"/routes?#{[route: @write.id]}"}
+          class="btn btn-sm"
+        >
+          Open route {@write.id}
+        </.link>
+        <button
+          :if={!@write.running}
+          id="route-write-dismiss"
+          type="button"
+          class="btn btn-ghost btn-sm"
+          phx-click="dismiss-write"
+        >
+          Dismiss
+        </button>
+      </div>
+      <.route_write write={@write} />
+    </section>
     """
   end
 
@@ -522,6 +801,7 @@ defmodule AnkusaConsoleWeb.RoutesLive do
   attr :cursor, :string, default: nil
   attr :query, :map, required: true
   attr :list_changed, :boolean, required: true
+  attr :running, :boolean, required: true
 
   defp routes_tab(assigns) do
     assigns =
@@ -591,7 +871,14 @@ defmodule AnkusaConsoleWeb.RoutesLive do
             <:col :let={entry} label="Methods">
               <span class="font-mono">{methods(entry.route)}</span>
             </:col>
-            <:col :let={entry} label="Enabled"><.enabled_word route={entry.route} /></:col>
+            <:col :let={entry} label="Enabled">
+              <.enabled_word
+                route={entry.route}
+                switch={"route-#{entry.id}-enabled"}
+                route_id={entry.id}
+                running={@running}
+              />
+            </:col>
             <:col :let={entry} label="Nodes">
               <div class="flex flex-wrap items-center gap-2">
                 <.status kind={:convergence} state={entry.convergence.status} />
@@ -653,6 +940,7 @@ defmodule AnkusaConsoleWeb.RoutesLive do
 
   attr :id, :string, required: true
   attr :detail, :any, required: true
+  attr :running, :boolean, required: true
 
   defp route_detail(assigns) do
     ~H"""
@@ -679,11 +967,37 @@ defmodule AnkusaConsoleWeb.RoutesLive do
             Shared: {names(Enum.flat_map(detail.nodes, & &1.group))} read it from one store.
           </p>
 
-          <.route_definition :if={detail.route} route={detail.route} />
+          <.route_definition
+            :if={detail.route}
+            id={@id}
+            route={detail.route}
+            running={@running}
+          />
 
           <.empty :if={!detail.route} id="route-unheld">
             No node that answered holds this route.
           </.empty>
+
+          <section
+            :if={detail.convergence.status == :drifted and defined(detail) != []}
+            id="route-drift"
+            class="space-y-2"
+          >
+            <p>The nodes do not agree on this route. Make one node's definition the route of all:</p>
+            <div class="flex flex-wrap gap-2">
+              <button
+                :for={%{nodes: [first | _]} <- defined(detail)}
+                id={"route-apply-from-#{first}"}
+                type="button"
+                class="btn btn-sm"
+                phx-click="apply-from"
+                phx-value-node={first}
+                disabled={@running}
+              >
+                Apply node {first}'s definition to all
+              </button>
+            </div>
+          </section>
 
           <div :if={length(defined(detail)) > 1} class="space-y-2">
             <h3 class="font-medium">How the nodes differ</h3>
@@ -731,7 +1045,9 @@ defmodule AnkusaConsoleWeb.RoutesLive do
     """
   end
 
+  attr :id, :string, required: true
   attr :route, :map, required: true
+  attr :running, :boolean, required: true
 
   defp route_definition(assigns) do
     ~H"""
@@ -752,7 +1068,14 @@ defmodule AnkusaConsoleWeb.RoutesLive do
       </:item>
       <:item label="Path"><span class="font-mono">{@route["path"]}</span></:item>
       <:item label="Methods"><span class="font-mono">{methods(@route)}</span></:item>
-      <:item label="Enabled"><.enabled_word route={@route} /></:item>
+      <:item label="Enabled">
+        <.enabled_word
+          route={@route}
+          switch="route-enabled-switch"
+          route_id={@id}
+          running={@running}
+        />
+      </:item>
       <:item label="IP rules">
         <%= if @route["ip_rules"] in [nil, []] do %>
           <span class="text-base-content/70">The global rules apply</span>
@@ -779,15 +1102,45 @@ defmodule AnkusaConsoleWeb.RoutesLive do
   end
 
   attr :route, :map, required: true
+  attr :switch, :string, default: nil, doc: "the id of the switch that flips it, when it has one"
+  attr :route_id, :string, default: nil
+  attr :running, :boolean, default: false
 
+  # Enabled or Disabled, in words, with the switch that flips it: a button,
+  # so a write that fails leaves nothing flipped in the browser.
   defp enabled_word(assigns) do
+    assigns = assign(assigns, :on, assigns.route["enabled"] == true)
+
     ~H"""
-    <span class="inline-flex items-center gap-1.5" data-enabled={to_string(@route["enabled"] == true)}>
+    <span class="inline-flex items-center gap-2" data-enabled={to_string(@on)}>
+      <button
+        :if={@switch}
+        id={@switch}
+        type="button"
+        role="switch"
+        aria-checked={to_string(@on)}
+        aria-label={"Route #{@route_id} enabled"}
+        title={if @on, do: "Disable #{@route_id}", else: "Enable #{@route_id}"}
+        phx-click="set-enabled"
+        phx-value-id={@route_id}
+        phx-value-enabled={to_string(!@on)}
+        disabled={@running}
+        class={[
+          "relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-base-300 transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50",
+          if(@on, do: "bg-base-content", else: "bg-base-300")
+        ]}
+      >
+        <span class={[
+          "inline-block size-4 rounded-full bg-base-100 shadow-sm transition-transform duration-150",
+          if(@on, do: "translate-x-4", else: "translate-x-0.5")
+        ]} />
+      </button>
       <.icon
-        name={if @route["enabled"] == true, do: "hero-check-micro", else: "hero-minus-micro"}
+        :if={!@switch}
+        name={if @on, do: "hero-check-micro", else: "hero-minus-micro"}
         class="size-4 shrink-0 text-base-content/70"
       />
-      {if @route["enabled"] == true, do: "Enabled", else: "Disabled"}
+      {if @on, do: "Enabled", else: "Disabled"}
     </span>
     """
   end
@@ -852,6 +1205,10 @@ defmodule AnkusaConsoleWeb.RoutesLive do
 
     Enum.sort(has ++ for(id <- convergence.unanswered, do: {id, "no answer"}))
   end
+
+  # The nodes whose group answered with the route.
+  defp holding(detail),
+    do: for(%{answer: {:ok, _}, group: group} <- detail.nodes, id <- group, do: id)
 
   defp names([one]), do: one
   defp names(ids), do: Enum.join(ids, ", ")
