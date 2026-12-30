@@ -226,25 +226,21 @@ defmodule AnkusaConsole.Api.Admin do
   defp tenant_call(node, cred, name, tenant, opts) do
     if Api.identity?(tenant),
       do: call(node, cred, name, %{"tenant" => tenant}, opts),
-      else: {:error, invalid_identity("invalid_tenant", "tenant", tenant)}
+      else: {:error, Api.invalid_identity("invalid_tenant", "tenant", tenant)}
   end
 
   defp source_call(node, cred, name, tenant, source, opts) do
     cond do
       not Api.identity?(tenant) ->
-        {:error, invalid_identity("invalid_tenant", "tenant", tenant)}
+        {:error, Api.invalid_identity("invalid_tenant", "tenant", tenant)}
 
       not Api.identity?(source) ->
-        {:error, invalid_identity("invalid_source", "name", source)}
+        {:error, Api.invalid_identity("invalid_source", "name", source)}
 
       true ->
         call(node, cred, name, %{"tenant" => tenant, "name" => source}, opts)
     end
   end
-
-  # The node's own words for the same refusal.
-  defp invalid_identity(code, what, value),
-    do: Error.invalid(code, "#{what} #{inspect(value)} must match [A-Za-z0-9_-]{1,64}")
 
   defp with_replay_id(id, fun) do
     if UUID.valid?(id),
@@ -254,10 +250,6 @@ defmodule AnkusaConsole.Api.Admin do
 
   defp call(node, cred, name, path_params, opts) do
     {method, template} = Keyword.fetch!(@operations, name)
-
-    path =
-      Regex.replace(~r/\{(\w+)\}/, template, fn _whole, key -> Map.fetch!(path_params, key) end)
-
-    Api.request(node, :admin, cred, method, path, opts)
+    Api.request(node, :admin, cred, method, Api.path(template, path_params), opts)
   end
 end

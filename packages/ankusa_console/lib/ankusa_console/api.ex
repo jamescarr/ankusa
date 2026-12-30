@@ -113,6 +113,18 @@ defmodule AnkusaConsole.Api do
   @spec identity?(term()) :: boolean()
   def identity?(value), do: is_binary(value) and Regex.match?(@identity, value)
 
+  @doc false
+  # A path template's `{name}` placeholders filled from `params`.
+  @spec path(String.t(), %{String.t() => String.t()}) :: String.t()
+  def path(template, params),
+    do: Regex.replace(~r/\{(\w+)\}/, template, fn _whole, key -> Map.fetch!(params, key) end)
+
+  @doc false
+  # A tenant or source name refused before any request, in the node's own words.
+  @spec invalid_identity(String.t(), String.t(), term()) :: Error.t()
+  def invalid_identity(code, what, value),
+    do: Error.invalid(code, "#{what} #{inspect(value)} must match [A-Za-z0-9_-]{1,64}")
+
   defp port(node, :admin), do: node.port
   defp port(node, :routes), do: Map.get(node, :routes_port)
 
