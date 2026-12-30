@@ -36,6 +36,7 @@ fn ->
   end
 
   suspended = :ets.new(:drill_redis_suspended, [:public, :set])
+  witnesses = :ets.new(:drill_redis_witnesses, [:public, :set])
 
   suspend = fn ->
     tenant = Drill.fresh("redis")
@@ -53,6 +54,7 @@ fn ->
   # anyone listening heard it.
   witness = fn ->
     {:ok, pubsub} = Redix.PubSub.start_link(url)
+    :ets.insert(witnesses, {pubsub})
     {:ok, ref} = Redix.PubSub.subscribe(pubsub, channel, self())
 
     receive do
@@ -111,6 +113,14 @@ fn ->
   IO.puts("BOOT status=\#{status} health=\#{conn.status}")
   """
 
+  stop_witnesses = fn ->
+    for {pubsub} <- :ets.tab2list(witnesses), Process.alive?(pubsub) do
+      Redix.PubSub.stop(pubsub)
+    end
+
+    :ets.delete_all_objects(witnesses)
+  end
+
   ready_b? = fn ->
     try do
       Drill.admin(:b, :service, :get, "/ready").status == 200
@@ -140,7 +150,7 @@ fn ->
     unless within.(fn -> last_id.() == first.id end, 5_000),
       do: throw({:fail, "the source's last event is #{inspect(last_id.())}, not #{first.id}"})
 
-    Redix.PubSub.stop(elem(listener, 0))
+    stop_witnesses.()
 
     # ── the broker goes ──────────────────────────────────────────────────────
     {broker_down_boot, after_restart, second_event} =
@@ -204,6 +214,7 @@ fn ->
   catch
     {:fail, why} -> {:error, why}
   after
+    stop_witnesses.()
     within.(ready_b?, 30_000)
 
     for {tenant} <- :ets.tab2list(suspended),
