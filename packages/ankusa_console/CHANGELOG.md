@@ -180,3 +180,10 @@ All notable changes to the Ankusa console are documented here. It is the
   client address, why, the route that matched and the IP rule that decided,
   with a mark when the nodes would not treat it alike; the request is kept in
   the address.
+- The image's commands: `start`, `check-config` (prints `config ok: …` or the
+  `config error:` line and exits 78), `version`, `healthcheck`, and `remote`
+  and `rpc` to reach the running console over Erlang distribution, which
+  listens on loopback only. `docker.yml` builds and smoke-tests the image on
+  every change to the console or `sdk-elixir`, publishes
+  `jamescarr/ankusa-console:edge` from `main`, and releases it on an
+  `ankusa_console-vX.Y.Z` tag.

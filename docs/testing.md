@@ -47,7 +47,7 @@ gate.
 | `packages/sdk-*` | that SDK alone; its `check:package` runs its own `conformance_test`, so the shared `sdk conformance` job is only for `conformance/**` and the producer vectors core generates |
 | an adapter (`packages/ankusa_kafka`, `…_nats`, `…_rabbitmq`, `…_redis`) | that package, both crash drills (they ack through the image), and `examples` for the two an example path-depends on |
 | `packages/ankusa_server/**` | `ankusa_server` and both crash drills |
-| `packages/ankusa_console/**` | `ankusa_console` alone: no crash drill, no `examples`, and no `Docker image` run. The console is an HTTP client of the nodes that path-depends only on `sdk-elixir`, so neither a core nor a gateway change runs it; the `packages/ankusa/priv/openapi/**` and `packages/sdk-elixir/**` rows above are the only other paths that do |
+| `packages/ankusa_console/**` | `ankusa_console` alone: no crash drill and no `examples`; `docker.yml` builds and smoke-tests the console's image and neither node image (`scripts/ci/docker-packages.sh`). The console is an HTTP client of the nodes that path-depends only on `sdk-elixir`, so neither a core nor a gateway change runs it; the `packages/ankusa/priv/openapi/**` and `packages/sdk-elixir/**` rows above are the only other paths that do |
 | `conformance/**` | `sdk conformance` |
 | `examples/**`, `deploy/helm/**` | `examples` |
 | `tools/**` | `tools` and `examples` |
