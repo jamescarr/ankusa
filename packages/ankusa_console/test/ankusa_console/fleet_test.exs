@@ -217,6 +217,8 @@ defmodule AnkusaConsole.FleetTest do
           case :gen_tcp.connect(~c"127.0.0.1", port, [], 200) do
             {:ok, socket} -> :gen_tcp.close(socket) && false
             {:error, :econnrefused} -> true
+            # A listener being closed may reset a connection it had queued.
+            {:error, :econnreset} -> false
           end
         end)
       end

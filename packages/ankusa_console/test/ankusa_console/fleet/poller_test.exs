@@ -85,6 +85,25 @@ defmodule AnkusaConsole.Fleet.PollerTest do
     def run(node, _credential, state), do: Script.run(state, node)
   end
 
+  defmodule Slowing do
+    @moduledoc false
+    # A probe whose state carries its interval: 10 s until its first run, which
+    # shortens it to 50 ms.
+    @behaviour AnkusaConsole.Fleet.Probe
+
+    @impl true
+    def init(_node), do: 10_000
+    @impl true
+    def interval_ms(ms), do: ms
+    @impl true
+    def timeout_ms(_ms), do: 1_000
+    @impl true
+    def run(node, _credential, _ms) do
+      send(node.test, {:ran, node.id, :second, self()})
+      {:ok, %{}, 50}
+    end
+  end
+
   setup do
     key = System.unique_integer([:positive])
 
@@ -311,6 +330,16 @@ defmodule AnkusaConsole.Fleet.PollerTest do
 
     assert_receive {:"$gen_cast", {:routes_port, ^id, 4003}}, 1_000
     assert snapshot(ctx).facts.routes_port == 4003
+  end
+
+  test "a run that changes its probe's interval moves the next run to it", ctx do
+    %{id: id} = ctx
+    {opts, _script} = poller_opts(ctx, %{}, nil, probes: [liveness: Live, second: Slowing])
+    node = Map.put(opts[:node], :test, self())
+    start_supervised!({Poller, Keyword.put(opts, :node, node)}, id: :poller)
+
+    assert_receive {:ran, ^id, :second, _}, 1_000
+    assert_receive {:ran, ^id, :second, _}, 1_000
   end
 
   test "a run never overlaps the next, however short the interval", ctx do
