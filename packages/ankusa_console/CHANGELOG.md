@@ -105,3 +105,22 @@ All notable changes to the Ankusa console are documented here. It is the
   filter, `j`, `k` and the arrows move through a list, `?` lists every key.
   The single-letter keys do nothing while a field has focus and can be turned
   off from the list of keys.
+- The overview at `/`: the fleet on one screen. A strip of numbers (nodes by
+  status, ingest and delivery per second, pending, dead letters, held hooks,
+  suspended tenants, open breakers), a tile per node with its status, failing
+  checks and their reasons, ingest, queue and the age of its last answer,
+  live, an unreachable node dimmed with its last numbers; how the fleet
+  shares limits, quota counts, routes, sources and lifecycle events; and the
+  eight newest changes.
+- A node's page (`/nodes/:id`): its readiness checks with each reason in
+  words; its queue, dead-letter and quarantine numbers, its six series and its
+  busiest tenants; and its config as the node redacts it, read with the
+  operator's token, as a tree that folds with a filter over keys and values.
+  It follows the node live, and an unreachable node keeps its last answer,
+  dimmed, with its age.
+- A tenant's page at `/tenants/<id>`: where it stands on every edge node (the
+  limit in force and where it comes from, the quota's count and window, the
+  queue, the held hooks beside its share, the suspension), the held hooks and
+  quota counts added up for the fleet, whether the nodes agree on its limit
+  and its suspension, and its recent changes from each node's audit trail; a
+  change made on any node shows within seconds, without a reload.

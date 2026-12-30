@@ -18,9 +18,9 @@ defmodule AnkusaConsoleWeb.ShellTest do
   # Every address of the console: the page's title and the rail entry it marks.
   @pages [
     {"/", "Overview", "overview"},
-    {"/nodes/a", "Node", "overview"},
+    {"/nodes/a", "Node a", "overview"},
     {"/tenants", "Tenants", "tenants"},
-    {"/tenants/acme", "Tenant", "tenants"},
+    {"/tenants/acme", "acme", "tenants"},
     {"/routes", "Routes", "routes"},
     {"/sources", "Sources", "sources"},
     {"/dlq", "Dead letters", "dlq"},
@@ -28,6 +28,10 @@ defmodule AnkusaConsoleWeb.ShellTest do
     {"/quarantine", "Quarantine", "quarantine"},
     {"/activity", "Activity", "activity"}
   ]
+
+  # The pages built so far; every other address is a placeholder until its
+  # bullet builds it.
+  @built ["/", "/nodes/a", "/tenants/acme"]
 
   @rail ~w(overview tenants routes sources dlq replays quarantine activity)
   @labels [
@@ -81,7 +85,7 @@ defmodule AnkusaConsoleWeb.ShellTest do
                path
 
         assert view |> element("header h1") |> render() =~ title, path
-        assert has_element?(view, "main#main #placeholder"), path
+        assert path in @built or has_element?(view, "main#main #placeholder"), path
         assert has_element?(shell(view), "#fleet-status"), path
         assert page_title(view) == "#{title} · Ankusa console", path
       end
