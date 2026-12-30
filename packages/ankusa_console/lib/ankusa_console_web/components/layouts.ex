@@ -160,7 +160,12 @@ defmodule AnkusaConsoleWeb.Layouts do
           <.live_indicator />
         </header>
 
-        <main id="main" tabindex="-1" class="min-h-0 flex-1 overflow-y-auto px-6 py-6 outline-none">
+        <main
+          id="main"
+          tabindex="-1"
+          data-clamp-scroll
+          class="min-h-0 flex-1 overflow-y-auto px-6 py-6 outline-none"
+        >
           {render_slot(@inner_block)}
         </main>
       </div>
