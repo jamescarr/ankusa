@@ -168,3 +168,12 @@ All notable changes to the Ankusa console are documented here. It is the
   first, and a drifted route is repaired by applying one node's definition to
   all. Each node's answer stays in the route's panel, with Retry on the ones
   that failed.
+- The IP rules tab of the Routes page: the global rules on every node and
+  whether they agree; the default and the ordered rules edited in place (add,
+  move, remove), checked before anything is sent, reviewed key by key with
+  where they will be written, then written to every node with each node's
+  answer kept on the page; on drifted rules, one node's list to start from.
+  The Test a request tab: what each node would do with a method, a path and a
+  client address, why, the route that matched and the IP rule that decided,
+  with a mark when the nodes would not treat it alike; the request is kept in
+  the address.
