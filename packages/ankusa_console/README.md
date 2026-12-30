@@ -25,6 +25,10 @@ mix run --no-start dev/seed.exs   # last line: SEEDED tenants=4 routes_a=4 …
 mix phx.server
 ```
 
+The development console reads node `a`'s lifecycle events from that NATS
+(`console.lifecycle` on `localhost:4233`), so a change made there shows at
+once rather than at the next read of the node's audit trail.
+
 | | node `a` | node `b` |
 | --- | --- | --- |
 | ingest | `localhost:4100` | `localhost:4110` |

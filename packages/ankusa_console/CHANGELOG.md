@@ -221,3 +221,21 @@ All notable changes to the Ankusa console are documented here. It is the
   page or from "Replay these" on Dead letters, starts a dead-letter replay or
   a quarantine release on every node that can run it under one job id, after
   a review naming those nodes, and opens it.
+- Lifecycle events from NATS (`ANKUSA_CONSOLE_EVENTS=nats`): a plain
+  subscription on `ANKUSA_CONSOLE_NATS_SUBJECT` that takes every event from
+  the moment it is made and never answers a message (the node's JetStream
+  acknowledgement is the stream's to send). It subscribes again by itself when
+  the connection comes back, and reports why it is disconnected meanwhile.
+  The development console reads node `a`'s events from the fleet's NATS.
+- Writing sources from the Sources page: New source (a name and its JSON
+  spec, parsed as it is typed) and Edit (the entry as the nodes show it),
+  reviewed key by key with where they will be written, then written to every
+  node that keeps the fleet's sources, each node's answer kept in the
+  source's panel with Retry on the ones that failed. A value a node hides
+  (`[REDACTED]`) must be replaced before a review; `verify.secret` may be left
+  out instead and each node keeps its own. A save creates the source on a
+  node that lacks it. A node's refusal is shown in its own words, and a name
+  that exists links to that source. A created source on a fleet with routes
+  enabled offers the route a hook needs. Delete asks first; a node whose
+  queue still holds deliveries of the source says how many, and they can be
+  dead-lettered so the source is deleted.
