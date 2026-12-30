@@ -98,6 +98,32 @@ All notable changes to the Ankusa console are documented here. It is the
   reads the fleet again at most once a second when it changed
   (`AnkusaConsoleWeb.Refresh`); and, in development, every one of them in
   every state at `/dev/gallery`.
+- The Tenants page (`/tenants`): open any tenant by its id, and the lists the
+  nodes can give, since no endpoint lists a fleet's tenants: the tenants with a
+  limit of their own, page by page, each marked In sync or Drifted across the
+  nodes; the busiest tenants by the nodes' metrics; and, on request, the
+  tenants suspended recently according to the nodes' audit trails, each
+  confirmed with its node, beside each node's own count of suspended tenants.
+- Keys and the command palette: `Cmd/Ctrl+K` (or "Go to…" in every page's
+  header) opens a palette of every destination, a tenant or route by its id,
+  each node, the theme, the rail, the list of keys and Sign out, filtered as
+  you type; `g` then a letter goes to each destination, `/` focuses the page's
+  filter, `j`, `k` and the arrows move through a list, `?` lists every key.
+  The single-letter keys do nothing while a field has focus and can be turned
+  off from the list of keys.
+- The overview at `/`: the fleet on one screen. A strip of numbers (nodes by
+  status, ingest and delivery per second, pending, dead letters, held hooks,
+  suspended tenants, open breakers), a tile per node with its status, failing
+  checks and their reasons, ingest, queue and the age of its last answer,
+  live, an unreachable node dimmed with its last numbers; how the fleet
+  shares limits, quota counts, routes, sources and lifecycle events; and the
+  eight newest changes.
+- A node's page (`/nodes/:id`): its readiness checks with each reason in
+  words; its queue, dead-letter and quarantine numbers, its six series and its
+  busiest tenants; and its config as the node redacts it, read with the
+  operator's token, as a tree that folds with a filter over keys and values.
+  It follows the node live, and an unreachable node keeps its last answer,
+  dimmed, with its age.
 - A tenant's page at `/tenants/<id>`: where it stands on every edge node (the
   limit in force and where it comes from, the quota's count and window, the
   queue, the held hooks beside its share, the suspension), the held hooks and

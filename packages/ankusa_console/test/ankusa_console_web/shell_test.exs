@@ -18,7 +18,7 @@ defmodule AnkusaConsoleWeb.ShellTest do
   # Every address of the console: the page's title and the rail entry it marks.
   @pages [
     {"/", "Overview", "overview"},
-    {"/nodes/a", "Node", "overview"},
+    {"/nodes/a", "Node a", "overview"},
     {"/tenants", "Tenants", "tenants"},
     {"/tenants/acme", "acme", "tenants"},
     {"/routes", "Routes", "routes"},
@@ -31,7 +31,7 @@ defmodule AnkusaConsoleWeb.ShellTest do
 
   # The pages built so far; every other address is a placeholder until its
   # bullet builds it.
-  @built ["/tenants/acme"]
+  @built ["/", "/nodes/a", "/tenants", "/tenants/acme"]
 
   @rail ~w(overview tenants routes sources dlq replays quarantine activity)
   @labels [
