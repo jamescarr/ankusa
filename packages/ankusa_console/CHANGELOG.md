@@ -14,6 +14,11 @@ All notable changes to the Ankusa console are documented here. It is the
   longer lost: a page or panel whose content got shorter keeps a scroll
   offset that content has, so the button no longer jumps under the pointer.
 
+### Removed
+
+- The "This page is not built yet" placeholder page: every destination of the
+  rail is a built page.
+
 ### Added
 
 - The package: a Phoenix LiveView app on port 4005 that answers `GET /health`
