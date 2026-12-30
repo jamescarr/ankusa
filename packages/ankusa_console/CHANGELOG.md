@@ -180,6 +180,15 @@ All notable changes to the Ankusa console are documented here. It is the
   client address, why, the route that matched and the IP rule that decided,
   with a mark when the nodes would not treat it alike; the request is kept in
   the address.
+- The Dead letters page (`/dlq`): a tab per dispatch node with its count, and
+  that node's dead letters, newest first, with when, the tenant, the source,
+  the sink's number, the error class, the reason, the size and the id;
+  filtered by tenant, source, sink, error class and time, the filters kept in
+  the address; Next pages with the node's own cursor, and a short page says
+  that the node examines a bounded part of its dead letters per request. A row
+  opens the dead letter in a panel (bodies are never returned). "Replay these"
+  carries the filters to Replays, and a change on the node shows "This list
+  changed" instead of moving the list.
 - The Sources page: a tenant's sources made through the API, in name order,
   each with its source id, where a hook for it is posted as the fleet routes,
   its verifier and sinks, and whether the nodes agree (In sync, Drifted, the
