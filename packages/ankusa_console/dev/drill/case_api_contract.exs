@@ -1,7 +1,8 @@
 # API-2: every operation the console calls, held against core's OpenAPI
 # document (`packages/ankusa/priv/openapi/admin.v1.yaml`): the same method and
 # path under its `operationId`, the camel-case form of the function's name
-# (`get_routes_health` is `getHealth`). Only the five source operations, which
+# (`get_routes_health` is `getHealth`: the document has one `GET /health`,
+# which it says the routes listener also serves). Only the five source operations, which
 # the node serves outside the document, may be missing from it.
 
 fn ->

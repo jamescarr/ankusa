@@ -11,7 +11,9 @@ defmodule AnkusaConsole.Api.ContractTest do
   # Served by the node, not in the document.
   @undocumented ~w(list_sources create_source get_source update_source delete_source)a
 
-  # `getHealth` on both listeners; the console names the second one apart.
+  # The document has one `GET /health` path (`getHealth`, the operator API's)
+  # and says the routes listener serves it too, so the routes listener's
+  # health is held against that same entry.
   @operation_ids %{get_routes_health: "getHealth"}
 
   @methods ~w(get put post patch delete)
