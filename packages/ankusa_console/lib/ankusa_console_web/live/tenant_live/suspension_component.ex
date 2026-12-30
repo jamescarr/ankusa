@@ -64,6 +64,7 @@ defmodule AnkusaConsoleWeb.TenantLive.SuspensionComponent do
       writing: nil,
       last_write: nil,
       result: nil,
+      previous: [],
       write_error: nil
     }
   end
@@ -159,8 +160,18 @@ defmodule AnkusaConsoleWeb.TenantLive.SuspensionComponent do
           fn -> Suspension.reset_quota(credential, tenant, opts) end
       end
 
+    # What a reset cleared is the page's only record of it: a retry of the
+    # nodes that failed keeps the counts the others answered.
+    previous = if only && write == :reset_quota, do: socket.assigns.previous, else: []
+
     socket
-    |> assign(writing: write, last_write: write, result: nil, write_error: nil)
+    |> assign(
+      writing: write,
+      last_write: write,
+      result: nil,
+      write_error: nil,
+      previous: previous
+    )
     |> start_async(:write, fn -> {tenant, run.()} end)
   end
 
@@ -175,7 +186,13 @@ defmodule AnkusaConsoleWeb.TenantLive.SuspensionComponent do
     # The page reads the usage again; a token the fleet no longer accepts ends
     # the session there.
     send(self(), {:changed, :tenant, tenant})
-    socket = assign(socket, writing: nil, result: result)
+
+    socket =
+      assign(socket,
+        writing: nil,
+        result: result,
+        previous: previous(socket.assigns.last_write, socket.assigns.previous, result)
+      )
 
     # What a node applied is in force now: the form takes the next read.
     if Enum.any?(result.outcomes, &(&1.result == :applied)),
@@ -202,8 +219,7 @@ defmodule AnkusaConsoleWeb.TenantLive.SuspensionComponent do
     assigns =
       assign(assigns,
         target_ids: Enum.flat_map(assigns.groups, &Targets.node_ids/1),
-        quota_ids: Enum.flat_map(assigns.quota_groups, &Targets.node_ids/1),
-        previous: previous(assigns.last_write, assigns.result)
+        quota_ids: Enum.flat_map(assigns.quota_groups, &Targets.node_ids/1)
       )
 
     ~H"""
@@ -306,8 +322,14 @@ defmodule AnkusaConsoleWeb.TenantLive.SuspensionComponent do
           </.data_table>
         </section>
 
-        <section :if={resumable?(@usage)} id="suspension-resume" class="space-y-2">
+        <%!-- After a resume the note stays: what was held is still held. --%>
+        <section
+          :if={resumable?(@usage) or @last_write == :resume}
+          id="suspension-resume"
+          class="space-y-2"
+        >
           <button
+            :if={resumable?(@usage)}
             id="suspension-resume-button"
             type="button"
             class="btn"
@@ -485,8 +507,18 @@ defmodule AnkusaConsoleWeb.TenantLive.SuspensionComponent do
     end
   end
 
-  defp previous(:reset_quota, %Write.Result{} = result), do: Suspension.previous(result)
-  defp previous(_write, _result), do: []
+  # The counts a reset answered, by node: a retry's answers replace those of
+  # the same nodes and keep the others'.
+  defp previous(:reset_quota, kept, %Write.Result{} = result) do
+    answered = Suspension.previous(result)
+
+    kept
+    |> Enum.reject(fn {id, _count} -> List.keymember?(answered, id, 0) end)
+    |> Enum.concat(answered)
+    |> Enum.sort_by(&elem(&1, 0))
+  end
+
+  defp previous(_write, _kept, _result), do: []
 
   defp first_error(%Usage{nodes: nodes}),
     do: hd(for({_id, {:error, error}} <- nodes, do: error))

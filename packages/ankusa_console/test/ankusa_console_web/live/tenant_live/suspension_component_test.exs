@@ -96,6 +96,9 @@ defmodule AnkusaConsoleWeb.TenantLive.SuspensionComponentTest do
 
     assert has_element?(view, "#suspension-result[data-status=applied]")
     assert hooks(tenant) == [201, 201]
+    # What was held stays held: the link to it stays after the resume.
+    refute has_element?(view, "#suspension-resume-button")
+    assert has_element?(view, "#suspension-held-link")
   end
 
   test "a reason over 256 bytes is refused before anything is sent", %{conn: conn, tenant: tenant} do
@@ -164,6 +167,8 @@ defmodule AnkusaConsoleWeb.TenantLive.SuspensionComponentTest do
     end
 
     for _ <- 1..3, do: assert(post_hook(:a, tenant, "orders", %{n: 1}).status == 201)
+    # A hook writes no audit row: tell the page its tenant changed.
+    AnkusaConsole.Changed.broadcast(:tenant, tenant)
 
     eventually(
       fn -> has_element?(view, "#quota-reset [data-node=a]", "3 of 100 hooks") end,
