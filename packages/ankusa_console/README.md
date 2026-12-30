@@ -69,6 +69,23 @@ one is in `AnkusaConsole.Config`):
 | `ANKUSA_CONSOLE_IP`, `ANKUSA_CONSOLE_PORT` | the listener, `0.0.0.0` in the image and `4005` |
 | `ANKUSA_CONSOLE_EVENTS` | `nats`, `kafka`, `redis`: where the fleet's lifecycle events are read |
 
+The image's entrypoint takes one command (`start` when none is given):
+
+| Command | Does |
+| --- | --- |
+| `start` | runs the console |
+| `check-config` | checks the environment and prints `config ok: <n> nodes, auth <mode>, events <sources or none>`, or the `config error:` line and exits 78 |
+| `version` | prints `ankusa_console <version>` |
+| `healthcheck` | exits 0 when `GET /health` answers on `ANKUSA_CONSOLE_PORT`: the image's `HEALTHCHECK` |
+| `remote` | an IEx shell attached to the running console (`docker exec -it <container> docker-entrypoint remote`) |
+| `rpc EXPR` | evaluates `EXPR` inside the running console and prints what it prints |
+
+Anything else runs as given (`docker run --rm -it jamescarr/ankusa-console:dev
+sh`). Erlang distribution, which `remote` and `rpc` use, listens on loopback
+only, so nothing outside the container can reach it; the container runs as the
+user `ankusa`. `mise run docker:smoke ankusa_console` builds the image and
+checks all of this (`scripts/smoke.sh`).
+
 ## Signing in
 
 An operator signs in at `/sign-in` with an Ankusa admin token; against the

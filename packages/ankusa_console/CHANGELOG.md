@@ -188,3 +188,10 @@ All notable changes to the Ankusa console are documented here. It is the
   links that test its path and make the route a hook needs. Below, the
   sources the nodes' config files define, which the sources API never lists,
   with the nodes that define each. A tenant's Sources tab lists its sources.
+- The image's commands: `start`, `check-config` (prints `config ok: …` or the
+  `config error:` line and exits 78), `version`, `healthcheck`, and `remote`
+  and `rpc` to reach the running console over Erlang distribution, which
+  listens on loopback only. `docker.yml` builds and smoke-tests the image on
+  every change to the console or `sdk-elixir`, publishes
+  `jamescarr/ankusa-console:edge` from `main`, and releases it on an
+  `ankusa_console-vX.Y.Z` tag.
