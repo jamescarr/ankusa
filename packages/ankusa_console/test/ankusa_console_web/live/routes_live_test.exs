@@ -176,12 +176,12 @@ defmodule AnkusaConsoleWeb.RoutesLiveTest do
   test "the tabs, and the editor's panel for a new route and an edit", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/routes?#{[tab: "ip-rules"]}")
     assert has_element?(view, "#tab-ip-rules.tab-active")
-    assert has_element?(view, "[data-placeholder=ip-rules]")
+    assert eventually(fn -> has_element?(view, "#ip-rules-form") end, 10_000)
     refute has_element?(view, "#routes-list")
 
     {:ok, view, _html} = live(conn, ~p"/routes?#{[tab: "test", path: "/webhooks/x"]}")
     assert has_element?(view, "#tab-test.tab-active")
-    assert has_element?(view, "[data-placeholder=dry-run]")
+    assert has_element?(view, ~s|#dry-run-path[value="/webhooks/x"]|)
 
     {:ok, view, _html} = live(conn, ~p"/routes")
     view |> element("#route-new") |> render_click()

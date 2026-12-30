@@ -157,3 +157,12 @@ All notable changes to the Ankusa console are documented here. It is the
   revision and last change; and a note when nodes keep routes in memory (they
   forget the ones made through the API on a restart) or have route management
   off. A tenant's Routes tab lists the routes that tenant owns.
+- The IP rules tab of the Routes page: the global rules on every node and
+  whether they agree; the default and the ordered rules edited in place (add,
+  move, remove), checked before anything is sent, reviewed key by key with
+  where they will be written, then written to every node with each node's
+  answer kept on the page; on drifted rules, one node's list to start from.
+  The Test a request tab: what each node would do with a method, a path and a
+  client address, why, the route that matched and the IP rule that decided,
+  with a mark when the nodes would not treat it alike; the request is kept in
+  the address.
