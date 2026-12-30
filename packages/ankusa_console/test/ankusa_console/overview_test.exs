@@ -243,6 +243,16 @@ defmodule AnkusaConsole.OverviewTest do
 
       assert row(rows, :lifecycle).state == :same
       assert row(rows, :lifecycle).values == [%{value: sinks, nodes: ["a", "b"]}]
+
+      two = [%{type: :nats, address: "events"}, %{type: :kafka, address: "events"}]
+
+      rows =
+        Overview.sharing([
+          snapshot("a", facts: facts(lifecycle_sinks: two)),
+          snapshot("b", facts: facts(lifecycle_sinks: Enum.reverse(two)))
+        ])
+
+      assert row(rows, :lifecycle).state == :same
     end
   end
 end

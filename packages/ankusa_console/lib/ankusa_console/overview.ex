@@ -199,8 +199,11 @@ defmodule AnkusaConsole.Overview do
         known
         |> Enum.filter(&(not edge_only? or "edge" in &1.facts.roles))
         |> Enum.map(&{&1.node_id, value(resource, &1.facts)})
-        |> Enum.group_by(&elem(&1, 1), &elem(&1, 0))
-        |> Enum.map(fn {value, nodes} -> %{value: value, nodes: Enum.sort(nodes)} end)
+        |> Enum.sort()
+        |> Enum.group_by(fn {_id, value} -> same(resource, value) end)
+        |> Enum.map(fn {_same, [{_first, value} | _] = held} ->
+          %{value: value, nodes: Enum.map(held, &elem(&1, 0))}
+        end)
         |> Enum.sort_by(&hd(&1.nodes))
 
       %{
@@ -217,6 +220,11 @@ defmodule AnkusaConsole.Overview do
   defp value(:routes, facts), do: facts.routes
   defp value(:sources, facts), do: facts.sources
   defp value(:lifecycle, facts), do: facts.lifecycle_sinks
+
+  # What makes two values one: the same places in another order are the same
+  # places (a value keeps the first node's order).
+  defp same(:lifecycle, sinks), do: Enum.sort_by(sinks, &{&1.type, &1.address})
+  defp same(_resource, value), do: value
 
   defp scope({:fleet, store}), do: {:shared, store}
   defp scope(:node), do: :node

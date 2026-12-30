@@ -16,9 +16,10 @@ defmodule AnkusaConsoleWeb.OverviewLive do
   Everything comes from ETS, so the first, unconnected render already carries
   it. Connected, the page follows `"fleet"`, `"activity"` and `"changed"`: on
   `{:fleet, :node, id}` it reads that node's snapshot alone, re-renders its
-  tile and sums the strip again from the tiles it holds; the sharing table is
-  read again through `AnkusaConsoleWeb.Refresh` when a node's facts changed,
-  on `{:fleet, :nodes}` and on `{:changed, :node_config, _}`.
+  tile and sums the strip again from the tiles it holds. Every tile and the
+  sharing table are read again through `AnkusaConsoleWeb.Refresh` when a
+  node's facts changed or it left, on `{:fleet, :nodes}` and on
+  `{:changed, :node_config, _}`.
 
   For scripts that read the page (`examples/console/run.sh`): a tile carries
   `data-node-id` and `data-status`, a sharing row `data-sharing` as
@@ -79,8 +80,7 @@ defmodule AnkusaConsoleWeb.OverviewLive do
     {:noreply, socket}
   end
 
-  def handle_info({:fleet, :nodes}, socket),
-    do: {:noreply, socket |> load_tiles(Fleet.snapshots()) |> Refresh.dirty()}
+  def handle_info({:fleet, :nodes}, socket), do: {:noreply, Refresh.dirty(socket)}
 
   def handle_info({:changed, :node_config, _key}, socket), do: {:noreply, Refresh.dirty(socket)}
   def handle_info({:changed, _kind, _key}, socket), do: {:noreply, socket}
@@ -134,12 +134,21 @@ defmodule AnkusaConsoleWeb.OverviewLive do
 
   defp tile_dom_id(id), do: "tile-#{id}"
 
+  # Every snapshot, and the sharing table from them: the membership or a
+  # node's facts changed.
   @impl Refresh
-  def read(_socket), do: &Overview.sharing/0
+  def read(_socket) do
+    fn ->
+      snapshots = Fleet.snapshots()
+      {snapshots, Overview.sharing(snapshots)}
+    end
+  end
 
   @impl Refresh
-  def loaded({:ok, sharing}, socket), do: assign(socket, :sharing, sharing)
-  # The table shown stays: it was read from the same table a moment ago.
+  def loaded({:ok, {snapshots, sharing}}, socket),
+    do: socket |> assign(:sharing, sharing) |> load_tiles(snapshots)
+
+  # What is shown stays: it was read from the same tables a moment ago.
   def loaded({:exit, _reason}, socket), do: socket
 
   @impl true
@@ -231,7 +240,7 @@ defmodule AnkusaConsoleWeb.OverviewLive do
         <section aria-labelledby="sharing-title" class="space-y-3">
           <h2 id="sharing-title" class="text-lg font-semibold">How this fleet shares state</h2>
           <.data_table id="sharing" rows={@sharing} row_id={&"sharing-#{&1.resource}"}>
-            <:col :let={row} label="State">
+            <:col :let={row} label="What">
               <span data-sharing={"#{row.resource}:#{row.state}"} class="font-medium">
                 {resource_label(row.resource)}
               </span>

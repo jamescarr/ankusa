@@ -81,7 +81,9 @@ defmodule AnkusaConsoleWeb.ShellTest do
                path
 
         assert view |> element("header h1") |> render() =~ title, path
-        assert has_element?(view, "main#main > *"), path
+        # The overview is built; every other page is still a placeholder.
+        built = if path == "/", do: "main#main #tiles", else: "main#main #placeholder"
+        assert has_element?(view, built), path
         assert has_element?(shell(view), "#fleet-status"), path
         assert page_title(view) == "#{title} · Ankusa console", path
       end
