@@ -10,6 +10,13 @@ defmodule AnkusaConsole.Application do
     # The environment first: a bad one stops the VM (exit 78) before anything
     # starts.
     config = Config.load_or_halt!()
+
+    event_sources =
+      case AnkusaConsole.Events.Supervisor.sources(config) do
+        {:ok, sources} -> sources
+        {:error, message} -> Config.halt!(message)
+      end
+
     Config.put(config)
     AnkusaConsoleWeb.Plugs.SSL.configure(config)
     AnkusaConsoleWeb.Plugs.Session.configure(config)
@@ -27,6 +34,9 @@ defmodule AnkusaConsole.Application do
           AnkusaConsole.Activity,
           AnkusaConsole.Alerts,
           {AnkusaConsole.Fleet.Supervisor, config},
+          # The lifecycle event sources: after the fleet, whose pollers an
+          # event pokes.
+          {AnkusaConsole.Events.Supervisor, sources: event_sources},
           {AnkusaConsole.Sessions, ttl_ms: config.session_ttl_s * 1_000},
           AnkusaConsoleWeb.Endpoint
         ]

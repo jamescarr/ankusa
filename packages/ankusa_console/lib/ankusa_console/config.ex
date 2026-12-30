@@ -201,9 +201,18 @@ defmodule AnkusaConsole.Config do
         config
 
       {:error, message} ->
-        IO.write(:stderr, "config error: " <> message <> "\n")
-        System.halt(78)
+        halt!(message)
     end
+  end
+
+  @doc """
+  Print `config error: <message>` on stderr and stop the VM with status 78:
+  an environment the console cannot run with.
+  """
+  @spec halt!(String.t()) :: no_return()
+  def halt!(message) when is_binary(message) do
+    IO.write(:stderr, "config error: " <> message <> "\n")
+    System.halt(78)
   end
 
   @doc "Keeps the configuration the application booted with."

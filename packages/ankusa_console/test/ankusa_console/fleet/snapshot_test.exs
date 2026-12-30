@@ -73,4 +73,18 @@ defmodule AnkusaConsole.Fleet.SnapshotTest do
     assert Snapshot.get("b", snapshots) == nil
     assert Snapshot.statuses(statuses) == %{"a" => :connecting}
   end
+
+  test "instances/1 names each node's instance, nil while its facts are unknown" do
+    key = System.unique_integer([:positive])
+    {snapshots, _statuses} = tables = Snapshot.create_tables(:"inst_#{key}", :"inst_st_#{key}")
+
+    Snapshot.put(
+      Snapshot.merge(Snapshot.new("a", 0), %{facts: %AnkusaConsole.Fleet.Facts{instance: "east"}}),
+      tables
+    )
+
+    Snapshot.put(Snapshot.new("b", 0), tables)
+
+    assert Enum.sort(Snapshot.instances(snapshots)) == [{"a", "east"}, {"b", nil}]
+  end
 end
