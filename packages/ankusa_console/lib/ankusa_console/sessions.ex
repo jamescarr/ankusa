@@ -45,7 +45,9 @@ defmodule AnkusaConsole.Sessions do
   (this module; `nil` for none); `:table` (`#{inspect(@table)}`);
   `:max_sessions` (#{@max_sessions}); `:max_addresses` (#{@max_addresses});
   `:sweep_ms` (#{@sweep_ms}); `:window_ms` (#{@window_ms}), the window ten
-  attempts are counted in.
+  attempts are counted in; `:now`, a function of no arguments that returns the
+  time in milliseconds (the VM's monotonic clock), so a test moves time
+  itself.
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) do
@@ -63,14 +65,13 @@ defmodule AnkusaConsole.Sessions do
   @doc """
   The credential of a live session, marking it used; `nil` for an id that
   is unknown, deleted or idle past its TTL. Reads the table without calling
-  the process.
+  the process. `now` is the time in milliseconds on the clock the process
+  was started with (a test passes its own clock's).
   """
-  @spec fetch(term(), atom()) :: Credential.t() | nil
-  def fetch(id, table \\ @table)
+  @spec fetch(term(), atom(), integer()) :: Credential.t() | nil
+  def fetch(id, table \\ @table, now \\ now_ms())
 
-  def fetch(id, table) when is_binary(id) do
-    now = now_ms()
-
+  def fetch(id, table, now) when is_binary(id) do
     case :ets.lookup(table, id) do
       [{^id, credential, last_seen, ttl}] when now - last_seen <= ttl ->
         :ets.update_element(table, id, {3, now})
@@ -85,7 +86,7 @@ defmodule AnkusaConsole.Sessions do
     end
   end
 
-  def fetch(_id, _table), do: nil
+  def fetch(_id, _table, _now), do: nil
 
   @doc "Deletes a session. An unknown id is no change."
   @spec delete(term(), atom()) :: :ok
@@ -143,6 +144,7 @@ defmodule AnkusaConsole.Sessions do
       max_addresses: Keyword.get(opts, :max_addresses, @max_addresses),
       window_ms: Keyword.get(opts, :window_ms, @window_ms),
       sweep_ms: Keyword.get(opts, :sweep_ms, @sweep_ms),
+      now: Keyword.get(opts, :now, &now_ms/0),
       slots: %{}
     }
 
@@ -154,7 +156,7 @@ defmodule AnkusaConsole.Sessions do
   def handle_call({:create, credential}, _from, state) do
     if :ets.info(state.table, :size) >= state.max_sessions, do: drop_longest_idle(state.table)
     id = :crypto.strong_rand_bytes(@id_bytes)
-    :ets.insert(state.table, {id, credential, now_ms(), state.ttl_ms})
+    :ets.insert(state.table, {id, credential, state.now.(), state.ttl_ms})
     {:reply, id, state}
   end
 
@@ -181,7 +183,7 @@ defmodule AnkusaConsole.Sessions do
     do: {:noreply, %{state | slots: Map.delete(state.slots, ref)}}
 
   def handle_info(:sweep, state) do
-    now = now_ms()
+    now = state.now.()
 
     # Sessions unused past their own TTL, and the counts of finished windows.
     :ets.select_delete(state.table, [
@@ -215,7 +217,7 @@ defmodule AnkusaConsole.Sessions do
   end
 
   defp count_attempt(key, state) do
-    window = window(now_ms(), state)
+    window = window(state.now.(), state)
 
     case :ets.lookup(state.attempts, key) do
       [{^key, ^window, count}] when count >= @attempts_per_window ->

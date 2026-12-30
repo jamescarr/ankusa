@@ -28,7 +28,18 @@ defmodule AnkusaConsole.Dev.StubNode do
 
   With `:silent`, every connection is accepted and kept open, and nothing is
   ever read from it or written to it: a request to it waits until its caller's
-  own deadline.
+  own deadline. Its listen queue holds a whole pool's burst of connects, so
+  none of them waits for a SYN to be sent again.
+
+  `start(:silent, notify: pid)` also sends `pid` one message per connection
+  it accepts, in the order it accepts them:
+
+      {:stub_accepted, port, count, peer}
+
+  where `port` is the stub's port, `count` the number of connections it has
+  accepted so far (1 for the first), and `peer` the `{address, port}` the
+  connection comes from (`nil` when the socket cannot tell). A test waits on
+  these instead of on time.
   """
 
   @type answer ::
@@ -36,19 +47,22 @@ defmodule AnkusaConsole.Dev.StubNode do
           | {Plug.Conn.status(), iodata() | map() | list() | nil}
           | {Plug.Conn.status(), [{String.t(), String.t()}], iodata() | map() | list() | nil}
 
-  @doc "Start a stub node. Returns its host, port and base URL."
-  @spec start((Plug.Conn.t() -> answer()) | :silent) :: %{
+  @doc """
+  Start a stub node. Returns its host, port and base URL. Option, for
+  `:silent` only: `:notify`, a pid told of every accepted connection.
+  """
+  @spec start((Plug.Conn.t() -> answer()) | :silent, keyword()) :: %{
           host: String.t(),
           port: :inet.port_number(),
           url: String.t(),
           pid: pid()
         }
-  def start(fun_or_silent)
-      when is_function(fun_or_silent, 1) or fun_or_silent == :silent do
+  def start(fun_or_silent, opts \\ [])
+      when (is_function(fun_or_silent, 1) and opts == []) or fun_or_silent == :silent do
     {:ok, _} = Application.ensure_all_started(:bandit)
     caller = self()
     ref = make_ref()
-    {pid, monitor} = spawn_monitor(fn -> guard(caller, ref, fun_or_silent) end)
+    {pid, monitor} = spawn_monitor(fn -> guard(caller, ref, fun_or_silent, opts) end)
 
     receive do
       {^ref, port} ->
@@ -65,9 +79,9 @@ defmodule AnkusaConsole.Dev.StubNode do
   end
 
   # The guardian: owns the listener, and stops it when the caller goes.
-  defp guard(caller, ref, what) do
+  defp guard(caller, ref, what, opts) do
     caller_monitor = Process.monitor(caller)
-    {port, stop} = listen(what)
+    {port, stop} = listen(what, opts)
     send(caller, {ref, port})
 
     receive do
@@ -75,12 +89,23 @@ defmodule AnkusaConsole.Dev.StubNode do
     end
   end
 
-  defp listen(:silent) do
+  defp listen(:silent, opts) do
+    # gen_tcp's default backlog is 5. A pool that connects 50 times at once
+    # overflows it: Linux drops the SYNs that do not fit and the client sends
+    # them again after 1 s and 3 s, past a 2 s connect timeout, so some of the
+    # 50 never connect at all.
     {:ok, socket} =
-      :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}, active: false, reuseaddr: true])
+      :gen_tcp.listen(0, [
+        :binary,
+        ip: {127, 0, 0, 1},
+        active: false,
+        reuseaddr: true,
+        backlog: 1024
+      ])
 
     {:ok, port} = :inet.port(socket)
-    acceptor = spawn_link(fn -> accept(socket, []) end)
+    notify = Keyword.get(opts, :notify)
+    acceptor = spawn_link(fn -> accept(socket, [], port, 0, notify) end)
 
     stop = fn ->
       Process.unlink(acceptor)
@@ -91,7 +116,7 @@ defmodule AnkusaConsole.Dev.StubNode do
     {port, stop}
   end
 
-  defp listen(fun) do
+  defp listen(fun, _opts) do
     {:ok, server} =
       Bandit.start_link(
         plug: {__MODULE__.Handler, fun},
@@ -105,11 +130,23 @@ defmodule AnkusaConsole.Dev.StubNode do
   end
 
   # Keeps every accepted socket, so none of them is closed until the guardian
-  # stops this process.
-  defp accept(listener, kept) do
+  # stops this process, and tells `notify` of each one.
+  defp accept(listener, kept, port, count, notify) do
     case :gen_tcp.accept(listener) do
-      {:ok, socket} -> accept(listener, [socket | kept])
-      {:error, :closed} -> :ok
+      {:ok, socket} ->
+        count = count + 1
+        if is_pid(notify), do: send(notify, {:stub_accepted, port, count, peer(socket)})
+        accept(listener, [socket | kept], port, count, notify)
+
+      {:error, :closed} ->
+        :ok
+    end
+  end
+
+  defp peer(socket) do
+    case :inet.peername(socket) do
+      {:ok, peer} -> peer
+      {:error, _reason} -> nil
     end
   end
 

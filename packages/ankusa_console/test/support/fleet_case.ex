@@ -21,8 +21,12 @@ defmodule AnkusaConsole.FleetCase do
       `/webhooks/<tenant>/<source>`;
     * `fresh/1`, a tenant, source name or route id no other test uses;
     * `eventually/2`, a condition polled until it holds;
-    * `stub_node/1`, a node that answers as the test says
-      (`AnkusaConsole.Dev.StubNode`).
+    * `stub_node/2`, a node that answers as the test says
+      (`AnkusaConsole.Dev.StubNode`); `stub_node(:silent, notify: self())`
+      also tells the test of every connection it accepts;
+    * `audit_settled/1`, a wait until the console has heard everything the
+      nodes' audit trails hold, for a page test that asserts nothing more
+      arrives.
 
   A test that changes fleet-wide state (the IP rules) is tagged `:global`,
   runs with `async: false`, and puts it back.
@@ -135,9 +139,51 @@ defmodule AnkusaConsole.FleetCase do
     poll(fun, deadline, timeout_ms)
   end
 
-  @doc "A stub node (`AnkusaConsole.Dev.StubNode.start/1`), stopped with the test."
-  @spec stub_node((Plug.Conn.t() -> term()) | :silent) :: map()
-  def stub_node(fun_or_silent), do: AnkusaConsole.Dev.StubNode.start(fun_or_silent)
+  @doc """
+  A stub node (`AnkusaConsole.Dev.StubNode.start/2`), stopped with the test.
+  Option, for `:silent`: `notify: pid`, sent
+  `{:stub_accepted, port, count, peer}` for every connection it accepts.
+  """
+  @spec stub_node((Plug.Conn.t() -> term()) | :silent, keyword()) :: map()
+  def stub_node(fun_or_silent, opts \\ []),
+    do: AnkusaConsole.Dev.StubNode.start(fun_or_silent, opts)
+
+  @doc """
+  Wait until the console has heard everything the nodes' audit trails hold:
+  each node's audit probe keeps the trail's newest row and no run of it is
+  going, so every `"changed"`, `"activity"` and alert message for a change
+  made before the call has been sent. A page test calls it before asserting
+  that nothing more arrives. Fails the test after `timeout_ms`, a safety net.
+  """
+  @spec audit_settled(pos_integer()) :: true
+  def audit_settled(timeout_ms \\ 30_000) do
+    AnkusaConsole.Fleet.poke(["a", "b"], :audit)
+    eventually(fn -> Enum.all?([a: "a", b: "b"], &read_to_end?/1) end, timeout_ms)
+  end
+
+  # The node is read before its poller: a probe state that already keeps that
+  # row, with no run going, means the run that read it has ended, and a run
+  # sends what it announces before it ends.
+  defp read_to_end?({node, id}) do
+    newest =
+      case admin(node, :service, :get, "/v1/audit", params: [limit: 1]).body do
+        %{"entries" => [%{"seq" => seq} | _rest]} -> {:seq, seq}
+        %{"entries" => []} -> :empty
+        _other -> :unknown
+      end
+
+    with [{poller, _value}] <- Registry.lookup(AnkusaConsole.Fleet.Pollers, id),
+         %{probes: %{audit: %{task: nil, state: %{read?: true, newest: kept}}}} <-
+           :sys.get_state(poller, 30_000) do
+      case {newest, kept} do
+        {{:seq, seq}, {seq, _at}} -> true
+        {:empty, nil} -> true
+        _other -> false
+      end
+    else
+      _other -> false
+    end
+  end
 
   defp poll(fun, deadline, timeout_ms) do
     case fun.() do
