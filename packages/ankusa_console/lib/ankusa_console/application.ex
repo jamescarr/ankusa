@@ -14,11 +14,12 @@ defmodule AnkusaConsole.Application do
     AnkusaConsoleWeb.Plugs.SSL.configure(config)
     put_endpoint_env(Config.endpoint(config))
 
-    children = [
-      AnkusaConsoleWeb.Telemetry,
-      {Phoenix.PubSub, name: AnkusaConsole.PubSub},
-      AnkusaConsoleWeb.Endpoint
-    ]
+    # The HTTP pools every request to a node goes through
+    # (`AnkusaConsole.Api`), before anything that makes requests.
+    children =
+      [AnkusaConsoleWeb.Telemetry, {Phoenix.PubSub, name: AnkusaConsole.PubSub}] ++
+        AnkusaConsole.Api.pools(config) ++
+        [AnkusaConsoleWeb.Endpoint]
 
     Supervisor.start_link(children, strategy: :one_for_one, name: AnkusaConsole.Supervisor)
   end
