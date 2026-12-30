@@ -116,13 +116,17 @@ defmodule AnkusaConsoleWeb.TenantLiveTest do
     conn: conn,
     tenant: tenant
   } do
-    for tab <- ~w(routes sources) do
-      {:ok, view, _html} = live(conn, ~p"/tenants/#{tenant}?#{[tab: tab]}")
-      assert has_element?(view, "[data-placeholder=#{tab}]"), tab
-      assert has_element?(view, "#tab-#{tab}.tab-active"), tab
-      refute has_element?(view, "#tenant-overview"), tab
-      assert has_element?(view, "header h1", tenant), tab
-    end
+    {:ok, view, _html} = live(conn, ~p"/tenants/#{tenant}?#{[tab: "sources"]}")
+    assert has_element?(view, "[data-placeholder=sources]")
+    assert has_element?(view, "#tab-sources.tab-active")
+    refute has_element?(view, "#tenant-overview")
+    assert has_element?(view, "header h1", tenant)
+
+    {:ok, view, _html} = live(conn, ~p"/tenants/#{tenant}?#{[tab: "routes"]}")
+    assert has_element?(view, "#tenant-routes")
+    assert has_element?(view, "#tab-routes.tab-active")
+    refute has_element?(view, "[data-placeholder=routes]")
+    refute has_element?(view, "#tenant-overview")
 
     {:ok, view, _html} = live(conn, ~p"/tenants/#{tenant}?#{[tab: "limit"]}")
     assert has_element?(view, "#tenant-limit-editor")
@@ -142,7 +146,7 @@ defmodule AnkusaConsoleWeb.TenantLiveTest do
 
     view |> element("#tab-routes") |> render_click()
     assert_patch(view, ~p"/tenants/#{tenant}?#{[tab: "routes"]}")
-    assert has_element?(view, "[data-placeholder=routes]")
+    assert has_element?(view, "#tenant-routes")
   end
 
   test "an id that cannot name a tenant reads nothing and says so", %{conn: conn} do

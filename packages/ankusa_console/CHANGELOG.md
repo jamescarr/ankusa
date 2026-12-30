@@ -144,3 +144,11 @@ All notable changes to the Ankusa console are documented here. It is the
   quota clears each edge node's count and says what it was, or that no quota
   applies there. Each node's answer stays on the page, with Retry on the ones
   that failed.
+- The Routes page (`/routes`): the fleet's routes in id order, a page of each
+  node's table at a time, each saying whether the nodes agree, with a route
+  one node lacks shown as Drifted; a filter for the enabled or disabled routes
+  of a page; a route opened by id or from its row in a panel with its
+  definition, the nodes that lack it, how the nodes differ, and each node's
+  revision and last change; and a note when nodes keep routes in memory (they
+  forget the ones made through the API on a restart) or have route management
+  off. A tenant's Routes tab lists the routes that tenant owns.
