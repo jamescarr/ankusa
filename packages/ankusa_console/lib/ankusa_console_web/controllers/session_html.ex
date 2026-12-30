@@ -11,10 +11,10 @@ defmodule AnkusaConsoleWeb.SessionHTML do
 
   def new(assigns) do
     ~H"""
-    <Layouts.app flash={@flash}>
-      <div class="mx-auto max-w-sm space-y-6">
+    <Layouts.plain flash={@flash}>
+      <div class="space-y-6 rounded-box border border-base-300 bg-base-100 p-6">
         <div class="space-y-1">
-          <h1 class="text-2xl font-semibold">Sign in</h1>
+          <h1 class="text-xl font-semibold">Sign in</h1>
           <p class="text-sm text-base-content/70">
             Paste an Ankusa admin token that holds tenant:*. The console sends every
             request it makes for you under it, so the nodes enforce its scopes and
@@ -39,7 +39,7 @@ defmodule AnkusaConsoleWeb.SessionHTML do
           <.button variant="primary" class="btn btn-primary w-full">Sign in</.button>
         </.form>
       </div>
-    </Layouts.app>
+    </Layouts.plain>
     """
   end
 end

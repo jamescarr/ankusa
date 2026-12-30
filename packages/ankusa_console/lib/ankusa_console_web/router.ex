@@ -39,8 +39,19 @@ defmodule AnkusaConsoleWeb.Router do
   scope "/", AnkusaConsoleWeb do
     pipe_through [:browser, :require_operator]
 
+    # Every page of the console, in one live_session, so moving between them
+    # keeps the shell (`AnkusaConsoleWeb.ShellLive`) mounted.
     live_session :console, on_mount: [{AnkusaConsoleWeb.Auth, :require_operator}] do
-      live "/", HomeLive
+      live "/", OverviewLive
+      live "/nodes/:id", NodeLive
+      live "/tenants", TenantsLive
+      live "/tenants/:tenant", TenantLive
+      live "/routes", RoutesLive
+      live "/sources", SourcesLive
+      live "/dlq", DlqLive
+      live "/replays", ReplaysLive
+      live "/quarantine", QuarantineLive
+      live "/activity", ActivityLive
     end
   end
 end

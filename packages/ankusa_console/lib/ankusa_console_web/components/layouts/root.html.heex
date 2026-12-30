@@ -4,8 +4,16 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="csrf-token" content={get_csrf_token()} />
-    <.live_title default="Ankusa console" phx-no-format>{assigns[:page_title]}</.live_title>
+    <.live_title
+      default="Ankusa console"
+      suffix={assigns[:page_title] && " · Ankusa console"}
+      phx-no-format
+    >{assigns[:page_title]}</.live_title>
+    <link rel="icon" type="image/svg+xml" href={~p"/images/ankusa.svg"} />
     <link phx-track-static rel="stylesheet" href={~p"/assets/css/app.css"} />
+    <%!-- Not deferred: the stored theme and rail are on <html> before the first paint. --%>
+    <script phx-track-static type="text/javascript" src={~p"/assets/js/theme.js"}>
+    </script>
     <script defer phx-track-static type="text/javascript" src={~p"/assets/js/app.js"}>
     </script>
   </head>
