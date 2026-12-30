@@ -27,17 +27,19 @@ config :ankusa_console, AnkusaConsoleWeb.Endpoint,
 
 # The console's environment in development, in place of the process's
 # (`AnkusaConsole.Config`): the fleet of docker-compose.yml, the console on
-# 127.0.0.1:4005, and node a's lifecycle events read from the fleet's NATS and
-# Kafka.
+# 127.0.0.1:4005, node a's lifecycle events read from the fleet's NATS and
+# Kafka, and node b's from its Redis.
 config :ankusa_console, :env, %{
   "ANKUSA_CONSOLE_NODES" => "a=127.0.0.1:4102:4103,b=127.0.0.1:4112:4113",
   "ANKUSA_CONSOLE_SERVICE_TOKEN" => "console-service-token",
   "ANKUSA_CONSOLE_AUTH" => "token",
-  "ANKUSA_CONSOLE_EVENTS" => "nats,kafka",
+  "ANKUSA_CONSOLE_EVENTS" => "nats,kafka,redis",
   "ANKUSA_CONSOLE_NATS_SERVERS" => "127.0.0.1:4233",
   "ANKUSA_CONSOLE_NATS_SUBJECT" => "console.lifecycle",
   "ANKUSA_CONSOLE_KAFKA_BROKERS" => "127.0.0.1:19192",
   "ANKUSA_CONSOLE_KAFKA_TOPIC" => "console.lifecycle",
+  "ANKUSA_CONSOLE_REDIS_URL" => "redis://127.0.0.1:6409",
+  "ANKUSA_CONSOLE_REDIS_CHANNEL" => "console.lifecycle",
   "SECRET_KEY_BASE" => "gUdXoGkpIpftJJKwcejdfM3QC19+vhrMQ/U4SJ8lAJ7x82IrLdzFSUIUD6iqYkk1"
 }
 

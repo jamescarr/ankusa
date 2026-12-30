@@ -27,8 +27,9 @@ mix phx.server
 
 The development console reads node `a`'s lifecycle events from that NATS
 (`console.lifecycle` on `localhost:4233`) and that Kafka (the topic
-`console.lifecycle` on `localhost:19192`), so a change made there shows at
-once rather than at the next read of the node's audit trail.
+`console.lifecycle` on `localhost:19192`), and node `b`'s from that Redis (the
+channel `console.lifecycle` on `localhost:6409`), so a change made there shows
+at once rather than at the next read of the node's audit trail.
 
 | | node `a` | node `b` |
 | --- | --- | --- |

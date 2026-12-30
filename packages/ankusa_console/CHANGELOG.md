@@ -259,6 +259,13 @@ All notable changes to the Ankusa console are documented here. It is the
   connects again by itself when the brokers come back, and reports why it is
   disconnected meanwhile. The development console also reads node `a`'s
   events from the fleet's Kafka.
+- Lifecycle events from Redis pub/sub (`ANKUSA_CONSOLE_EVENTS=redis`): a
+  subscription to `ANKUSA_CONSOLE_REDIS_CHANNEL` that takes every event
+  published from the moment it is made (Redis keeps none). It subscribes again
+  by itself when the connection comes back, notices a connection that went
+  silent, and reports why it is disconnected meanwhile; the URL's password is
+  kept out of every process state and report. The development console reads
+  node `b`'s events from the fleet's Redis.
 - `examples/console`: the console image in front of two nodes that share their
   limits through Redis and publish lifecycle events to NATS JetStream;
   `docker compose up --build -d --wait && ./run.sh` checks sign-in, both nodes
