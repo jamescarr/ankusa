@@ -16,7 +16,9 @@ defmodule AnkusaConsole.Fleet.Poller do
   does a run that crashed. A probe starts no sooner than 1 s after its previous
   run ended; a tick or a poke (`poke/3`, `AnkusaConsole.Fleet.poke/2`) that
   comes during a run or that second causes exactly one run after it. A poke for
-  a probe this poller does not have is ignored.
+  a probe this poller does not have is ignored. A run that changes its probe's
+  interval (the metrics probe slows down after a slow scrape) moves that
+  probe's next run to the new interval.
 
   A `{:changed, :node_config, id}` on `"changed"` for this node (or `:all`)
   is a poke of the config probe: the node's config may have changed, so its
@@ -62,7 +64,8 @@ defmodule AnkusaConsole.Fleet.Poller do
   @probes [
     liveness: AnkusaConsole.Fleet.Probe.Liveness,
     config: AnkusaConsole.Fleet.Probe.Config,
-    queue: AnkusaConsole.Fleet.Probe.Queue
+    queue: AnkusaConsole.Fleet.Probe.Queue,
+    metrics: AnkusaConsole.Fleet.Probe.Metrics
   ]
 
   @registry AnkusaConsole.Fleet.Pollers
@@ -365,9 +368,9 @@ defmodule AnkusaConsole.Fleet.Poller do
 
   defp finish(state, name, result) do
     {outcome, fields, error, probe_state} = outcome(state, result)
-    learn_routes_port(state, fields)
     before = {paused?(state), down?(state)}
-    probe = %{state.probes[name] | task: nil, state: probe_state, ended_at: now_ms()}
+    old = state.probes[name]
+    probe = %{old | task: nil, state: probe_state, ended_at: now_ms()}
     state = state |> put_probe(name, probe) |> count(name, outcome)
 
     state =
@@ -394,7 +397,19 @@ defmodule AnkusaConsole.Fleet.Poller do
           |> update_snapshot(fields)
       end
 
-    state |> rearm(name, before) |> after_run(name)
+    # Once the snapshot that holds it is written.
+    learn_routes_port(state, fields)
+    state |> rearm(name, before) |> reschedule(name, old) |> after_run(name)
+  end
+
+  # A tick is armed before its run starts, with the interval of then: a run
+  # that changed the interval moves the next tick to the new one.
+  defp reschedule(state, name, old) do
+    %{module: module, state: probe_state} = state.probes[name]
+
+    if module.interval_ms(probe_state) == module.interval_ms(old.state),
+      do: state,
+      else: arm_tick(state, name, next_delay(state, name))
   end
 
   # After a liveness run: an answer from a run that started after another

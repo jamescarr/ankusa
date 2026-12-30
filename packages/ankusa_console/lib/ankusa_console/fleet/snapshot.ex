@@ -14,7 +14,10 @@ defmodule AnkusaConsole.Fleet.Snapshot do
       a node without a queue) and `facts` (`AnkusaConsole.Fleet.Facts`: what
       the node is and where its state lives): the queue and config probes.
       The `/v1/config` body itself is never kept;
-    * `gauges`, `rates`, `series`, `top_tenants`: the metrics probe (FLT-4);
+    * `gauges` (`%{name => number}`), `rates` (`%{name => per second}`),
+      `series` (`%{name => [number]}`, the last 120 values, oldest first) and
+      `top_tenants` (at most 20 `%{tenant, pending, inflight, ingest_rate}`):
+      the metrics probe (`AnkusaConsole.Fleet.Probe.Metrics`);
     * `audit`: the audit probe (FLT-7);
     * `last_error`: the error of the first probe, in the poller's order, whose
       last run did not answer as it should (the liveness probe's only from its
@@ -79,6 +82,13 @@ defmodule AnkusaConsole.Fleet.Snapshot do
           disk_bytes: non_neg_integer() | nil
         }
 
+  @type top_tenant :: %{
+          tenant: String.t(),
+          pending: number(),
+          inflight: number(),
+          ingest_rate: float()
+        }
+
   @type t :: %__MODULE__{
           node_id: String.t(),
           status: status(),
@@ -88,10 +98,10 @@ defmodule AnkusaConsole.Fleet.Snapshot do
           ready: ready() | nil,
           wal: wal() | :disabled | nil,
           facts: AnkusaConsole.Fleet.Facts.t() | nil,
-          gauges: map(),
-          rates: map(),
-          series: map(),
-          top_tenants: list(),
+          gauges: %{optional(atom()) => number()},
+          rates: %{optional(atom()) => float()},
+          series: %{optional(atom()) => [number()]},
+          top_tenants: [top_tenant()],
           audit: term(),
           last_error: AnkusaConsole.Api.Error.t() | nil
         }

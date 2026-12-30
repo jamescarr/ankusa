@@ -98,6 +98,14 @@ fn ->
     # Node b killed: unreachable within 20 s, announced once.
     :ok = Fleet.subscribe()
     Drill.compose(["kill", "ankusa-b"])
+
+    # What b answered just before it stopped (its metrics change on every
+    # scrape) is announced within the 1 s window; b cannot be unreachable
+    # before three liveness misses at least 1 s apart, so dropping those
+    # leaves the stop's own announcement to count.
+    Process.sleep(1_200)
+    count.({:fleet, :node, "b"})
+
     stopped_b = wait_status.(b_status, :unreachable, 20_000)
     Process.sleep(1_500)
     broadcasts_on_stop = count.({:fleet, :node, "b"})

@@ -53,3 +53,9 @@ All notable changes to the Ankusa console are documented here. It is the
   `/v1/config` every 60 s and at once when its config changed; and its queue
   from `/v1/wal` every 5 s. A node given without a routes port takes the one
   its config says.
+- Each node's numbers in its snapshot, from `/metrics` every 15 s (60 s after
+  a scrape that took over 2 s): its gauges (queue, dead letters, the pen,
+  tenants, disk, memory, the lifecycle outbox), five rates per second (hooks
+  committed and refused, deliveries that succeeded and failed, dead letters),
+  six series of the last 120 samples, and the 20 busiest tenants by pending,
+  in-flight and ingest; a scrape over 32 MiB is not read.
