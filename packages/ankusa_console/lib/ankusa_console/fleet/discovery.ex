@@ -34,6 +34,13 @@ defmodule AnkusaConsole.Fleet.Discovery do
   address changed, has its poller stopped and its snapshot deleted before
   `{:fleet, :nodes}` is sent, and a node without one gets one, so a poller
   missing for any reason is back within 30 s.
+
+  A node whose entry gives no routes port takes the one its own config says
+  its route-management listener binds (`routes.admin.port`), which its poller
+  reports with `learn_routes_port/3`. It is written to the table at once and
+  kept across lookups and restarts of this process, and announces nothing:
+  the node's poller announces the snapshot whose facts changed. That port is
+  right whenever the console is on the node's network.
   """
 
   use GenServer
@@ -76,6 +83,16 @@ defmodule AnkusaConsole.Fleet.Discovery do
       [] -> nil
     end
   end
+
+  @doc """
+  Tell the process the port a node's route-management listener binds, as its
+  config says. It applies only to a node of the fleet whose entry gives no
+  routes port.
+  """
+  @spec learn_routes_port(GenServer.server(), String.t(), :inet.port_number()) :: :ok
+  def learn_routes_port(server \\ __MODULE__, node_id, port)
+      when is_binary(node_id) and is_integer(port),
+      do: GenServer.cast(server, {:routes_port, node_id, port})
 
   @doc """
   The default resolver: a name's IPv4 addresses, or its IPv6 ones when it has
@@ -170,15 +187,25 @@ defmodule AnkusaConsole.Fleet.Discovery do
   @impl true
   def init(opts) do
     table = Keyword.get(opts, :table, @table)
+    entries = Keyword.fetch!(opts, :entries)
+    nodes = nodes(table)
 
     state = %{
-      entries: Keyword.fetch!(opts, :entries),
+      entries: entries,
       resolver: Keyword.get(opts, :resolver, &resolve/1),
       interval_ms: Keyword.get(opts, :interval_ms, @interval_ms),
       table: table,
       topic: Keyword.get(opts, :topic, @topic),
       pollers: Keyword.get(opts, :pollers, false),
-      nodes: nodes(table),
+      nodes: nodes,
+      # A restarted process keeps the ports it had learned.
+      learned:
+        for(
+          %Node{routes_port: port} = node when port != nil <- nodes,
+          learns?(entries, node),
+          into: %{},
+          do: {node.id, port}
+        ),
       dropped: []
     }
 
@@ -188,9 +215,35 @@ defmodule AnkusaConsole.Fleet.Discovery do
   @impl true
   def handle_info(:refresh, state), do: {:noreply, refresh(state)}
 
+  @impl true
+  def handle_cast({:routes_port, id, port}, state) do
+    case Enum.find(state.nodes, &(&1.id == id)) do
+      %Node{routes_port: current} = node when current != port ->
+        if learns?(state.entries, node),
+          do: {:noreply, learn(state, %{node | routes_port: port})},
+          else: {:noreply, state}
+
+      _same_or_unknown ->
+        {:noreply, state}
+    end
+  end
+
+  # Whether a node takes its routes port from its config: its entry gives none.
+  defp learns?(entries, %Node{label: label}),
+    do: match?(%{routes_port: nil}, Enum.find(entries, &(&1.label == label)))
+
+  defp learn(state, node) do
+    nodes = Enum.map(state.nodes, &if(&1.id == node.id, do: node, else: &1))
+    :ets.insert(state.table, [{:nodes, nodes}, {node.id, node}])
+    %{state | nodes: nodes, learned: Map.put(state.learned, node.id, node.routes_port)}
+  end
+
   defp refresh(state) do
     Process.send_after(self(), :refresh, state.interval_ms)
     {nodes, dropped} = expand(state.entries, state.resolver, previous: state.nodes)
+    nodes = Enum.map(nodes, &learned(&1, state.learned))
+    learned = Map.take(state.learned, Enum.map(nodes, & &1.id))
+    state = %{state | learned: learned}
     changed? = nodes != state.nodes
     if changed?, do: write(state, nodes)
     ensure_pollers(state, nodes)
@@ -201,6 +254,11 @@ defmodule AnkusaConsole.Fleet.Discovery do
     if dropped != [] and dropped != state.dropped, do: warn_dropped(dropped)
     %{state | nodes: nodes, dropped: dropped}
   end
+
+  defp learned(%Node{routes_port: nil, id: id} = node, learned),
+    do: %{node | routes_port: Map.get(learned, id)}
+
+  defp learned(node, _learned), do: node
 
   defp write(state, nodes) do
     # One insert of a list is atomic: a reader sees the old list or the new.
