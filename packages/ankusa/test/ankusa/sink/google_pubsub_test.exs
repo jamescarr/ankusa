@@ -9,6 +9,7 @@ defmodule Ankusa.Sink.GooglePubSubTest do
 
   alias Ankusa.{Envelope, Sink, UUIDv7}
   alias Ankusa.Sink.{GooglePubSub, Message}
+  alias Ankusa.Test.BatcherAdmission
 
   @always ~w(ankusa_id ankusa_source_id ankusa_tenant_id ankusa_message_version
              ankusa_idempotency_key content_type)
@@ -550,32 +551,57 @@ defmodule Ankusa.Sink.GooglePubSubTest do
       test = self()
 
       stub_publish(capture, fn conn, request ->
-        send(test, {:request, Enum.map(request["messages"], & &1["attributes"]["ankusa_id"])})
+        ids = Enum.map(request["messages"], & &1["attributes"]["ankusa_id"])
+        send(test, {:request, ids, self()})
+
+        # the first request stays in flight until the test lets it go
+        if ids == ["m1"] do
+          receive do
+            :go -> :ok
+          after
+            10_000 -> :ok
+          end
+        end
+
         accept(conn, request)
       end)
 
       opts = opts(ordering_key: "k", batch_linger_ms: 20, batch_max_inflight: 4)
+      deliver = fn n -> GooglePubSub.deliver(envelope(%{id: "m#{n}"}), ctx(instance), opts) end
 
-      for n <- 1..6 do
-        Task.async(fn ->
-          GooglePubSub.deliver(envelope(%{id: "m#{n}"}), ctx(instance), opts)
-        end)
-        |> tap(fn _ -> Process.sleep(5) end)
-      end
-      |> Enum.each(&Task.await/1)
+      first = Task.async(fn -> deliver.(1) end)
+      assert_receive {:request, ["m1"], held}, 5_000
+
+      # `k` has a request in flight, so each later message is admitted behind it:
+      # wait for each to be queued before the next starts, and the order the
+      # calls reach the batcher is the order they were started in
+      rest =
+        for n <- 2..6 do
+          task = Task.async(fn -> deliver.(n) end)
+          BatcherAdmission.await_queued(instance, n - 1)
+          task
+        end
+
+      # nothing else goes out while that request is in flight, however long the
+      # linger has run
+      refute_receive {:request, _, _}, 200
+
+      send(held, :go)
+      for task <- [first | rest], do: assert(Task.await(task, 15_000) == :ok)
 
       order =
         Stream.repeatedly(fn ->
           receive do
-            {:request, ids} -> ids
+            {:request, ids, _stub} -> ids
           after
-            300 -> nil
+            0 -> nil
           end
         end)
         |> Enum.take_while(& &1)
         |> List.flatten()
 
-      assert order == ["m1", "m2", "m3", "m4", "m5", "m6"]
+      # `m1` went first, on its own; what was held behind it goes out in the order it was admitted
+      assert order == ["m2", "m3", "m4", "m5", "m6"]
     end
 
     test "batch: false (or no batch ctx) publishes one message per request", %{

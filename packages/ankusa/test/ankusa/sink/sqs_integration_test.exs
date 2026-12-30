@@ -16,11 +16,16 @@ defmodule Ankusa.Sink.SQSIntegrationTest do
 
   alias Ankusa.{Envelope, UUIDv7}
   alias Ankusa.Sink.SQS
+  alias Ankusa.Test.BatcherAdmission
 
   @endpoint "http://localhost:4566"
 
   setup do
-    n = System.unique_integer([:positive])
+    # `unique_integer/1` restarts at 1 in every VM, and the emulator outlives the
+    # VM: a rerun that reused a name would read the messages an earlier run left
+    # (and FIFO's deduplication window would drop the rerun's own sends of the
+    # same ids for five minutes), so the name carries the time as well.
+    n = "#{System.os_time(:microsecond)}-#{System.unique_integer([:positive])}"
 
     fifo = create_queue("ankusa-it-#{n}.fifo", %{"FifoQueue" => "true"})
     standard = create_queue("ankusa-it-#{n}", %{})
@@ -202,15 +207,22 @@ defmodule Ankusa.Sink.SQSIntegrationTest do
       opts = opts(fifo) ++ [batch_linger_ms: 10]
       ids = for n <- 1..25, do: "m#{String.pad_leading(Integer.to_string(n), 2, "0")}"
 
-      ids
-      |> Enum.map(fn id ->
-        task = Task.async(fn -> SQS.deliver(envelope(id), ctx, opts) end)
-        Process.sleep(3)
-        task
-      end)
-      |> Enum.each(fn task -> assert Task.await(task) == :ok end)
+      # The batcher starts on the first delivery, and callers that start it
+      # together reach it in no fixed order. Start it with a delivery of its own,
+      # then run the 25 at once against a running batcher and compare the queue
+      # with the order the batcher admitted them in: that is the order the test
+      # name promises, and unlike the order the callers were started in, it is
+      # the batcher's to keep.
+      assert :ok = SQS.deliver(envelope("m00"), ctx, opts)
+      batcher = BatcherAdmission.batcher!(ctx.instance)
 
-      assert fifo |> peek() |> Enum.map(&JSON.decode!(&1["Body"])["id"]) == ids
+      calls = for id <- ids, do: {id, fn -> SQS.deliver(envelope(id), ctx, opts) end}
+      {results, admitted} = BatcherAdmission.admission_order(batcher, calls)
+
+      assert Map.new(ids, &{&1, :ok}) == results
+      assert Enum.sort(admitted) == ids
+
+      assert fifo |> peek() |> Enum.map(&JSON.decode!(&1["Body"])["id"]) == ["m00" | admitted]
     end
 
     test "a standard queue takes a batch with no FIFO fields", %{standard: standard, ctx: ctx} do
