@@ -18,6 +18,10 @@ defmodule AnkusaConsole.Activity do
 
   New rows are announced on `"activity"` as `{:activity, rows}`, oldest
   first, at most the newest 200 of one run (`broadcast/2`).
+
+  Besides `recent/2`, a page reads one row by its key (`fetch/2`), the rows
+  one write left on every node under its request id (`request/2`), and asks
+  whether a row passes its filters (`matches?/2`).
   """
 
   use GenServer
@@ -67,6 +71,50 @@ defmodule AnkusaConsole.Activity do
     collect(table, :ets.last(table), limit, match, [])
   end
 
+  @doc """
+  Whether `row` passes every filter given: `:node` (a node id), `:action` (a
+  prefix of the action), `:tenant` and `:actor` (exact). A filter that is
+  `nil` or absent passes every row.
+  """
+  @spec matches?(Row.t(), keyword()) :: boolean()
+  def matches?(%Row{} = row, filters) do
+    node = Keyword.get(filters, :node)
+    action = Keyword.get(filters, :action)
+    tenant = Keyword.get(filters, :tenant)
+    actor = Keyword.get(filters, :actor)
+
+    (is_nil(node) or row.node_id == node) and
+      (is_nil(action) or (is_binary(row.action) and String.starts_with?(row.action, action))) and
+      (is_nil(tenant) or row.tenant == tenant) and
+      (is_nil(actor) or row.actor == actor)
+  end
+
+  @doc """
+  The row kept under `key` (`Row.key/1`), or `:error` when it is not, or no
+  longer, kept. Option `:table` (`#{inspect(@table)}`).
+  """
+  @spec fetch(Row.key(), keyword()) :: {:ok, Row.t()} | :error
+  def fetch(key, opts \\ []) do
+    case :ets.lookup(Keyword.get(opts, :table, @table), key) do
+      [{^key, row}] -> {:ok, row}
+      [] -> :error
+    end
+  end
+
+  @doc """
+  Every kept row whose `request_id` is `request_id`, newest first: the rows
+  one write left on each node it reached. Option `:table`
+  (`#{inspect(@table)}`).
+  """
+  @spec request(String.t(), keyword()) :: [Row.t()]
+  def request(request_id, opts \\ []) when is_binary(request_id) do
+    opts
+    |> Keyword.get(:table, @table)
+    |> :ets.select([{{:_, %{request_id: request_id}}, [], [:"$_"]}])
+    |> Enum.sort_by(&elem(&1, 0), :desc)
+    |> Enum.map(&elem(&1, 1))
+  end
+
   @doc "Subscribe the calling process to `#{inspect(@topic)}`."
   @spec subscribe(String.t()) :: :ok | {:error, term()}
   def subscribe(topic \\ @topic), do: Phoenix.PubSub.subscribe(AnkusaConsole.PubSub, topic)
@@ -102,19 +150,7 @@ defmodule AnkusaConsole.Activity do
     end
   end
 
-  defp matcher(opts) do
-    node = Keyword.get(opts, :node)
-    action = Keyword.get(opts, :action)
-    tenant = Keyword.get(opts, :tenant)
-    actor = Keyword.get(opts, :actor)
-
-    fn row ->
-      (is_nil(node) or row.node_id == node) and
-        (is_nil(action) or (is_binary(row.action) and String.starts_with?(row.action, action))) and
-        (is_nil(tenant) or row.tenant == tenant) and
-        (is_nil(actor) or row.actor == actor)
-    end
-  end
+  defp matcher(opts), do: &matches?(&1, opts)
 
   # ── the owner ──────────────────────────────────────────────────────────────
 

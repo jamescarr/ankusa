@@ -40,7 +40,8 @@ defmodule AnkusaConsoleWeb.ShellTest do
     "/sources",
     "/dlq",
     "/replays",
-    "/quarantine"
+    "/quarantine",
+    "/activity"
   ]
 
   @rail ~w(overview tenants routes sources dlq replays quarantine activity)

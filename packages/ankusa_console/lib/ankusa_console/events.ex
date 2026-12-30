@@ -228,6 +228,20 @@ defmodule AnkusaConsole.Events do
     collect(tables, :ets.last(tables.ring), limit, [])
   end
 
+  @doc """
+  The ring's row `seq` with every source its event came through, or `nil`
+  once the ring dropped it. Option `:tables` (`tables/0`).
+  """
+  @spec get(pos_integer(), keyword()) :: row() | nil
+  def get(seq, opts \\ []) when is_integer(seq) do
+    tables = Keyword.get(opts, :tables, @default_tables)
+
+    case :ets.lookup(tables.ring, seq) do
+      [{^seq, row}] -> with_sources(tables, row)
+      [] -> nil
+    end
+  end
+
   defp collect(_tables, _key, 0, acc), do: Enum.reverse(acc)
   defp collect(_tables, :"$end_of_table", _limit, acc), do: Enum.reverse(acc)
 

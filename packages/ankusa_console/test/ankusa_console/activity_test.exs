@@ -92,6 +92,54 @@ defmodule AnkusaConsole.ActivityTest do
     assert Row.from_json("a", %{"seq" => 1}) == :error
   end
 
+  test "a row by its key, the rows of one request id, and the filters one row passes",
+       %{name: name, table: table} do
+    write = "console.0123456789abcdef01234567"
+
+    :ok =
+      Activity.record(
+        [
+          row("a", 4, 1_000, request_id: write, tenant: "acme", actor: "alice"),
+          row("b", 9, 1_010, request_id: write, tenant: "acme", actor: "alice"),
+          row("a", 5, 2_000, request_id: "other", tenant: "globex")
+        ],
+        name
+      )
+
+    assert {:ok, %Row{seq: 9}} = Activity.fetch({1_010, "b", 9}, table: table)
+    assert Activity.fetch({1_010, "b", 8}, table: table) == :error
+    assert seqs(Activity.request(write, table: table)) == [{"b", 9}, {"a", 4}]
+    assert Activity.request("console.none", table: table) == []
+
+    [one] = Activity.request("other", table: table)
+    assert Activity.matches?(one, [])
+    assert Activity.matches?(one, node: "a", action: "rate_", tenant: "globex", actor: nil)
+    refute Activity.matches?(one, node: "b")
+    refute Activity.matches?(one, action: "route")
+    refute Activity.matches?(one, actor: "alice")
+  end
+
+  test "a row is written back as the node wrote it" do
+    json = %{
+      "seq" => 7,
+      "at" => "2026-12-30T10:00:00.250Z",
+      "actor" => "alice",
+      "remote_ip" => "10.0.0.1",
+      "action" => "tenant.suspend",
+      "tenant" => "acme",
+      "resource" => "acme",
+      "before_hash" => "b",
+      "after_hash" => "c",
+      "request_id" => "console.0123456789abcdef01234567",
+      "result" => "ok",
+      "revision" => 3,
+      "detail" => %{"mode" => "reject"}
+    }
+
+    assert {:ok, row} = Row.from_json("a", json)
+    assert Row.to_json(row) == json
+  end
+
   test "a broadcast carries the newest 200 rows, oldest first" do
     topic = "activity-#{System.unique_integer([:positive])}"
     :ok = Activity.subscribe(topic)

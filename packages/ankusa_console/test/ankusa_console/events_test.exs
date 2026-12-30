@@ -303,6 +303,26 @@ defmodule AnkusaConsole.EventsTest do
     end
   end
 
+  describe "one row of the ring" do
+    test "is read by its seq with every source, and is nil once dropped", %{opts: opts} do
+      intake = Events.intake(Keyword.put(opts, :ring_max, 2))
+      tables = intake.tables
+      first = event("io.ankusa.route.created", "r1")
+
+      assert Events.ingest(:nats, lifecycle(first), intake) == :accepted
+      assert Events.ingest(:kafka, lifecycle(first), intake) == :duplicate
+      [%{seq: seq}] = Events.recent(1, tables: tables)
+
+      assert %{seq: ^seq, sources: sources} = Events.get(seq, tables: tables)
+      assert Enum.sort(sources) == [:kafka, :nats]
+
+      for n <- 2..3,
+          do: Events.ingest(:nats, lifecycle(event("io.ankusa.route.created", "r#{n}")), intake)
+
+      assert Events.get(seq, tables: tables) == nil
+    end
+  end
+
   describe "status" do
     test "a source's status and since when", %{intake: intake, tables: tables} do
       assert Events.status(:redis, :connecting, intake) == :ok

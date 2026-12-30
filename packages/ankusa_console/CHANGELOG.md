@@ -271,3 +271,10 @@ All notable changes to the Ankusa console are documented here. It is the
   `docker compose up --build -d --wait && ./run.sh` checks sign-in, both nodes
   on the overview, a limit written through one node in force on the other, and
   how the overview says the fleet shares state.
+- The Activity page (`/activity`): every change on every node, newest first,
+  live, with a console write that reached several nodes shown as one row with
+  a chip per node; Pause, a count of the new rows while the list is held, and
+  Load older, which reads further back from each node without skipping a row;
+  and an Events tab with the lifecycle events as they arrive, each source's
+  state, where each node publishes, and a warning for a node that publishes to
+  a Redis channel nothing here subscribes to.
