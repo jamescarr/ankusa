@@ -13,15 +13,29 @@ mix setup        # deps, the esbuild and tailwind binaries, the assets
 mix phx.server   # http://localhost:4005, GET /health answers {"status":"ok",…}
 ```
 
-Against the fleet the console is built and tested on (two Ankusa nodes and
-three brokers, from this package's `docker-compose.yml` and `dev/seed.exs`,
-which arrive with the plan's bullet 4):
+Against the fleet the console is built and tested on: two Ankusa nodes, `a`
+and `b`, and the three brokers their lifecycle events go to (NATS and Kafka
+for node `a`, Redis for node `b`), from this package's `docker-compose.yml`.
+`dev/seed.exs` writes four tenants, two API-made sources, three dead letters
+and two held hooks through the nodes' APIs, and may run again:
 
 ```sh
 docker compose up -d --wait
-mix run --no-start dev/seed.exs
+mix run --no-start dev/seed.exs   # last line: SEEDED tenants=4 routes_a=4 …
 mix phx.server
 ```
+
+| | node `a` | node `b` |
+| --- | --- | --- |
+| ingest | `localhost:4100` | `localhost:4110` |
+| operator API | `localhost:4102` | `localhost:4112` |
+| route-management API | `localhost:4103` | `localhost:4113` |
+
+NATS is on `4233`, Redpanda on `19192` and Redis on `6409`. The nodes' tokens
+are in `test/fleet/node-a.yml`: `alice-operator-token` may do everything,
+`bob-readonly-token` and `console-service-token` read everything, and
+`acme-tenant-token` reads only tenant `acme`'s limits. `mise run check:package
+ankusa_console` brings the fleet up and down around the suite.
 
 ## The image
 

@@ -10,6 +10,10 @@ All notable changes to the Ankusa console are documented here. It is the
 
 - The package: a Phoenix LiveView app on port 4005 that answers `GET /health`
   with its status and version, and its image.
+- The fleet it is built and tested against: `docker-compose.yml` with two
+  Ankusa nodes and the NATS, Kafka and Redis brokers their lifecycle events go
+  to, `dev/seed.exs`, and the test helpers (`AnkusaConsole.FleetCase`, a stub
+  node, the brokers' stream and topic).
 - `DESIGN.md`: what the console looks like and how it behaves: layout, type,
   the light and dark themes, status words, keys and states. Every UI change is
   built to it.
