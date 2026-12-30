@@ -116,7 +116,7 @@ defmodule AnkusaConsoleWeb.TenantLiveTest do
     conn: conn,
     tenant: tenant
   } do
-    for tab <- ~w(suspension routes sources) do
+    for tab <- ~w(routes sources) do
       {:ok, view, _html} = live(conn, ~p"/tenants/#{tenant}?#{[tab: tab]}")
       assert has_element?(view, "[data-placeholder=#{tab}]"), tab
       assert has_element?(view, "#tab-#{tab}.tab-active"), tab
@@ -128,6 +128,12 @@ defmodule AnkusaConsoleWeb.TenantLiveTest do
     assert has_element?(view, "#tenant-limit-editor")
     assert has_element?(view, "#tab-limit.tab-active")
     refute has_element?(view, "[data-placeholder=limit]")
+    refute has_element?(view, "#tenant-overview")
+
+    {:ok, view, _html} = live(conn, ~p"/tenants/#{tenant}?#{[tab: "suspension"]}")
+    assert has_element?(view, "#tenant-suspension-editor")
+    assert has_element?(view, "#tab-suspension.tab-active")
+    refute has_element?(view, "[data-placeholder=suspension]")
     refute has_element?(view, "#tenant-overview")
 
     {:ok, view, _html} = live(conn, ~p"/tenants/#{tenant}?#{[tab: "nope"]}")

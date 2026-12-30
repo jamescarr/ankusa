@@ -136,3 +136,11 @@ All notable changes to the Ankusa console are documented here. It is the
   shared store) with each node's answer kept on the page and a node's refusal
   in its own words; Remove override hands every node back its configured
   limit, and a drifted limit is repaired by applying one node's to all.
+- The Suspension tab of a tenant's page: the suspension on each node (mode,
+  reason, since) and whether they agree; Suspend, in reject or quarantine
+  mode with an optional reason, asks first and names the nodes it writes to
+  (those without a disk queue are marked, since they refuse quarantine);
+  Resume lifts it everywhere and links to the hooks held meanwhile; Reset
+  quota clears each edge node's count and says what it was, or that no quota
+  applies there. Each node's answer stays on the page, with Retry on the ones
+  that failed.
