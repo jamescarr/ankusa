@@ -243,6 +243,26 @@ defmodule AnkusaConsoleWeb.ReplaysLiveTest do
     assert has_element?(view, ~s|#replay-result [data-node="a"][data-result="applied"]|)
   end
 
+  test "a node that already runs the same job under another id says which", %{conn: conn} do
+    other = UUID.v7()
+    {node, _log} = dispatch_node([], fn _conn -> {200, job(other, state: "running")} end)
+
+    {:ok, view, _html} = live(conn, ~p"/replays?#{[new: "dlq", tenant: fresh("rplother")]}")
+    view |> form("#replay-form") |> render_submit()
+    view |> element("#replay-start") |> render_click()
+    render_async(view, 15_000)
+
+    assert has_element?(view, "#replay-others", "#{node.id} already runs a job")
+    assert has_element?(view, ~s|#replay-others a[href="/replays?job=#{other}"]|)
+  end
+
+  test "a time too far for a date is refused, not shown", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/replays?#{[new: "dlq", since: "999999999999999999"]}")
+    view |> form("#replay-form") |> render_submit()
+    assert has_element?(view, "#replay-form", "A time, in unix milliseconds.")
+    refute has_element?(view, "#replay-review")
+  end
+
   test "New for the pen names the nodes that cannot release theirs", %{conn: conn} do
     {:ok, view, _html} =
       live(conn, ~p"/replays?#{[new: "quarantine", tenant: "acme", class: "policy"]}")

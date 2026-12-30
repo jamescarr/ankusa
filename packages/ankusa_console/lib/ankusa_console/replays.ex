@@ -38,6 +38,8 @@ defmodule AnkusaConsole.Replays do
   @max_rate 100_000
   @min_max_lag_ms 100
   @max_max_lag_ms 600_000
+  # The last millisecond of the year 9999: a time a page can still write.
+  @max_time_ms 253_402_300_799_999
   @counters ~w(moved scanned skipped delivered dead)a
 
   @typedoc """
@@ -141,8 +143,9 @@ defmodule AnkusaConsole.Replays do
   `sink` (the sink's position in its source, from 0), `error_class`
   (`permanent`, `throttled`, `transient`) and `since` (unix milliseconds); a
   `quarantine` job takes `class` (`verification`, the node's default and not
-  sent, or `policy`), `reason` (`quota_exceeded` or `suspended`, with
-  `policy` only), `tenant` and `source_id`. Both take `rate` (#{@min_rate} to
+  sent, or `policy`), `reason` (`quota_exceeded` or `suspended`, taken with
+  `policy` only and dropped otherwise), `tenant` and `source_id`. Both take
+  `rate` (#{@min_rate} to
   #{@max_rate} a second) and `max_lag_ms` (#{@min_max_lag_ms} to
   #{@max_max_lag_ms}); a blank one is the node's default (1 000 and 2 000). A
   blank field is not sent, and a field the kind does not take is dropped.
@@ -194,7 +197,7 @@ defmodule AnkusaConsole.Replays do
     do: integer(acc, "sink", value, 0, nil, "The sink's position in its source: 0 or more.")
 
   defp check("since", value, _params, acc),
-    do: integer(acc, "since", value, 0, nil, "A time, in unix milliseconds.")
+    do: integer(acc, "since", value, 0, @max_time_ms, "A time, in unix milliseconds.")
 
   defp check("error_class", value, _params, acc) do
     if value in @error_classes,
@@ -211,10 +214,12 @@ defmodule AnkusaConsole.Replays do
     end
   end
 
+  # Only the policy class holds hooks for a reason: the form shows no reason
+  # for the verification class, so one left from before is dropped.
   defp check("reason", value, params, acc) do
     cond do
       params["class"] != "policy" ->
-        error(acc, "reason", "Only the policy class holds hooks for a reason.")
+        acc
 
       value in @reasons ->
         put(acc, "reason", value)

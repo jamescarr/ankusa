@@ -111,8 +111,12 @@ defmodule AnkusaConsole.ReplaysTest do
                   "tenant" => "acme"
                 }}
 
+      # A reason left from the policy class is dropped with it.
+      assert Replays.validate(%{"kind" => "quarantine", "reason" => "suspended"}) ==
+               {:ok, %{"kind" => "quarantine"}}
+
       assert {:error, %{"reason" => _}} =
-               Replays.validate(%{"kind" => "quarantine", "reason" => "suspended"})
+               Replays.validate(%{"kind" => "quarantine", "class" => "policy", "reason" => "x"})
     end
 
     test "each field's rule" do
@@ -122,7 +126,7 @@ defmodule AnkusaConsole.ReplaysTest do
                  "tenant" => "no spaces",
                  "sink" => "-1",
                  "error_class" => "fatal",
-                 "since" => "yesterday",
+                 "since" => "999999999999999999",
                  "rate" => "100001",
                  "max_lag_ms" => "99"
                })

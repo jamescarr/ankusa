@@ -249,7 +249,14 @@ defmodule AnkusaConsoleWeb.ReplaysLive do
 
     socket
     |> assign(:rate_error, nil)
-    |> assign(:write, %{action: action, job_id: job_id, running: true, result: nil, error: nil})
+    |> assign(:write, %{
+      action: action,
+      job_id: job_id,
+      running: true,
+      result: nil,
+      error: nil,
+      others: []
+    })
     |> start_async(:write, run)
   end
 
@@ -258,14 +265,22 @@ defmodule AnkusaConsoleWeb.ReplaysLive do
     if Enum.any?(result.outcomes, &match?(%{error: %Error{kind: :unauthorized}}, &1)) do
       {:noreply, Auth.token_refused(socket)}
     else
-      write = %{socket.assigns.write | running: false, result: result, job_id: job_id}
+      others = Replays.other_jobs(job_id, result)
+      shown = shown_job(job_id, result, others)
+
+      write = %{
+        socket.assigns.write
+        | running: false,
+          result: result,
+          job_id: shown,
+          others: others
+      }
+
       socket = socket |> assign(:write, write) |> Refresh.now()
 
-      taken? = Enum.any?(result.outcomes, &(&1.result in [:applied, :unchanged]))
-
       case write.action do
-        {:start, _spec, _id} when taken? ->
-          {:noreply, push_patch(socket, to: ~p"/replays?#{[job: job_id]}")}
+        {:start, _spec, _id} when is_binary(shown) ->
+          {:noreply, push_patch(socket, to: ~p"/replays?#{[job: shown]}")}
 
         _other ->
           {:noreply, socket}
@@ -281,6 +296,19 @@ defmodule AnkusaConsoleWeb.ReplaysLive do
     }
 
     {:noreply, assign(socket, :write, write)}
+  end
+
+  # The job a start opens: the one it created when a node created it; else,
+  # when a node answered with a live job of the same kind and filter it
+  # already ran, that one; else the one a node already had under this id.
+  # Nothing, when no node took it.
+  defp shown_job(job_id, %Write.Result{outcomes: outcomes}, others) do
+    cond do
+      Enum.any?(outcomes, &(&1.result == :applied)) -> job_id
+      others != [] -> others |> hd() |> elem(1)
+      Enum.any?(outcomes, &(&1.result == :unchanged)) -> job_id
+      true -> nil
+    end
   end
 
   # ── render ─────────────────────────────────────────────────────────────────
@@ -387,7 +415,7 @@ defmodule AnkusaConsoleWeb.ReplaysLive do
       </.panel>
 
       <.confirm
-        :if={@open_job}
+        :if={@open_job && @open_job.state in ["running", "paused"]}
         id="replay-cancel-confirm"
         title="Cancel this replay?"
         verb="Cancel the job"
@@ -424,6 +452,21 @@ defmodule AnkusaConsoleWeb.ReplaysLive do
     ~H"""
     <div id="replay-job" class="space-y-5">
       <.write_result :if={@result} id="replay-result" result={@result} retry="retry" />
+      <p
+        :if={@write && @write.job_id == @job_id && @write.others != []}
+        id="replay-others"
+        class="flex items-start gap-2 text-sm text-base-content/70"
+      >
+        <.icon name="hero-information-circle-micro" class="mt-0.5 size-4 shrink-0 text-info" />
+        <span>
+          <%= for {{node_id, other}, i} <- Enum.with_index(@write.others) do %>
+            {if i > 0, do: " "}{node_id} already runs a job with this kind and filter: <.link
+              patch={~p"/replays?#{[job: other]}"}
+              class="link font-mono"
+            >{other}</.link>.
+          <% end %>
+        </span>
+      </p>
       <p
         :if={@write && @write.job_id == @job_id && @write.running}
         role="status"
@@ -854,8 +897,12 @@ defmodule AnkusaConsoleWeb.ReplaysLive do
     do:
       "cannot release their pens: each needs both the edge and the dispatch role, and a disk queue."
 
-  defp utc(ms) when is_integer(ms),
-    do: ms |> DateTime.from_unix!(:millisecond) |> Calendar.strftime("%Y-%m-%d %H:%M:%S UTC")
+  defp utc(ms) when is_integer(ms) do
+    case DateTime.from_unix(ms, :millisecond) do
+      {:ok, at} -> Calendar.strftime(at, "%Y-%m-%d %H:%M:%S UTC")
+      {:error, _reason} -> Integer.to_string(ms)
+    end
+  end
 
   defp utc(_ms), do: "—"
 
