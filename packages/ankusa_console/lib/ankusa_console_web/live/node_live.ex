@@ -97,7 +97,7 @@ defmodule AnkusaConsoleWeb.NodeLive do
 
     socket =
       socket
-      |> assign(id: id, tab: tab, q: params["q"] || "", page_title: "Node #{id}")
+      |> assign(id: id, tab: tab, q: query(params["q"]), page_title: "Node #{id}")
       |> assign_node()
 
     socket =
@@ -114,6 +114,9 @@ defmodule AnkusaConsoleWeb.NodeLive do
 
     {:noreply, socket}
   end
+
+  defp query(q) when is_binary(q), do: q
+  defp query(_none), do: ""
 
   defp tab("queue"), do: :queue
   defp tab("config"), do: :config
@@ -359,13 +362,14 @@ defmodule AnkusaConsoleWeb.NodeLive do
         <:col :let={row} label="Check">
           <span data-check={row.name} class="font-mono">{row.name}</span>
         </:col>
-        <:col :let={row} label="State"><.status kind={:check} state={row.state} /></:col>
-        <:col :let={row} label="Reason">
-          <span :if={row.reason} data-reason={row.reason}>
-            <span class="font-mono">{row.reason}</span>
-            <span :if={row.sentence} class="text-base-content/70">{row.sentence}</span>
-          </span>
-          <span :if={!row.reason} class="text-base-content/70">—</span>
+        <:col :let={row} label="State and reason">
+          <div class="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+            <.status kind={:check} state={row.state} />
+            <span :if={row.reason} data-reason={row.reason}>
+              <span class="font-mono">{row.reason}</span>
+              <span :if={row.sentence} class="text-base-content/70">{row.sentence}</span>
+            </span>
+          </div>
         </:col>
         <:col :let={row} label="What it checks">
           <span class="text-base-content/70">{row.about || "—"}</span>
