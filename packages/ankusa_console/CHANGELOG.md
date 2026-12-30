@@ -180,6 +180,14 @@ All notable changes to the Ankusa console are documented here. It is the
   client address, why, the route that matched and the IP rule that decided,
   with a mark when the nodes would not treat it alike; the request is kept in
   the address.
+- The Sources page: a tenant's sources made through the API, in name order,
+  each with its source id, where a hook for it is posted as the fleet routes,
+  its verifier and sinks, and whether the nodes agree (In sync, Drifted, the
+  nodes that lack it); a source opens in a panel with the entry as the nodes
+  redact it, how the nodes' copies differ, and, where routes are enabled, the
+  links that test its path and make the route a hook needs. Below, the
+  sources the nodes' config files define, which the sources API never lists,
+  with the nodes that define each. A tenant's Sources tab lists its sources.
 - The image's commands: `start`, `check-config` (prints `config ok: …` or the
   `config error:` line and exits 78), `version`, `healthcheck`, and `remote`
   and `rpc` to reach the running console over Erlang distribution, which
