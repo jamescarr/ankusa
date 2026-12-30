@@ -129,9 +129,15 @@ defmodule AnkusaConsoleWeb.RoutesLive do
   defp panel_subject(%{query: %{"new" => "1"}}), do: :new
   defp panel_subject(_assigns), do: nil
 
-  # A finished write is kept while its panel is open, and dropped with it.
-  defp drop_write(%{assigns: %{write: %{running: false, subject: subject}}} = socket) do
-    if subject == panel_subject(socket.assigns), do: socket, else: assign(socket, :write, nil)
+  # A write's result is shown in its panel. One the operator has seen there is
+  # dropped when they leave it; one that finished while they were elsewhere
+  # stays above the list until they open its route or dismiss it.
+  defp drop_write(%{assigns: %{write: %{subject: subject} = write}} = socket) do
+    cond do
+      subject == panel_subject(socket.assigns) -> assign(socket, :write, %{write | seen: true})
+      write.seen and not write.running -> assign(socket, :write, nil)
+      true -> socket
+    end
   end
 
   defp drop_write(socket), do: socket
@@ -184,15 +190,20 @@ defmodule AnkusaConsoleWeb.RoutesLive do
 
   defp read_route(%{assigns: %{route_id: nil}} = socket), do: assign(socket, :detail, nil)
 
+  # The route read again keeps what the panel shows until the read lands: an
+  # editor open on it is not torn down by a change on the nodes.
   defp read_route(socket) do
+    %{route_id: id, detail: detail} = socket.assigns
+    shown = if match?({:ok, %{id: ^id}}, detail), do: detail, else: :loading
+
     if connected?(socket) do
-      %{operator: operator, route_id: id} = socket.assigns
+      operator = socket.assigns.operator
 
       socket
-      |> assign(:detail, :loading)
+      |> assign(:detail, shown)
       |> start_async(:route, fn -> {id, Routes.get(operator, id)} end)
     else
-      assign(socket, :detail, :loading)
+      assign(socket, :detail, shown)
     end
   end
 
@@ -220,7 +231,13 @@ defmodule AnkusaConsoleWeb.RoutesLive do
     if token_refused?(result, error) do
       {:noreply, Auth.token_refused(socket)}
     else
-      write = %{socket.assigns.write | running: false, result: result, error: error}
+      write = %{
+        socket.assigns.write
+        | running: false,
+          result: result,
+          error: error,
+          seen: socket.assigns.write.subject == panel_subject(socket.assigns)
+      }
 
       {:noreply,
        socket
@@ -234,7 +251,8 @@ defmodule AnkusaConsoleWeb.RoutesLive do
     write = %{
       socket.assigns.write
       | running: false,
-        error: "The console could not make this write."
+        error: "The console could not make this write.",
+        seen: socket.assigns.write.subject == panel_subject(socket.assigns)
     }
 
     {:noreply, assign(socket, :write, write)}
@@ -296,7 +314,8 @@ defmodule AnkusaConsoleWeb.RoutesLive do
         action: action,
         running: true,
         result: nil,
-        error: nil
+        error: nil,
+        seen: false
       })
       |> start_async(:write, run)
     end
@@ -430,8 +449,11 @@ defmodule AnkusaConsoleWeb.RoutesLive do
            String.split(nodes, ",", trim: true)
          )}
 
+  def handle_event("dismiss-write", _params, %{assigns: %{write: %{running: false}}} = socket),
+    do: {:noreply, assign(socket, :write, nil)}
+
   def handle_event(event, _params, socket)
-      when event in ~w(set-enabled delete-route apply-from retry-write),
+      when event in ~w(set-enabled delete-route apply-from retry-write dismiss-write),
       do: {:noreply, socket}
 
   # ── addresses ──────────────────────────────────────────────────────────────
@@ -470,6 +492,8 @@ defmodule AnkusaConsoleWeb.RoutesLive do
         new?: assigns.query["new"] == "1" and assigns.route_id == nil,
         editable?: match?({:ok, %{route: %{}}}, assigns.detail),
         panel_write: if(write && write.subject == panel_subject(assigns), do: write),
+        other_write:
+          if(write && write.subject != panel_subject(assigns) && !write.seen, do: write),
         running: running?(write)
       )
 
@@ -532,6 +556,8 @@ defmodule AnkusaConsoleWeb.RoutesLive do
       </:header>
 
       <div class="space-y-5">
+        <.other_write :if={@other_write} write={@other_write} />
+
         <.storage_notes storage={@storage} />
 
         <nav aria-label="Routes" class="tabs tabs-border">
@@ -595,6 +621,7 @@ defmodule AnkusaConsoleWeb.RoutesLive do
           close={if @editing?, do: routes_path(@query, %{"edit" => nil}), else: close_path(@query)}
           storage={@storage}
           write={@panel_write}
+          running={@running}
         />
 
         <%!-- While an edit waits for the route, or it cannot be read, the panel says so. --%>
@@ -612,7 +639,7 @@ defmodule AnkusaConsoleWeb.RoutesLive do
           verb={"Delete route #{@route_id}"}
           on_confirm="delete-route"
         >
-          It is removed from {names(Enum.flat_map(elem(@detail, 1).nodes, & &1.group))}.
+          It is removed from {names(holding(elem(@detail, 1)))}.
           Requests for its path are refused once it is gone.
         </.confirm>
 
@@ -656,6 +683,40 @@ defmodule AnkusaConsoleWeb.RoutesLive do
         error={@write.error}
       />
     </div>
+    """
+  end
+
+  attr :write, :map, required: true
+
+  # A write that finished, or still runs, while its panel is closed: above
+  # the list, until its route is opened or it is dismissed.
+  defp other_write(assigns) do
+    assigns =
+      assign(assigns, :label, if(assigns.write.subject == :new, do: "New route", else: "Route"))
+
+    ~H"""
+    <section id="route-write-other" aria-label="A write of a route" class="space-y-2">
+      <div class="flex flex-wrap items-center gap-3">
+        <h2 class="font-medium">{@label} <span class="font-mono">{@write.id}</span></h2>
+        <.link
+          :if={@write.subject != :new}
+          patch={~p"/routes?#{[route: @write.id]}"}
+          class="btn btn-sm"
+        >
+          Open route {@write.id}
+        </.link>
+        <button
+          :if={!@write.running}
+          id="route-write-dismiss"
+          type="button"
+          class="btn btn-ghost btn-sm"
+          phx-click="dismiss-write"
+        >
+          Dismiss
+        </button>
+      </div>
+      <.route_write write={@write} />
+    </section>
     """
   end
 
@@ -1108,6 +1169,10 @@ defmodule AnkusaConsoleWeb.RoutesLive do
 
     Enum.sort(has ++ for(id <- convergence.unanswered, do: {id, "no answer"}))
   end
+
+  # The nodes whose group answered with the route.
+  defp holding(detail),
+    do: for(%{answer: {:ok, _}, group: group} <- detail.nodes, id <- group, do: id)
 
   defp names([one]), do: one
   defp names(ids), do: Enum.join(ids, ", ")

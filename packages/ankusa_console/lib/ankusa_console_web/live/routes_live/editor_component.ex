@@ -22,8 +22,9 @@ defmodule AnkusaConsoleWeb.RoutesLive.EditorComponent do
   (the route's `AnkusaConsole.Routes.get/3` detail when it edits one, `nil`
   for a new route), `prefill` (`"tenant"`, `"source_id"` and `"path"` from the
   address), `close` (where Cancel goes), `storage` (where the edge nodes keep
-  their routes, `AnkusaConsole.Routes.storage/1`) and `write` (the page's
-  write of this panel, or `nil`).
+  their routes, `AnkusaConsole.Routes.storage/1`), `write` (the page's write
+  of this panel, or `nil`) and `running` (whether the page runs a write, of
+  this route or another: it runs one at a time).
   """
   use AnkusaConsoleWeb, :live_component
 
@@ -93,7 +94,9 @@ defmodule AnkusaConsoleWeb.RoutesLive.EditorComponent do
       pending: nil,
       checking: nil,
       taken: nil,
-      stale: false
+      stale: false,
+      # The nodes' refusals of an earlier attempt are not this form's.
+      dismissed: result_id(socket.assigns.write)
     )
   end
 
@@ -113,7 +116,7 @@ defmodule AnkusaConsoleWeb.RoutesLive.EditorComponent do
   defp sync(socket), do: socket
 
   defp editing?(assigns),
-    do: assigns.touched or assigns.step == :review or running?(assigns.write)
+    do: assigns.touched or assigns.step == :review or assigns.running
 
   # A put's result that arrived: back to the form, where the nodes' refusals
   # are shown. When a node applied it the page moves to the route itself.
@@ -122,9 +125,6 @@ defmodule AnkusaConsoleWeb.RoutesLive.EditorComponent do
        do: assign(socket, step: :form, seen: id)
 
   defp written(socket), do: socket
-
-  defp running?(%{running: true}), do: true
-  defp running?(_write), do: false
 
   # ── events ──────────────────────────────────────────────────────────────────
 
@@ -149,12 +149,17 @@ defmodule AnkusaConsoleWeb.RoutesLive.EditorComponent do
   end
 
   def handle_event("remove-rule", %{"index" => index}, socket) do
-    params = socket.assigns.params
-    rules = List.delete_at(params["ip_rules"], String.to_integer(index))
-    params = Map.put(params, "ip_rules", rules)
+    case Integer.parse(index) do
+      {n, ""} ->
+        params = socket.assigns.params
+        params = Map.put(params, "ip_rules", List.delete_at(params["ip_rules"], n))
 
-    {:noreply,
-     assign(socket, params: params, touched: true, errors: errors(params, socket.assigns))}
+        {:noreply,
+         assign(socket, params: params, touched: true, errors: errors(params, socket.assigns))}
+
+      _not_an_index ->
+        {:noreply, socket}
+    end
   end
 
   def handle_event("review", %{"route" => params}, socket) do
@@ -196,7 +201,7 @@ defmodule AnkusaConsoleWeb.RoutesLive.EditorComponent do
         _params,
         %{assigns: %{step: :review, pending: {id, definition}}} = socket
       ) do
-    unless running?(socket.assigns.write), do: send(self(), {:route_put, id, definition})
+    unless socket.assigns.running, do: send(self(), {:route_put, id, definition})
     {:noreply, socket}
   end
 
@@ -223,12 +228,14 @@ defmodule AnkusaConsoleWeb.RoutesLive.EditorComponent do
     if assigns.route, do: Map.put(params, "id", assigns.route.id), else: params
   end
 
+  # A row whose index is not a number was not sent by this form, and is left out.
   defp rule_rows(%{} = by_index) do
-    by_index
-    |> Enum.sort_by(fn {index, _rule} -> String.to_integer(index) end)
-    |> Enum.map(fn {_index, rule} ->
-      %{"action" => rule["action"] || "allow", "cidr" => rule["cidr"] || ""}
-    end)
+    rows =
+      for {index, %{} = rule} <- by_index, {n, ""} <- [Integer.parse(index)] do
+        {n, %{"action" => rule["action"] || "allow", "cidr" => rule["cidr"] || ""}}
+      end
+
+    rows |> Enum.sort_by(&elem(&1, 0)) |> Enum.map(&elem(&1, 1))
   end
 
   defp rule_rows(_absent), do: []
@@ -292,7 +299,6 @@ defmodule AnkusaConsoleWeb.RoutesLive.EditorComponent do
 
     assigns =
       assign(assigns,
-        running: running?(assigns.write),
         refused: refusals.fields,
         refused_other: refusals.other,
         duplicates: refusals.duplicates,

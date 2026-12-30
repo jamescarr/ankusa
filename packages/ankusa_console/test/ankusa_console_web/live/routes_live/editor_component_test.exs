@@ -166,6 +166,42 @@ defmodule AnkusaConsoleWeb.RoutesLive.EditorComponentTest do
     assert Enum.map([:a, :b], &on(&1, id).body["methods"]) == [["POST", "PUT"], ["POST", "PUT"]]
   end
 
+  test "an edit refused by the nodes shows their words; reopened, the form starts clean",
+       %{conn: conn} do
+    id = fresh("rwt")
+    put_route([:a, :b], id, %{path: "/webhooks/#{id}"})
+
+    {:ok, view, _html} = live(conn, ~p"/routes?#{[route: id, edit: "1"]}")
+    loaded(view)
+    submit(view, %{path: "/webhooks/#{id}/../x"})
+    view |> element("#route-editor-apply") |> render_click()
+    result(view, "failed")
+    assert has_element?(view, "#route-editor-form", "invalid segment")
+
+    view |> element("#route-editor-form a", "Cancel") |> render_click()
+    assert_patch(view, ~p"/routes?#{[route: id]}")
+    view |> element("#route-edit") |> render_click()
+
+    assert has_element?(view, ~s|#route-editor-path[value="/webhooks/#{id}"]|)
+    refute has_element?(view, "#route-editor-form", "invalid segment")
+  end
+
+  test "on a paged list, a change to the route does not tear down the form being edited",
+       %{conn: conn} do
+    id = "zz-" <> fresh("rwt")
+    put_route([:a, :b], id, %{path: "/webhooks/#{id}"})
+
+    {:ok, view, _html} = live(conn, ~p"/routes?#{[cursor: "drift-demo", route: id, edit: "1"]}")
+    loaded(view)
+    view |> form("#route-editor-form", route: %{methods: "PUT"}) |> render_change()
+
+    send(view.pid, {:changed, :route, id})
+    loaded(view)
+
+    assert has_element?(view, ~s|#route-editor-methods[value="PUT"]|)
+    refute has_element?(view, "#route-editor-stale")
+  end
+
   test "a row's switch disables the route on both nodes and opens it with the result",
        %{conn: conn} do
     id = fresh("rwt")
