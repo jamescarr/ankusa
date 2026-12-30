@@ -1,0 +1,7 @@
+## Flags for the short-lived node `bin/ankusa_console remote` and `rpc` start
+## to reach the running one (`mix release` renders this file).
+
+## That node listens for distribution too while it lives: on loopback only, as
+## the console's own (vm.args.eex). The release cookie is the same in every
+## copy of the image, so nothing off loopback may reach a distribution port.
+-kernel inet_dist_use_interface {127,0,0,1}
