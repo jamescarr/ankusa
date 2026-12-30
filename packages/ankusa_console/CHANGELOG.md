@@ -98,6 +98,12 @@ All notable changes to the Ankusa console are documented here. It is the
   reads the fleet again at most once a second when it changed
   (`AnkusaConsoleWeb.Refresh`); and, in development, every one of them in
   every state at `/dev/gallery`.
+- The Tenants page (`/tenants`): open any tenant by its id, and the lists the
+  nodes can give, since no endpoint lists a fleet's tenants: the tenants with a
+  limit of their own, page by page, each marked In sync or Drifted across the
+  nodes; the busiest tenants by the nodes' metrics; and, on request, the
+  tenants suspended recently according to the nodes' audit trails, each
+  confirmed with its node, beside each node's own count of suspended tenants.
 - Keys and the command palette: `Cmd/Ctrl+K` (or "Go to…" in every page's
   header) opens a palette of every destination, a tenant or route by its id,
   each node, the theme, the rail, the list of keys and Sign out, filtered as
