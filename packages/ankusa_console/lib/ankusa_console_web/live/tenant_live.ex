@@ -560,11 +560,13 @@ defmodule AnkusaConsoleWeb.TenantLive do
     """
   end
 
-  defp source_word("override"), do: "Override"
-  defp source_word("config"), do: "Config file"
-  defp source_word("default"), do: "Default"
-  defp source_word("none"), do: "None (unlimited)"
-  defp source_word(other), do: to_string(other)
+  @doc "Where a node's limit for a tenant comes from, in words."
+  @spec source_word(String.t() | nil) :: String.t()
+  def source_word("override"), do: "Override"
+  def source_word("config"), do: "Config file"
+  def source_word("default"), do: "Default"
+  def source_word("none"), do: "None (unlimited)"
+  def source_word(other), do: to_string(other)
 
   attr :quota, :map, default: nil
 

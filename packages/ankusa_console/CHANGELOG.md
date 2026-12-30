@@ -104,3 +104,9 @@ All notable changes to the Ankusa console are documented here. It is the
   quota counts added up for the fleet, whether the nodes agree on its limit
   and its suspension, and its recent changes from each node's audit trail; a
   change made on any node shows within seconds, without a reload.
+- The limit editor on a tenant's Limit tab: its rate, body bytes, queue caps,
+  quota and hold, checked before anything is sent, reviewed key by key with
+  where it will be written, then written to every edge node (once through a
+  shared store) with each node's answer kept on the page and a node's refusal
+  in its own words; Remove override hands every node back its configured
+  limit, and a drifted limit is repaired by applying one node's to all.
