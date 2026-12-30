@@ -21,11 +21,24 @@ fn ->
     %{request_path: "/ready"} -> {200, %{status: "ready", instance: "stub", store: "ok"}}
   end
 
-  # A poller of the case's own for a stub node, and what it says of it.
+  # A poller of the case's own for a stub node, and what it says of it. It runs
+  # the liveness probe alone: the stubs answer `/health` and `/ready` only, and
+  # the case counts the `/health` requests that probe makes.
   follow = fn name, stub ->
     %{port: port} = Drill.stub_node(stub)
     node = %{id: "#{name}-#{key}", label: name, scheme: "http", host: "127.0.0.1", port: port}
-    {:ok, pid} = Poller.start_link(node: node, name: nil, tables: tables, topic: topic)
+
+    {:ok, pid} =
+      Poller.start_link(
+        node: node,
+        name: nil,
+        tables: tables,
+        topic: topic,
+        probes: [liveness: AnkusaConsole.Fleet.Probe.Liveness],
+        changed_topic: nil,
+        discovery: nil
+      )
+
     {node.id, pid}
   end
 

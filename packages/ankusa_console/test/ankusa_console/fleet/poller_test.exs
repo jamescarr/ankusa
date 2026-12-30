@@ -7,7 +7,7 @@ defmodule AnkusaConsole.Fleet.PollerTest do
 
   alias AnkusaConsole.Api.Error
   alias AnkusaConsole.Credential
-  alias AnkusaConsole.Fleet.{Poller, Snapshot}
+  alias AnkusaConsole.Fleet.{Facts, Poller, Snapshot}
 
   defmodule Script do
     @moduledoc false
@@ -130,6 +130,8 @@ defmodule AnkusaConsole.Fleet.PollerTest do
           tables: ctx.tables,
           topic: ctx.topic,
           task_supervisor: ctx.tasks,
+          changed_topic: nil,
+          discovery: nil,
           gap_ms: 100,
           window_ms: 200,
           retry_ms: 300
@@ -272,6 +274,45 @@ defmodule AnkusaConsole.Fleet.PollerTest do
     assert Process.alive?(pid)
   end
 
+  test "a node_config change for this node, or for all, runs the config probe at once", ctx do
+    %{id: id} = ctx
+    changed = "poller-changed-#{id}"
+
+    {pid, _} =
+      start_poller(ctx, %{}, %{},
+        probes: [liveness: Live, config: Second],
+        changed_topic: changed,
+        gap_ms: 50
+      )
+
+    assert_receive {:ran, ^id, :second, _}, 1_000
+    Process.sleep(100)
+
+    for message <- [
+          {:changed, :node_config, "another-node"},
+          {:changed, :tenant, id},
+          {:changed, :node_config, id},
+          {:changed, :node_config, :all}
+        ] do
+      Phoenix.PubSub.broadcast(AnkusaConsole.PubSub, changed, message)
+      Process.sleep(100)
+    end
+
+    assert_receive {:ran, ^id, :second, _}, 1_000
+    assert_receive {:ran, ^id, :second, _}, 1_000
+    refute_receive {:ran, ^id, :second, _}, 300
+    assert Process.alive?(pid)
+  end
+
+  test "a routes port in the facts goes to discovery", ctx do
+    %{id: id} = ctx
+    fields = Map.put(Script.healthy_fields(), :facts, %Facts{routes_port: 4003})
+    start_poller(ctx, %{queue: [{:ok, fields}]}, nil, discovery: self())
+
+    assert_receive {:"$gen_cast", {:routes_port, ^id, 4003}}, 1_000
+    assert snapshot(ctx).facts.routes_port == 4003
+  end
+
   test "a run never overlaps the next, however short the interval", ctx do
     %{id: id} = ctx
     start_poller(ctx, %{queue: [{:sleep, 400, :healthy}], interval: 50}, nil, gap_ms: 50)
@@ -291,6 +332,23 @@ defmodule AnkusaConsole.Fleet.PollerTest do
     eventually(fn -> match?(%Error{reason: :probe_timeout}, snapshot(ctx).last_error) end)
     refute Process.alive?(task)
     assert status(ctx) == :healthy
+  end
+
+  test "another probe's miss asks the liveness probe, and is dropped when it misses too", ctx do
+    %{id: id} = ctx
+    liveness = %{queue: [:healthy], default: :unanswered, interval: 10_000}
+    start_poller(ctx, liveness, %{queue: [:unanswered], interval: 10_000}, gap_ms: 50)
+
+    assert_receive {:fleet, :node, ^id}, 1_000
+    assert_receive {:ran, ^id, :second, _}, 1_000
+
+    # The first run, then the one the miss asked for.
+    assert_receive {:ran, ^id, :liveness, _}, 1_000
+    assert_receive {:ran, ^id, :liveness, _}, 1_000
+    Process.sleep(100)
+
+    assert %Snapshot{status: :healthy, last_error: nil} = snapshot(ctx)
+    refute_receive {:fleet, :node, ^id}, 300
   end
 
   test "a probe that raises leaves the poller running and logs no more than its name", ctx do

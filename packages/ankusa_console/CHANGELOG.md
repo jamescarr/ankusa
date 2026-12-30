@@ -40,3 +40,10 @@ All notable changes to the Ankusa console are documented here. It is the
   `AnkusaConsole.Fleet.snapshot/1` and `statuses/0`; a change is announced on
   `"fleet"` at most once a second per node, and `AnkusaConsole.Changed` sends a
   `{:changed, kind, key}` hint at most once per 500 ms.
+- What each node is (`AnkusaConsole.Fleet.Facts`, in its snapshot): its roles
+  and version, whether limits, suspensions, quota counts, routes and sources
+  are per node, in memory or shared through a store, how hooks are routed,
+  its config-file sources and where it publishes lifecycle events, read from
+  `/v1/config` every 60 s and at once when its config changed; and its queue
+  from `/v1/wal` every 5 s. A node given without a routes port takes the one
+  its config says.

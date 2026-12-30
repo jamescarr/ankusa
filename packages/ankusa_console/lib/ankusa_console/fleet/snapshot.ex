@@ -10,7 +10,10 @@ defmodule AnkusaConsole.Fleet.Snapshot do
       changed; `checked_at_ms`, the wall-clock time of the node's last answer;
     * `health` (`%{instance, version, roles}` from `/health`) and `ready`
       (`%{status, checks, reasons}` from `/ready`): the liveness probe;
-    * `wal` and `facts`: the queue and config probes (FLT-3);
+    * `wal` (`%{next_seq, hooks, deliveries, disk_bytes}`, or `:disabled` on
+      a node without a queue) and `facts` (`AnkusaConsole.Fleet.Facts`: what
+      the node is and where its state lives): the queue and config probes.
+      The `/v1/config` body itself is never kept;
     * `gauges`, `rates`, `series`, `top_tenants`: the metrics probe (FLT-4);
     * `audit`: the audit probe (FLT-7);
     * `last_error`: the error of the first probe, in the poller's order, whose
@@ -69,6 +72,13 @@ defmodule AnkusaConsole.Fleet.Snapshot do
           reasons: %{String.t() => String.t()}
         }
 
+  @type wal :: %{
+          next_seq: non_neg_integer() | nil,
+          hooks: non_neg_integer() | nil,
+          deliveries: non_neg_integer() | nil,
+          disk_bytes: non_neg_integer() | nil
+        }
+
   @type t :: %__MODULE__{
           node_id: String.t(),
           status: status(),
@@ -76,8 +86,8 @@ defmodule AnkusaConsole.Fleet.Snapshot do
           checked_at_ms: integer() | nil,
           health: health() | nil,
           ready: ready() | nil,
-          wal: term(),
-          facts: term(),
+          wal: wal() | :disabled | nil,
+          facts: AnkusaConsole.Fleet.Facts.t() | nil,
           gauges: map(),
           rates: map(),
           series: map(),

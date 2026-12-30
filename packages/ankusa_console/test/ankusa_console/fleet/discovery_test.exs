@@ -245,6 +245,39 @@ defmodule AnkusaConsole.Fleet.DiscoveryTest do
       refute_received {:fleet, :nodes}
     end
 
+    test "a routes port the node's config gives is kept for a node whose entry gives none",
+         %{table: table, start: start, answer: answer} do
+      answer.("svc", {:ok, [{10, 0, 0, 1}]})
+      answer.("fixed", {:ok, [{10, 0, 0, 2}]})
+      answer.("other", {:ok, [{10, 0, 0, 3}]})
+      entries = [entry("svc"), entry("fixed", routes_port: 4113), entry("other")]
+      pid = start.(entries)
+      assert_receive {:fleet, :nodes}
+
+      Discovery.learn_routes_port(pid, "svc", 4003)
+      Discovery.learn_routes_port(pid, "fixed", 4003)
+      Discovery.learn_routes_port(pid, "nope", 4003)
+      lookups("svc", 2)
+
+      assert Discovery.node("svc", table).routes_port == 4003
+      assert Enum.find(Discovery.nodes(table), &(&1.id == "svc")).routes_port == 4003
+      assert Discovery.node("fixed", table).routes_port == 4113
+      assert Discovery.node("nope", table) == nil
+      refute_received {:fleet, :nodes}
+
+      # Another entry's membership changes; the port stays.
+      answer.("other", {:ok, [{10, 0, 0, 3}, {10, 0, 0, 4}]})
+      assert_receive {:fleet, :nodes}, 1_000
+      assert Discovery.node("svc", table).routes_port == 4003
+
+      # A restarted process keeps it.
+      stop_supervised!(Discovery)
+      start.(entries)
+      lookups("svc", 2)
+      assert Discovery.node("svc", table).routes_port == 4003
+      assert Enum.find(Discovery.nodes(table), &(&1.id == "svc")).routes_port == 4003
+    end
+
     test "more than 50 nodes logs one warning naming the dropped, not one per lookup",
          %{table: table, start: start, answer: answer} do
       answer.("many", {:ok, for(n <- 1..50, do: {10, 0, 0, n})})
