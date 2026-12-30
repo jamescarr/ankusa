@@ -12,7 +12,9 @@ defmodule AnkusaConsoleWeb.TenantLive.RoutesComponent do
   """
   use AnkusaConsoleWeb, :live_component
 
+  alias AnkusaConsole.Api.Error
   alias AnkusaConsole.Routes
+  alias AnkusaConsoleWeb.Auth
 
   @impl true
   def mount(socket), do: {:ok, assign(socket, read_tenant: nil, cursor: nil, routes: nil)}
@@ -38,15 +40,23 @@ defmodule AnkusaConsoleWeb.TenantLive.RoutesComponent do
 
   @impl true
   def handle_async(:routes, {:ok, {tenant, cursor, result}}, socket) do
-    if tenant == socket.assigns.tenant and cursor == socket.assigns.cursor,
-      do: {:noreply, assign(socket, :routes, result)},
-      else: {:noreply, socket}
+    cond do
+      tenant != socket.assigns.tenant or cursor != socket.assigns.cursor -> {:noreply, socket}
+      refused?(result) -> {:noreply, Auth.token_refused(socket)}
+      true -> {:noreply, assign(socket, :routes, result)}
+    end
   end
 
   def handle_async(:routes, {:exit, _reason}, socket),
     do:
       {:noreply,
        assign(socket, :routes, {:error, "The console could not read this tenant's routes."})}
+
+  defp refused?({:ok, %{failed: failed}}),
+    do: Enum.any?(failed, &match?({_id, %Error{kind: :unauthorized}}, &1))
+
+  defp refused?({:error, %Error{kind: :unauthorized}}), do: true
+  defp refused?(_result), do: false
 
   @impl true
   def handle_event("reload", _params, socket), do: {:noreply, read(socket)}

@@ -189,9 +189,34 @@ defmodule AnkusaConsoleWeb.RoutesLiveTest do
     assert has_element?(view, "#route-panel h2", "New route")
     assert has_element?(view, "#route-panel [data-placeholder=route-editor]")
 
-    {:ok, view, _html} = live(conn, ~p"/routes?#{[route: "orders", edit: "1"]}")
+    # The editor of a route opens once the route is read, never as a blank form.
+    {:ok, view, html} = live(conn, ~p"/routes?#{[route: "orders", edit: "1"]}")
+    assert html =~ ~s|id="route-loading"|
+    refute html =~ "route-editor"
+    loaded(view)
     assert has_element?(view, "#route-panel h2", "Edit orders")
     assert has_element?(view, "#route-panel [data-placeholder=route-editor]")
+
+    id = fresh("rlv-none")
+    {:ok, view, _html} = live(conn, ~p"/routes?#{[route: id, edit: "1"]}")
+    loaded(view)
+    assert has_element?(view, "#route-not-found")
+    refute has_element?(view, "[data-placeholder=route-editor]")
+  end
+
+  test "a paged list's open route follows a change to that route", %{conn: conn} do
+    id = "zz-" <> fresh("rlv")
+    put_route([:a], id, %{path: "/webhooks/#{id}"})
+
+    {:ok, view, _html} = live(conn, ~p"/routes?#{[cursor: "drift-demo", route: id]}")
+    loaded(view)
+    assert has_element?(view, "#route-lacking", "b")
+
+    put_route([:b], id, %{path: "/webhooks/#{id}"})
+    send(view.pid, {:changed, :route, id})
+
+    assert eventually(fn -> not has_element?(view, "#route-lacking") end, 5_000)
+    assert has_element?(view, ~s|#route-panel [data-status="convergence:in_sync"]|)
   end
 
   test "a token the fleet no longer accepts ends the session", %{conn: conn} do

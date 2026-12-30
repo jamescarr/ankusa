@@ -194,7 +194,16 @@ defmodule AnkusaConsoleWeb.RoutesLive do
   # ── messages ───────────────────────────────────────────────────────────────
 
   @impl true
-  def handle_info({:changed, :route, _key}, socket), do: {:noreply, Refresh.dirty(socket)}
+  # A paged list holds still, but the open route's panel follows its route.
+  def handle_info({:changed, :route, key}, socket) do
+    %{cursor: cursor, route_id: route_id} = socket.assigns
+    socket = Refresh.dirty(socket)
+
+    if cursor && route_id && key in [route_id, :all],
+      do: {:noreply, read_route(socket)},
+      else: {:noreply, socket}
+  end
+
   def handle_info({:changed, _kind, _key}, socket), do: {:noreply, socket}
 
   def handle_info({:fleet, :node, id}, socket) do
@@ -287,7 +296,8 @@ defmodule AnkusaConsoleWeb.RoutesLive do
     assigns =
       assign(assigns,
         editing?: assigns.query["edit"] == "1" and assigns.route_id != nil,
-        new?: assigns.query["new"] == "1" and assigns.route_id == nil
+        new?: assigns.query["new"] == "1" and assigns.route_id == nil,
+        editable?: match?({:ok, %{route: %{}}}, assigns.detail)
       )
 
     ~H"""
@@ -400,22 +410,23 @@ defmodule AnkusaConsoleWeb.RoutesLive do
         </:subtitle>
 
         <.live_component
-          :if={@editing? or @new?}
+          :if={@new? or (@editing? and @editable?)}
           module={EditorComponent}
           id="route-editor"
           operator={@operator}
-          route={if @editing? and match?({:ok, _}, @detail), do: elem(@detail, 1)}
+          route={if @editing?, do: elem(@detail, 1)}
           prefill={Map.take(@query, ~w(tenant source_id path))}
           close={close_path(@query)}
         />
 
+        <%!-- While an edit waits for the route, or it cannot be read, the panel says so. --%>
         <.route_detail
-          :if={@route_id && !@editing?}
+          :if={@route_id && !(@editing? and @editable?)}
           id={@route_id}
           detail={@detail}
         />
 
-        <:footer :if={@route_id && !@editing? && match?({:ok, %{route: %{}}}, @detail)}>
+        <:footer :if={@route_id && !@editing? && @editable?}>
           <.link
             id="route-edit"
             patch={routes_path(@query, %{"edit" => "1"})}
