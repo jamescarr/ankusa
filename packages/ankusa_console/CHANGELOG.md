@@ -10,6 +10,9 @@ All notable changes to the Ankusa console are documented here. It is the
 
 - A link, button or checkbox inside a list row that opens (a click, or Enter
   or Space on it) does only its own thing; it no longer opens the row too.
+- In Safari, the first click on Apply after Review in the limit editor is no
+  longer lost: a page or panel whose content got shorter keeps a scroll
+  offset that content has, so the button no longer jumps under the pointer.
 
 ### Added
 

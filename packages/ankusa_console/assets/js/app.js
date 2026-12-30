@@ -13,6 +13,7 @@ import {
   singleKeys,
   themeChoice,
 } from "./prefs"
+import {clamp} from "./scroll"
 
 // The three-state theme toggle (`Layouts.theme_toggle/1`): a click on one of
 // its `data-set-theme` buttons chooses it, and `aria-pressed` follows the
@@ -71,6 +72,13 @@ const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   params: {_csrf_token: csrfToken},
   hooks: {...colocatedHooks, Theme, Rail, SingleKeys},
+  // The page and the panel keep a scroll offset their content still has
+  // (assets/js/scroll.js: WebKit does not, and loses the next click).
+  dom: {
+    onPatchEnd() {
+      for (const el of document.querySelectorAll("[data-clamp-scroll]")) clamp(el)
+    },
+  },
 })
 
 // The top progress bar, in the console's blue, only after 300 ms.

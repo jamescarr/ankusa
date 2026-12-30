@@ -378,7 +378,9 @@ defmodule AnkusaConsoleWeb.UI do
           <.icon name="hero-x-mark" class="size-5" />
         </.link>
       </header>
-      <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">{render_slot(@inner_block)}</div>
+      <div data-clamp-scroll class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        {render_slot(@inner_block)}
+      </div>
       <footer
         :if={@footer != []}
         class="flex shrink-0 flex-wrap items-center gap-2 border-t border-base-300 px-5 py-3"

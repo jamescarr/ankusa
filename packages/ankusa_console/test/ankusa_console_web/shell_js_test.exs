@@ -21,4 +21,17 @@ defmodule AnkusaConsoleWeb.ShellJsTest do
 
     assert status == 0, output
   end
+
+  test "a page or panel whose content shrank keeps an offset its content has (assets/js/scroll.js)" do
+    script = Path.expand("../js/scroll_test.mjs", __DIR__)
+
+    node =
+      System.find_executable("node") ||
+        flunk("the console's suite needs Node for #{script}; `mise install` provides it")
+
+    {output, status} =
+      System.cmd(node, ["--no-warnings", "--test-reporter=spec", script], stderr_to_stdout: true)
+
+    assert status == 0, output
+  end
 end
