@@ -211,3 +211,9 @@ All notable changes to the Ankusa console are documented here. It is the
   every change to the console or `sdk-elixir`, publishes
   `jamescarr/ankusa-console:edge` from `main`, and releases it on an
   `ankusa_console-vX.Y.Z` tag.
+- Lifecycle events from NATS (`ANKUSA_CONSOLE_EVENTS=nats`): a plain
+  subscription on `ANKUSA_CONSOLE_NATS_SUBJECT` that takes every event from
+  the moment it is made and never answers a message (the node's JetStream
+  acknowledgement is the stream's to send). It subscribes again by itself when
+  the connection comes back, and reports why it is disconnected meanwhile.
+  The development console reads node `a`'s events from the fleet's NATS.
