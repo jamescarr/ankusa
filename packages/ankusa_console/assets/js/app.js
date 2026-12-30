@@ -5,7 +5,14 @@ import {Socket} from "phoenix"
 import {LiveSocket} from "phoenix_live_view"
 import {hooks as colocatedHooks} from "phoenix-colocated/ankusa_console"
 import topbar from "../vendor/topbar"
-import {railCollapsed, setRailCollapsed, setTheme, themeChoice} from "./prefs"
+import {
+  railCollapsed,
+  setRailCollapsed,
+  setSingleKeys,
+  setTheme,
+  singleKeys,
+  themeChoice,
+} from "./prefs"
 
 // The three-state theme toggle (`Layouts.theme_toggle/1`): a click on one of
 // its `data-set-theme` buttons chooses it, and `aria-pressed` follows the
@@ -43,11 +50,27 @@ const Rail = {
   },
 }
 
+// The switch of the single-letter keys, in the list of keys
+// (`Layouts.shortcuts/1`): checked while they are on, kept across reloads.
+const SingleKeys = {
+  mounted() {
+    this.sync = () => {
+      this.el.checked = singleKeys()
+    }
+    this.el.addEventListener("change", () => setSingleKeys(this.el.checked))
+    window.addEventListener("ankusa:prefs", this.sync)
+    this.sync()
+  },
+  destroyed() {
+    window.removeEventListener("ankusa:prefs", this.sync)
+  },
+}
+
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   params: {_csrf_token: csrfToken},
-  hooks: {...colocatedHooks, Theme, Rail},
+  hooks: {...colocatedHooks, Theme, Rail, SingleKeys},
 })
 
 // The top progress bar, in the console's blue, only after 300 ms.

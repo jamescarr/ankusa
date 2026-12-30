@@ -104,6 +104,13 @@ All notable changes to the Ankusa console are documented here. It is the
   nodes; the busiest tenants by the nodes' metrics; and, on request, the
   tenants suspended recently according to the nodes' audit trails, each
   confirmed with its node, beside each node's own count of suspended tenants.
+- Keys and the command palette: `Cmd/Ctrl+K` (or "Go to…" in every page's
+  header) opens a palette of every destination, a tenant or route by its id,
+  each node, the theme, the rail, the list of keys and Sign out, filtered as
+  you type; `g` then a letter goes to each destination, `/` focuses the page's
+  filter, `j`, `k` and the arrows move through a list, `?` lists every key.
+  The single-letter keys do nothing while a field has focus and can be turned
+  off from the list of keys.
 - The overview at `/`: the fleet on one screen. A strip of numbers (nodes by
   status, ingest and delivery per second, pending, dead letters, held hooks,
   suspended tenants, open breakers), a tile per node with its status, failing
