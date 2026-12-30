@@ -22,6 +22,9 @@ on:
     tags: ["ankusa_server-v*", "ankusa_gateway_server-v*"]
     paths:
       - "packages/ankusa*/**"
+      # The console is in neither image, so its diffs build nothing here. Bullet
+      # 40 of ANKUSA_CONSOLE_PLAN.md replaces this line when it becomes the third.
+      - "!packages/ankusa_console/**"
       - "packages/async_api_spex/**"
       - ".dockerignore"
       - ".github/workflows/docker.yml"
@@ -29,6 +32,8 @@ on:
   pull_request:
     paths:
       - "packages/ankusa*/**"
+      # The console is in neither image; see the push filter above.
+      - "!packages/ankusa_console/**"
       - "packages/async_api_spex/**"
       - ".dockerignore"
       - ".github/workflows/docker.yml"

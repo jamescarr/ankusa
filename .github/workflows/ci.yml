@@ -176,6 +176,12 @@ jobs:
           every=0
           core=0
           gateway=0
+          # The two paths outside its own directory that can break
+          # `ankusa_console`, which is in neither closure below: the Elixir SDK
+          # it path-depends on, and the OpenAPI document its client is tested
+          # against.
+          sdk_elixir=0
+          openapi=0
           touched=""
           conformance=false
           integration=false
@@ -209,6 +215,10 @@ jobs:
                 case "$path" in
                   packages/ankusa_gateway/*) gateway=1 ;;
                 esac
+                case "$path" in
+                  packages/sdk-elixir/*) sdk_elixir=1 ;;
+                  packages/ankusa/priv/openapi/*) openapi=1 ;;
+                esac
                 # The producer vectors are core's encoder's output, and the
                 # shared job is the only thing that regenerates and validates
                 # them. Each SDK's own `check:package` already runs that SDK's
@@ -230,6 +240,10 @@ jobs:
                 # the ack-path gate, so only a diff that touched none of it
                 # skips them.
                 case "$path" in
+                  # The console is an HTTP client of the nodes, in neither image
+                  # the drills ack through. First, so the `ankusa_*` patterns
+                  # below do not claim its `lib/` and `mix.exs`.
+                  packages/ankusa_console/*) ;;
                   packages/ankusa/lib/ankusa/queue/writer.ex | packages/ankusa/lib/ankusa/store.ex | packages/ankusa/lib/ankusa/edge/batcher.ex)
                     drills=true ;;
                   packages/ankusa/lib/ankusa/queue/* | packages/ankusa/lib/ankusa/store/* | packages/ankusa/lib/ankusa/edge/*)
@@ -284,17 +298,22 @@ jobs:
           # plus the two images (kind `docker`).
           if [ "$gateway" = 1 ]; then
             for name in $all; do
+              # The console depends on no Ankusa package but `sdk-elixir`.
+              case "$name" in
+                ankusa_console) continue ;;
+              esac
               case "$(pkg_kind "$name")" in
                 hex | docker) touched="$touched $name" ;;
               esac
             done
           fi
           # A core change reaches the same group except the three gateway
-          # packages, which never depend on core.
+          # packages, which never depend on core, and the console, which
+          # reaches core over HTTP only.
           if [ "$core" = 1 ]; then
             for name in $all; do
               case "$name" in
-                ankusa_gateway | ankusa_gateway_postgres | ankusa_gateway_server) continue ;;
+                ankusa_gateway | ankusa_gateway_postgres | ankusa_gateway_server | ankusa_console) continue ;;
               esac
               case "$(pkg_kind "$name")" in
                 hex | docker) touched="$touched $name" ;;
@@ -307,6 +326,10 @@ jobs:
           # gateway packages.
           case " $touched " in *" ankusa_gateway "* | *" ankusa_gateway_postgres "*) touched="$touched ankusa_gateway_server ankusa_server" ;; esac
           case " $touched " in *" ankusa_gateway_server "*) touched="$touched ankusa_server" ;; esac
+          # The console's two inputs outside its own directory (the flags
+          # above). Until the package exists the name is not in `$all`, and the
+          # ordering below drops it.
+          if [ "$sdk_elixir" = 1 ] || [ "$openapi" = 1 ]; then touched="$touched ankusa_console"; fi
 
           # `pkg_names` order, no duplicates.
           ordered=""

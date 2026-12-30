@@ -270,6 +270,10 @@ case "$kind" in
       # Plug applications only: the packages that serve HTTP.
       case "$pkg" in
         ankusa | ankusa_gateway | ankusa_gateway_server | ankusa_server) mix sobelow --exit --skip ;;
+        # Phoenix's `force_ssl` is a compile-time setting; the console
+        # redirects to https itself, at run time, when `ANKUSA_CONSOLE_URL` is
+        # https.
+        ankusa_console) mix sobelow --exit --skip --ignore Config.HTTPS ;;
       esac
       # Core takes the gateway as an optional dependency (ADR 0006): it must
       # build, without a warning, for an embedder who leaves it out. `--force`
