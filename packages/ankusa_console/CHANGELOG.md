@@ -27,3 +27,7 @@ All notable changes to the Ankusa console are documented here. It is the
   function with deadlines and no hidden retry, one error shape with the node's
   own code and message, and a function per operation; a credential's token
   never shows in `inspect/1`.
+- The client of the nodes' route-management API (`AnkusaConsole.Api.Routes`):
+  routes, a tenant's routes, the IP rules and the dry run; and a contract test
+  that holds every operation the console calls against core's OpenAPI
+  document, so a route renamed or moved in core fails the console's checks.
