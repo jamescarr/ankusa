@@ -189,3 +189,10 @@ All notable changes to the Ankusa console are documented here. It is the
   opens the dead letter in a panel (bodies are never returned). "Replay these"
   carries the filters to Replays, and a change on the node shows "This list
   changed" instead of moving the list.
+- The image's commands: `start`, `check-config` (prints `config ok: …` or the
+  `config error:` line and exits 78), `version`, `healthcheck`, and `remote`
+  and `rpc` to reach the running console over Erlang distribution, which
+  listens on loopback only. `docker.yml` builds and smoke-tests the image on
+  every change to the console or `sdk-elixir`, publishes
+  `jamescarr/ankusa-console:edge` from `main`, and releases it on an
+  `ankusa_console-vX.Y.Z` tag.

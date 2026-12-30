@@ -15,14 +15,16 @@ on:
   push:
     # Every Hex package is `ankusa`, `ankusa_<adapter>`, `async_api_spex`, or
     # `sdk-elixir` (the Hex name `ankusa_sdk` does not match its directory), so
-    # a new adapter needs no edit here. The server image has its own workflow
-    # (docker.yml).
+    # a new adapter needs no edit here. The three images (`ankusa_server`,
+    # `ankusa_gateway_server`, `ankusa_console`) have their own workflow
+    # (docker.yml), and a tag of theirs would fail the Hex kind check below.
     tags:
       - "ankusa*-v*"
       - "async_api_spex-v*"
       - "sdk-elixir-v*"
       - "!ankusa_server-v*"
       - "!ankusa_gateway_server-v*"
+      - "!ankusa_console-v*"
 
 concurrency:
   group: release-${{ github.ref }}

@@ -1,8 +1,12 @@
 name: Docker image
 
-# Builds and smoke-tests both images on every relevant change, and publishes one
-# of them on its own release tag: `ankusa_server-vX.Y.Z` ships jamescarr/ankusa,
-# `ankusa_gateway_server-vX.Y.Z` ships jamescarr/ankusa-gateway. Each tag is cut
+# Builds and smoke-tests the three images, and publishes one of them on its own
+# release tag: `ankusa_server-vX.Y.Z` ships jamescarr/ankusa,
+# `ankusa_gateway_server-vX.Y.Z` ships jamescarr/ankusa-gateway,
+# `ankusa_console-vX.Y.Z` ships jamescarr/ankusa-console. A branch or pull
+# request run builds only the images its diff can change
+# (scripts/ci/docker-packages.sh): the console for its own package and
+# sdk-elixir, the two node images for the other packages. Each tag is cut
 # by `mise run release:tag <package>`, which runs the same preflight checks this
 # workflow's `resolve` job repeats (a tag can be pushed by anyone, so the
 # workflow verifies rather than trusts). Every Docker Hub repository name comes
@@ -19,24 +23,25 @@ name: Docker image
 on:
   push:
     branches: [main]
-    tags: ["ankusa_server-v*", "ankusa_gateway_server-v*"]
+    tags: ["ankusa_server-v*", "ankusa_gateway_server-v*", "ankusa_console-v*"]
     paths:
       - "packages/ankusa*/**"
-      # The console is in neither image, so its diffs build nothing here. Bullet
-      # 40 of ANKUSA_CONSOLE_PLAN.md replaces this line when it becomes the third.
-      - "!packages/ankusa_console/**"
       - "packages/async_api_spex/**"
+      # The console path-depends on it.
+      - "packages/sdk-elixir/**"
       - ".dockerignore"
       - ".github/workflows/docker.yml"
+      # Which images a diff builds: a change to it must start the run that uses it.
+      - "scripts/ci/docker-packages.sh"
       # Not `.github/workflows/ci.yml` — see the note above.
   pull_request:
     paths:
       - "packages/ankusa*/**"
-      # The console is in neither image; see the push filter above.
-      - "!packages/ankusa_console/**"
       - "packages/async_api_spex/**"
+      - "packages/sdk-elixir/**"
       - ".dockerignore"
       - ".github/workflows/docker.yml"
+      - "scripts/ci/docker-packages.sh"
       # Not `.github/workflows/ci.yml` — see the note above.
 
 concurrency:
@@ -54,15 +59,39 @@ jobs:
       version: ${{ steps.resolve.outputs.version }}
       tags: ${{ steps.resolve.outputs.tags }}
       push: ${{ steps.resolve.outputs.push }}
-      # The packages to build: one on a tag run (the tagged image), both on a
-      # branch or pull request.
+      # The packages to build: one on a tag run (the tagged image), the images
+      # the diff can change on a branch or pull request.
       packages: ${{ steps.resolve.outputs.packages }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The diff needs two commits: HEAD, and the base (a pull request's,
+          # or the commit a push moved the branch from). A base that is still
+          # missing is fetched below; a failed fetch builds every image.
+          fetch-depth: 2
 
       - id: resolve
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
+
+          # The images this run's diff can change. An unknown base (a new
+          # branch's all-zero `before`), or a diff that cannot be read, is no
+          # input to the script, which then builds every image: a broken diff
+          # costs a slower run, never a skipped image.
+          diff_packages() {
+            local changed=""
+            if [ -n "$BASE" ] && [ -n "${BASE//0/}" ] && [ -n "$HEAD" ]; then
+              changed=$(git diff --name-only "$BASE" "$HEAD" 2>/dev/null || true)
+              if [ -z "$changed" ]; then
+                git fetch --depth=1 --quiet origin "$BASE" >/dev/null 2>&1 || true
+                changed=$(git diff --name-only "$BASE" "$HEAD" 2>/dev/null || true)
+              fi
+            fi
+            printf '%s\n' "$changed" | scripts/ci/docker-packages.sh
+          }
 
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             source .mise/lib/pkg.sh
@@ -89,12 +118,12 @@ jobs:
           elif [ "${GITHUB_EVENT_NAME}" = "push" ]; then
             VERSION=""
             TAGS="edge,sha-${GITHUB_SHA:0:7}"
-            PACKAGES='"ankusa_server","ankusa_gateway_server"'
+            PACKAGES=$(diff_packages)
             PUSH=true
           else
             VERSION=""
             TAGS=""
-            PACKAGES='"ankusa_server","ankusa_gateway_server"'
+            PACKAGES=$(diff_packages)
             PUSH=false
           fi
 
