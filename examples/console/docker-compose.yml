@@ -1,0 +1,129 @@
+name: ankusa-console-example
+
+# The Ankusa console in front of a two-node fleet that shares its limits,
+# suspensions and quota counts through Redis and publishes its lifecycle events
+# to NATS JetStream.
+#
+#   docker compose up --build -d --wait
+#   ./run.sh
+#   docker compose down -v
+#
+# Published on the host, on loopback: the console (4005) and the two nodes'
+# operator APIs (4002 and 4012). The ingest ports (4000 and 4010) are published
+# on every interface, like a node's would be. Redis, NATS and the nodes'
+# route-management APIs stay on the compose network.
+
+# Both nodes run one image built from this checkout (the context is the repo
+# root) and one config file; each keeps its own store. ANKUSA_IMAGE names
+# another image.
+x-ankusa: &ankusa
+  image: ${ANKUSA_IMAGE:-jamescarr/ankusa:dev}
+  build:
+    context: ../..
+    dockerfile: packages/ankusa_server/Dockerfile
+  depends_on:
+    redis:
+      condition: service_healthy
+    nats-init:
+      condition: service_completed_successfully
+  # The image's own check, every 2 s instead of 10, so `--wait` returns soon
+  # after the node is ready.
+  healthcheck:
+    test: ["CMD", "/usr/local/bin/docker-entrypoint", "healthcheck"]
+    interval: 2s
+    timeout: 3s
+    retries: 30
+    start_period: 5s
+
+services:
+  # The fleet store: the overrides, the suspensions and the quota counts.
+  redis:
+    image: redis:8-alpine@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  # The nodes' lifecycle events, on the subject `ankusa.lifecycle`.
+  nats:
+    image: nats:2-alpine@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a
+    command: ["-js", "-m", "8222", "--store_dir", "/data"]
+    volumes:
+      - nats-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8222/healthz"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  # The file-backed stream that stores the subject. A node's NATS sink waits
+  # for JetStream's ack, so without a stream its publishes fail. Creating a
+  # stream that is already there with the same settings succeeds, so a second
+  # `up` passes too.
+  nats-init:
+    image: natsio/nats-box:0.20.2@sha256:5162fca0f56ebe6f78e612e1ded143ce978e088393476033020e6251358dba6f
+    command: ["nats", "--server", "nats://nats:4222", "stream", "add", "ANKUSA_LIFECYCLE", "--subjects", "ankusa.lifecycle", "--storage", "file", "--defaults"]
+    depends_on:
+      nats:
+        condition: service_healthy
+
+  ankusa-a:
+    <<: *ankusa
+    ports:
+      - "${INGEST_PORT_A:-4000}:4000"               # ingest
+      - "127.0.0.1:${ADMIN_PORT_A:-4002}:4002"      # operator API and /metrics
+    volumes:
+      - ./ankusa.yml:/etc/ankusa/ankusa.yml:ro
+      - ankusa-a-data:/var/lib/ankusa
+
+  ankusa-b:
+    <<: *ankusa
+    ports:
+      - "${INGEST_PORT_B:-4010}:4000"
+      - "127.0.0.1:${ADMIN_PORT_B:-4012}:4002"
+    volumes:
+      - ./ankusa.yml:/etc/ankusa/ankusa.yml:ro
+      - ankusa-b-data:/var/lib/ankusa
+
+  # The console, built from this checkout; CONSOLE_IMAGE names another image.
+  # It reaches the nodes over the compose network and holds no database.
+  console:
+    image: ${CONSOLE_IMAGE:-jamescarr/ankusa-console:dev}
+    build:
+      context: ../..
+      dockerfile: packages/ankusa_console/Dockerfile
+    environment:
+      ANKUSA_CONSOLE_NODES: a=ankusa-a:4002,b=ankusa-b:4002
+      # The pollers' token; an operator signs in with their own.
+      ANKUSA_CONSOLE_SERVICE_TOKEN: example-service-token
+      ANKUSA_CONSOLE_AUTH: token
+      # The address the browser uses: generated URLs and the websocket's origin
+      # check.
+      ANKUSA_CONSOLE_URL: http://localhost:${CONSOLE_PORT:-4005}
+      # Demo only: signs this stack's session cookies. A real deployment makes
+      # its own (`head -c 64 /dev/urandom | base64`) and keeps it secret.
+      SECRET_KEY_BASE: console-example-not-a-secret-console-example-not-a-secret-console-example
+      ANKUSA_CONSOLE_EVENTS: nats
+      ANKUSA_CONSOLE_NATS_SERVERS: nats:4222
+      ANKUSA_CONSOLE_NATS_SUBJECT: ankusa.lifecycle
+    ports:
+      - "127.0.0.1:${CONSOLE_PORT:-4005}:4005"
+    depends_on:
+      ankusa-a:
+        condition: service_healthy
+      ankusa-b:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/docker-entrypoint", "healthcheck"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
+
+volumes:
+  ankusa-a-data:
+  ankusa-b-data:
+  nats-data:

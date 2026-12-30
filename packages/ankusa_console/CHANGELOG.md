@@ -229,3 +229,8 @@ All notable changes to the Ankusa console are documented here. It is the
   enabled offers the route a hook needs. Delete asks first; a node whose
   queue still holds deliveries of the source says how many, and they can be
   dead-lettered so the source is deleted.
+- `examples/console`: the console image in front of two nodes that share their
+  limits through Redis and publish lifecycle events to NATS JetStream;
+  `docker compose up --build -d --wait && ./run.sh` checks sign-in, both nodes
+  on the overview, a limit written through one node in force on the other, and
+  how the overview says the fleet shares state.
