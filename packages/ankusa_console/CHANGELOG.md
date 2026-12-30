@@ -104,3 +104,9 @@ All notable changes to the Ankusa console are documented here. It is the
   operator's token, as a tree that folds with a filter over keys and values.
   It follows the node live, and an unreachable node keeps its last answer,
   dimmed, with its age.
+- A tenant's page at `/tenants/<id>`: where it stands on every edge node (the
+  limit in force and where it comes from, the quota's count and window, the
+  queue, the held hooks beside its share, the suspension), the held hooks and
+  quota counts added up for the fleet, whether the nodes agree on its limit
+  and its suspension, and its recent changes from each node's audit trail; a
+  change made on any node shows within seconds, without a reload.
