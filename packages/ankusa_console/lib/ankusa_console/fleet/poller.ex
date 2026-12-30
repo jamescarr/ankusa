@@ -18,10 +18,20 @@ defmodule AnkusaConsole.Fleet.Poller do
   comes during a run or that second causes exactly one run after it. A poke for
   a probe this poller does not have is ignored.
 
+  A `{:changed, :node_config, id}` on `"changed"` for this node (or `:all`)
+  is a poke of the config probe: the node's config may have changed, so its
+  facts are read again at once.
+
   The liveness probe always runs. While the node is unreachable (three
   liveness probes in a row unanswered) the other probes run nothing; while a
   probe is answered `401` they run only every 30 s and pokes for them are
   ignored. When the node comes back, or the `401` clears, they run at once.
+
+  The liveness probe alone says whether the node is there. Another probe's
+  run that goes unanswered asks for a liveness run and waits for it: when one
+  that started after the miss answers, the miss is that probe's error; when
+  the liveness probe misses too, it is dropped. So a node that goes away is
+  announced once, as unreachable, and not first as a failing probe.
 
   ## What it writes and says
 
@@ -31,6 +41,11 @@ defmodule AnkusaConsole.Fleet.Poller do
   change at once when nothing was sent in the last second, anything else at
   the end of the second.
 
+  When the config probe reads the port the node's route-management listener
+  binds (`facts.routes_port`), the poller hands it to
+  `AnkusaConsole.Fleet.Discovery.learn_routes_port/3`, which keeps it for a
+  node whose entry gave no routes port.
+
   A poller that restarts starts from the snapshot in the table.
   """
 
@@ -38,18 +53,23 @@ defmodule AnkusaConsole.Fleet.Poller do
 
   require Logger
 
-  alias AnkusaConsole.{Api, Config, Credential}
+  alias AnkusaConsole.{Api, Changed, Config, Credential}
   alias AnkusaConsole.Api.Error
-  alias AnkusaConsole.Fleet.{Probe, Snapshot}
+  alias AnkusaConsole.Fleet.{Discovery, Facts, Probe, Snapshot}
 
   # The probes every poller runs, in order (the snapshot's `last_error` is the
   # first one's). Each later bullet appends its own.
-  @probes [liveness: AnkusaConsole.Fleet.Probe.Liveness]
+  @probes [
+    liveness: AnkusaConsole.Fleet.Probe.Liveness,
+    config: AnkusaConsole.Fleet.Probe.Config,
+    queue: AnkusaConsole.Fleet.Probe.Queue
+  ]
 
   @registry AnkusaConsole.Fleet.Pollers
   @supervisor AnkusaConsole.Fleet.PollerSupervisor
   @task_supervisor AnkusaConsole.TaskSupervisor
   @topic "fleet"
+  @changed_topic "changed"
 
   @gap_ms 1_000
   @window_ms 1_000
@@ -116,8 +136,11 @@ defmodule AnkusaConsole.Fleet.Poller do
   Start a poller. Options: `:node` (required); `:credential` (the service
   credential); `:probes` (`probes/0`); `:tables`
   (`AnkusaConsole.Fleet.Snapshot.tables/0`); `:topic` (`#{inspect(@topic)}`);
-  `:registry` (`#{inspect(@registry)}`); `:name` (the node's id in the
-  registry; `nil` for none); `:task_supervisor`
+  `:changed_topic`, where it hears `{:changed, :node_config, _}`
+  (`#{inspect(@changed_topic)}`; `nil` for none); `:discovery`, the process
+  told a routes port the node's config gives (`AnkusaConsole.Fleet.Discovery`;
+  `nil` for none); `:registry` (`#{inspect(@registry)}`); `:name` (the node's
+  id in the registry; `nil` for none); `:task_supervisor`
   (`#{inspect(@task_supervisor)}`); and `:gap_ms` (#{@gap_ms}), `:window_ms`
   (#{@window_ms}), `:retry_ms` (#{@retry_ms}).
   """
@@ -141,12 +164,18 @@ defmodule AnkusaConsole.Fleet.Poller do
 
     Snapshot.put(snapshot, tables)
 
+    case Keyword.get(opts, :changed_topic, @changed_topic) do
+      nil -> :ok
+      topic -> :ok = Changed.subscribe(topic)
+    end
+
     state = %{
       node: node,
       id: id,
       credential: Keyword.get_lazy(opts, :credential, &service_credential/0),
       tables: tables,
       topic: Keyword.get(opts, :topic, @topic),
+      discovery: Keyword.get(opts, :discovery, Discovery),
       task_supervisor: Keyword.get(opts, :task_supervisor, @task_supervisor),
       gap_ms: Keyword.get(opts, :gap_ms, @gap_ms),
       window_ms: Keyword.get(opts, :window_ms, @window_ms),
@@ -174,7 +203,9 @@ defmodule AnkusaConsole.Fleet.Poller do
       ended_at: nil,
       tick: nil,
       gap: nil,
-      error: nil
+      started_at: nil,
+      error: nil,
+      held: nil
     }
   end
 
@@ -233,6 +264,9 @@ defmodule AnkusaConsole.Fleet.Poller do
 
   def handle_info({:timeout, ref, :flush}, %{flush: ref} = state),
     do: {:noreply, send_now(%{state | flush: nil})}
+
+  def handle_info({:changed, :node_config, key}, state) when key == :all or key == state.id,
+    do: handle_cast({:poke, :config}, state)
 
   def handle_info({ref, result}, state) when is_reference(ref) do
     case find_task(state, ref) do
@@ -325,25 +359,77 @@ defmodule AnkusaConsole.Fleet.Poller do
     task = Task.Supervisor.async_nolink(state.task_supervisor, Probe, :run, args)
     deadline = probe.module.timeout_ms(probe.state) + @overdue_grace_ms
     overdue = start_timer(deadline, {:overdue, name})
-    put_probe(state, name, %{probe | task: {task.ref, task.pid, overdue}, pending: false})
+    task = {task.ref, task.pid, overdue}
+    put_probe(state, name, %{probe | task: task, pending: false, started_at: now_ms()})
   end
 
   defp finish(state, name, result) do
     {outcome, fields, error, probe_state} = outcome(state, result)
+    learn_routes_port(state, fields)
     before = {paused?(state), down?(state)}
     probe = %{state.probes[name] | task: nil, state: probe_state, ended_at: now_ms()}
     state = state |> put_probe(name, probe) |> count(name, outcome)
 
-    # The liveness probe's first two misses in a row change nothing.
     state =
-      if name == :liveness and outcome == :unanswered and not down?(state) do
-        state
-      else
-        state |> put_probe(name, %{probe | error: error}) |> update_snapshot(fields)
+      cond do
+        # The liveness probe's first two misses in a row change nothing, and
+        # whatever another probe's miss was holding back is dropped.
+        name == :liveness and outcome == :unanswered and not down?(state) ->
+          drop_held(state)
+
+        # Another probe's miss waits for the liveness probe to say whether the
+        # node is still there; while it is down, it changes nothing.
+        name != :liveness and outcome == :unanswered ->
+          if down?(state),
+            do: state,
+            else:
+              state
+              |> put_probe(name, %{probe | held: {error, now_ms()}})
+              |> request_run(:liveness)
+
+        true ->
+          state
+          |> put_probe(name, %{probe | error: error, held: nil})
+          |> settle_held(name, outcome)
+          |> update_snapshot(fields)
       end
 
     state |> rearm(name, before) |> after_run(name)
   end
+
+  # After a liveness run: an answer from a run that started after another
+  # probe's miss makes that miss its error (the node answers, so the request
+  # failed on its own); a miss newer than the run waits for the next one.
+  # Anything but an answer drops them all.
+  defp settle_held(state, :liveness, :ok) do
+    started = state.probes.liveness.started_at
+
+    probes =
+      Map.new(state.probes, fn
+        {name, %{held: {error, at}} = probe} when at <= started ->
+          {name, %{probe | error: error, held: nil}}
+
+        other ->
+          other
+      end)
+
+    %{state | probes: probes}
+  end
+
+  defp settle_held(state, :liveness, _outcome), do: drop_held(state)
+  defp settle_held(state, _name, _outcome), do: state
+
+  defp drop_held(state),
+    do: %{state | probes: Map.new(state.probes, fn {name, p} -> {name, %{p | held: nil}} end)}
+
+  # The port the node's route-management listener binds, for a node whose
+  # entry did not give the one the console reaches.
+  defp learn_routes_port(%{discovery: nil}, _fields), do: :ok
+
+  defp learn_routes_port(state, %{facts: %Facts{routes_port: port}}) when is_integer(port),
+    do: Discovery.learn_routes_port(state.discovery, state.id, port)
+
+  defp learn_routes_port(_state, _fields), do: :ok
 
   defp outcome(_state, {:ok, fields, probe_state}),
     do: {:ok, Map.delete(fields, :last_error), Map.get(fields, :last_error), probe_state}

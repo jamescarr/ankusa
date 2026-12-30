@@ -7,8 +7,9 @@ defmodule AnkusaConsole.Fleet do
   a name with several addresses is one node per address, looked up again every
   30 s, at most 50 nodes. Each node has a poller
   (`AnkusaConsole.Fleet.Poller`) that keeps its snapshot
-  (`AnkusaConsole.Fleet.Snapshot`): its status, its checks, and what the other
-  probes add.
+  (`AnkusaConsole.Fleet.Snapshot`): its status and checks (`:liveness`, every
+  5 s), what it is and where its state lives (`:config`, every 60 s), its
+  queue (`:queue`, every 5 s), and what later probes add.
   """
 
   import Kernel, except: [node: 1]
@@ -38,10 +39,11 @@ defmodule AnkusaConsole.Fleet do
   def statuses, do: Snapshot.statuses()
 
   @doc """
-  Ask these nodes' pollers to run one probe now (`:liveness`, and the probes
-  later bullets add). A probe starts no sooner than 1 s after its previous run
-  ended, and pokes received meanwhile cause one run. An id the fleet does not
-  have, or a probe its poller does not run, is ignored.
+  Ask these nodes' pollers to run one probe now (`:liveness`, `:config`,
+  `:queue`, and the probes later bullets add). A probe starts no sooner than
+  1 s after its previous run ended, and pokes received meanwhile cause one
+  run. An id the fleet does not have, or a probe its poller does not run, is
+  ignored.
   """
   @spec poke([String.t()], atom()) :: :ok
   def poke(node_ids, probe) when is_list(node_ids) and is_atom(probe) do

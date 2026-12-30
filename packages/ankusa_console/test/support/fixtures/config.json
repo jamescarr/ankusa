@@ -1,0 +1,589 @@
+{
+  "admin": {
+    "auth": {
+      "allow_insecure": false,
+      "jwt": {
+        "audience": null,
+        "issuer": null,
+        "jwks_url": null,
+        "keys": [],
+        "leeway_s": 30,
+        "min_refresh_ms": 10000,
+        "refresh_ms": 300000,
+        "scope_claim": "scope",
+        "tenants_claim": "ankusa_tenants"
+      },
+      "mode": "token",
+      "mtls": {
+        "subject_map": {}
+      },
+      "tokens": [
+        {
+          "id": "console-svc",
+          "scopes": [
+            "metrics:read",
+            "config:read",
+            "sources:read",
+            "dlq:read",
+            "replays:read",
+            "quarantine:read",
+            "rate_limits:read",
+            "routes:read",
+            "claims:read",
+            "audit:read",
+            "tenant:*"
+          ],
+          "sha256": "[REDACTED]"
+        },
+        {
+          "id": "alice",
+          "scopes": [
+            "metrics:read",
+            "config:read",
+            "config:write",
+            "sources:read",
+            "sources:write",
+            "dlq:read",
+            "dlq:write",
+            "replays:read",
+            "replays:write",
+            "quarantine:read",
+            "quarantine:write",
+            "rate_limits:read",
+            "rate_limits:write",
+            "tenants:write",
+            "routes:read",
+            "routes:write",
+            "claims:read",
+            "audit:read",
+            "tenant:*"
+          ],
+          "sha256": "[REDACTED]"
+        },
+        {
+          "id": "bob",
+          "scopes": [
+            "metrics:read",
+            "config:read",
+            "sources:read",
+            "dlq:read",
+            "replays:read",
+            "quarantine:read",
+            "rate_limits:read",
+            "routes:read",
+            "claims:read",
+            "audit:read",
+            "tenant:*"
+          ],
+          "sha256": "[REDACTED]"
+        },
+        {
+          "id": "acme-only",
+          "scopes": [
+            "rate_limits:read",
+            "tenant:acme"
+          ],
+          "sha256": "[REDACTED]"
+        }
+      ]
+    },
+    "enabled": true,
+    "gauge_interval_ms": 15000,
+    "ip": "0.0.0.0",
+    "port": 4002,
+    "tls": null
+  },
+  "archive": {
+    "retention_days": 7
+  },
+  "audit": {
+    "max_bytes": 5368709120,
+    "max_rows": 10000000,
+    "outbox_max_backlog": 100000,
+    "retention_days": 365
+  },
+  "backup": {
+    "blob_store": null,
+    "enabled": false,
+    "final_timeout_ms": 20000,
+    "interval_ms": 60000,
+    "keep": 3,
+    "max_age_ms": null,
+    "require_fresh": false,
+    "secondary": null,
+    "signing_key": [],
+    "timeout_ms": 120000,
+    "verify_interval_ms": null
+  },
+  "batcher": {
+    "group_commit_delay_ms": 1,
+    "group_commit_max_bytes": 4194304,
+    "group_commit_max_records": 1024,
+    "max_batch": 256,
+    "max_commits": 64,
+    "max_delay_ms": 0,
+    "max_queue": 10000,
+    "max_queue_bytes": 268435456,
+    "partitions": 4
+  },
+  "claim_check": {
+    "accept_unsigned_refs": null,
+    "blob_stores": null,
+    "bucket_expiry_days": null,
+    "key_layout": "flat",
+    "pack_max_bytes": 16777216,
+    "placement": "ordered",
+    "read_cache_bytes": 134217728,
+    "read_cache_max_entry_bytes": 1048576,
+    "read_deadline_ms": 5000,
+    "read_max_inflight": 48,
+    "read_queue_max": 256,
+    "read_retries": 1,
+    "read_timeout_ms": 3000,
+    "redeem_grace_ms": 86400000,
+    "ref_signing_keys": [],
+    "ref_ttl_ms": null,
+    "retention_days": null,
+    "store_cooldown_ms": 30000,
+    "sweep_interval_ms": 3600000,
+    "sweep_max_objects": 10000
+  },
+  "data_dir": "/var/lib/ankusa",
+  "dedupe": {
+    "max_entries": 100000000,
+    "max_entries_per_tenant": 30000000,
+    "max_json_bytes": 1048576,
+    "scope": "node"
+  },
+  "direct_publish_timeout_ms": 8000,
+  "dispatch": {
+    "attempt_timeout_ms": 30000,
+    "batch": 128,
+    "breaker_failures": 5,
+    "breaker_max_open_ms": 300000,
+    "breaker_open_ms": 30000,
+    "concurrency": 32,
+    "max_inflight": 4096,
+    "max_inflight_bytes": 134217728,
+    "max_retry_after_ms": 3600000,
+    "region": null,
+    "retry": {
+      "module": "Ankusa.RetryPolicy.Exponential",
+      "opts": {
+        "base_ms": 100,
+        "max_attempts": 2,
+        "max_ms": 200
+      }
+    },
+    "sink_concurrency": 8,
+    "tenants": {
+      "default": {
+        "concurrency": 16,
+        "max_inflight": 1024,
+        "max_inflight_bytes": 33554432
+      }
+    }
+  },
+  "egress": {
+    "allow_cidrs": [],
+    "allow_hosts": [],
+    "allow_insecure_http": false,
+    "deny_cidrs": [
+      "0.0.0.0/8",
+      "127.0.0.0/8",
+      "10.0.0.0/8",
+      "172.16.0.0/12",
+      "192.168.0.0/16",
+      "100.64.0.0/10",
+      "169.254.0.0/16",
+      "::/128",
+      "::1/128",
+      "fc00::/7",
+      "fe80::/10"
+    ],
+    "deny_hosts": [
+      "metadata.google.internal"
+    ],
+    "pools": {
+      "conn_max_idle_ms": 30000,
+      "max_pools": 1024,
+      "max_pools_per_tenant": 256,
+      "pool_count": 1,
+      "pool_max_idle_ms": 60000,
+      "pool_size": 32,
+      "pool_timeout": 5000,
+      "protocols": [
+        "http1",
+        "http2"
+      ]
+    }
+  },
+  "fleet": {
+    "breaker_failure_rate": 0.5,
+    "breaker_min_calls": 20,
+    "breaker_open_ms": 5000,
+    "breaker_window_ms": 1000,
+    "pending_ttl_ms": 30000,
+    "store": null,
+    "timeout_ms": 20
+  },
+  "instance": "default",
+  "intake": {
+    "breaker_failures": 3,
+    "fleet": "default",
+    "max_record_bytes": 10000000,
+    "node_id": null,
+    "offset_flush_ms": 1000,
+    "options": [],
+    "pending": {
+      "max_bytes": 268435456,
+      "max_records": 50000
+    },
+    "probe_ms": 1000,
+    "publish_timeout_ms": 2000,
+    "reconcile_deadline_ms": 20000,
+    "recover_on_boot": true,
+    "retry_after_s": 2,
+    "topic": null,
+    "type": null,
+    "verify_topic": true
+  },
+  "lifecycle": {
+    "sinks": [
+      {
+        "module": "Ankusa.Sink.NATS",
+        "opts": {
+          "servers": [
+            "nats:4222"
+          ],
+          "subject": "console.lifecycle"
+        }
+      },
+      {
+        "module": "Ankusa.Sink.Kafka",
+        "opts": {
+          "brokers": [
+            "redpanda:9092"
+          ],
+          "topic": "console.lifecycle"
+        }
+      }
+    ]
+  },
+  "listener": {
+    "body_read_timeout_ms": 15000,
+    "drain_delay_ms": 5000,
+    "drain_timeout_ms": 30000,
+    "http2": false,
+    "max_connections": 20000,
+    "max_header_count": 64,
+    "max_header_length": 16384,
+    "max_requests_per_connection": 1000,
+    "num_acceptors": 28,
+    "read_timeout_ms": 10000,
+    "ready_min_free_bytes": null,
+    "ready_sink_error_window_ms": 5000,
+    "request_deadline_ms": 30000,
+    "tls": null
+  },
+  "max_body_bytes": 8000000,
+  "metrics": {
+    "detail": "tenant",
+    "enabled": false,
+    "extra": [],
+    "ip": "127.0.0.1",
+    "max_series_per_metric": 5000,
+    "port": 4004,
+    "tls": null
+  },
+  "port": 4000,
+  "quarantine": {
+    "burst": 100,
+    "hold_burst": 100,
+    "hold_max_bytes": 67108864,
+    "hold_max_hooks": 10000,
+    "hold_rate": 20,
+    "hold_total_bytes": 1073741824,
+    "max_bytes": 1073741824,
+    "rate": 20,
+    "retention_days": 14
+  },
+  "queue": {
+    "dlq": {
+      "max_bytes": 53687091200,
+      "max_bytes_per_tenant": 16106127360,
+      "max_rows": 10000000,
+      "max_rows_per_tenant": 3000000,
+      "overflow_sink": null,
+      "retention_days": 30
+    },
+    "max_oldest_due_ms": null,
+    "rocksdb": {
+      "block_cache_bytes": 67108864,
+      "bloom_bits_per_key": 10,
+      "compaction_style": "level",
+      "max_background_jobs": 4,
+      "max_open_files": 65536,
+      "rate_limiter_bytes_per_sec": 0,
+      "write_buffer_bytes": {
+        "archive": 4194304,
+        "audit": 4194304,
+        "counters": 1048576,
+        "default": 4194304,
+        "deliveries": 16777216,
+        "hooks": 67108864,
+        "index": 16777216,
+        "quarantine": 4194304,
+        "tenants": 4194304
+      }
+    }
+  },
+  "rate_limits": {
+    "default": {
+      "burst": 100,
+      "rate": 50
+    },
+    "node": null,
+    "overrides": "node",
+    "per_ip": null,
+    "scope": "node",
+    "sources": {
+      "default": {
+        "bytes_per_second": 100000000
+      }
+    },
+    "tenants": {}
+  },
+  "roles": [
+    "edge",
+    "dispatch",
+    "storage"
+  ],
+  "route_resolver": {
+    "module": "Ankusa.RouteResolver.TenantPath",
+    "opts": {}
+  },
+  "routes": {
+    "admin": {
+      "auth": {
+        "allow_insecure": false,
+        "jwt": {
+          "audience": null,
+          "issuer": null,
+          "jwks_url": null,
+          "keys": [],
+          "leeway_s": 30,
+          "min_refresh_ms": 10000,
+          "refresh_ms": 300000,
+          "scope_claim": "scope",
+          "tenants_claim": "ankusa_tenants"
+        },
+        "mode": "token",
+        "mtls": {
+          "subject_map": {}
+        },
+        "tokens": [
+          {
+            "id": "console-svc",
+            "scopes": [
+              "metrics:read",
+              "config:read",
+              "sources:read",
+              "dlq:read",
+              "replays:read",
+              "quarantine:read",
+              "rate_limits:read",
+              "routes:read",
+              "claims:read",
+              "audit:read",
+              "tenant:*"
+            ],
+            "sha256": "[REDACTED]"
+          },
+          {
+            "id": "alice",
+            "scopes": [
+              "metrics:read",
+              "config:read",
+              "config:write",
+              "sources:read",
+              "sources:write",
+              "dlq:read",
+              "dlq:write",
+              "replays:read",
+              "replays:write",
+              "quarantine:read",
+              "quarantine:write",
+              "rate_limits:read",
+              "rate_limits:write",
+              "tenants:write",
+              "routes:read",
+              "routes:write",
+              "claims:read",
+              "audit:read",
+              "tenant:*"
+            ],
+            "sha256": "[REDACTED]"
+          },
+          {
+            "id": "bob",
+            "scopes": [
+              "metrics:read",
+              "config:read",
+              "sources:read",
+              "dlq:read",
+              "replays:read",
+              "quarantine:read",
+              "rate_limits:read",
+              "routes:read",
+              "claims:read",
+              "audit:read",
+              "tenant:*"
+            ],
+            "sha256": "[REDACTED]"
+          },
+          {
+            "id": "acme-only",
+            "scopes": [
+              "rate_limits:read",
+              "tenant:acme"
+            ],
+            "sha256": "[REDACTED]"
+          }
+        ]
+      },
+      "ip": "0.0.0.0",
+      "port": 4003,
+      "tls": null
+    },
+    "cache": {
+      "gc_interval_ms": 60000,
+      "max_size": 50000,
+      "negative_ttl_ms": 5000,
+      "ttl_ms": 30000
+    },
+    "enabled": true,
+    "ip_denied_status": 403,
+    "ip_rules": {
+      "default": "allow",
+      "rules": []
+    },
+    "log_sample": 100,
+    "max_routes": 1000,
+    "memory_budget_bytes": 8589934592,
+    "seed": [
+      {
+        "id": "orders",
+        "path": "/webhooks/:tenant/orders",
+        "source_id": "orders"
+      },
+      {
+        "id": "dead",
+        "path": "/webhooks/:tenant/dead",
+        "source_id": "dead"
+      },
+      {
+        "enabled": false,
+        "id": "acme-billing",
+        "path": "/webhooks/acme/acme.billing",
+        "source_id": "acme.billing",
+        "tenant_id": "acme"
+      },
+      {
+        "id": "drift-demo",
+        "path": "/webhooks/:tenant/drift"
+      }
+    ],
+    "store": {
+      "module": "Ankusa.Routes.Store.ETS",
+      "opts": {}
+    },
+    "trusted_proxies": []
+  },
+  "secrets": {
+    "kek": null,
+    "kek_previous": [],
+    "kek_provider": null
+  },
+  "source_store": {
+    "module": "Ankusa.SourceStore.Persistent",
+    "opts": {
+      "decoder": "#Function",
+      "sources": {
+        "dead": {
+          "sinks": [
+            {
+              "module": "Ankusa.Sink.Http",
+              "opts": {
+                "allow_unsigned": true,
+                "url": "https://127.0.0.1:9/"
+              }
+            }
+          ],
+          "trust_url_tenant": true,
+          "verifier": {
+            "module": "Ankusa.Verifier.None",
+            "opts": {}
+          }
+        },
+        "orders": {
+          "sinks": [
+            {
+              "module": "Ankusa.Sink.Log",
+              "opts": {}
+            }
+          ],
+          "trust_url_tenant": true,
+          "verifier": {
+            "module": "Ankusa.Verifier.None",
+            "opts": {}
+          }
+        },
+        "plain": {
+          "sinks": [
+            {
+              "module": "Ankusa.Sink.Log",
+              "opts": {}
+            }
+          ],
+          "trust_url_tenant": true,
+          "verifier": {
+            "module": "Ankusa.Verifier.None",
+            "opts": {}
+          }
+        }
+      }
+    }
+  },
+  "storage": {
+    "blob_store": {
+      "module": "Ankusa.BlobStore.LocalFS",
+      "opts": {}
+    },
+    "catalogue_retention_days": 365,
+    "codec": {
+      "module": "Ankusa.Codec.Raw",
+      "opts": {}
+    },
+    "interval_ms": 1000,
+    "key_prefix": "",
+    "max_segments_per_tick": 16,
+    "roll_bytes": 16777216,
+    "roll_ms": 30000
+  },
+  "store_headers": {
+    "drop": [
+      "authorization",
+      "proxy-authorization",
+      "cookie",
+      "set-cookie",
+      "x-api-key",
+      "x-auth-token"
+    ],
+    "hash": []
+  },
+  "tenants": {
+    "max": 1000000
+  },
+  "wal": "disk"
+}
