@@ -182,6 +182,18 @@ defmodule AnkusaConsole.Fleet.Snapshot do
     table |> :ets.tab2list() |> Enum.map(&elem(&1, 1)) |> Enum.sort_by(& &1.node_id)
   end
 
+  @doc """
+  Every node as `{node_id, instance}`, the instance its facts name (`nil`
+  while they are not known), without copying a snapshot.
+  """
+  @spec instances(atom()) :: [{String.t(), String.t() | nil}]
+  def instances(table \\ @snapshots) do
+    :ets.select(table, [
+      {{:"$1", %{facts: %{instance: :"$2"}}}, [], [{{:"$1", :"$2"}}]},
+      {{:"$1", :_}, [], [{{:"$1", nil}}]}
+    ])
+  end
+
   @doc "Every node's status, from the status table alone."
   @spec statuses(atom()) :: %{String.t() => status()}
   def statuses(table \\ @statuses), do: table |> :ets.tab2list() |> Map.new()

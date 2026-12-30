@@ -74,6 +74,13 @@ All notable changes to the Ankusa console are documented here. It is the
   (`read_each/3`); several nodes' pages of one list merged in key order
   (`merge_pages/3`); and whether the nodes agree
   (`AnkusaConsole.Fleet.Convergence`: in sync, drifted, unknown, shared).
+- The lifecycle event intake (`AnkusaConsole.Events`): a lifecycle event a
+  node published to NATS, Kafka or Redis becomes a row of the event ring (the
+  newest 500, with every source it came through), one `"changed"` hint, an
+  alert unless it was replayed or is over 10 minutes old, and an immediate
+  read of the publishing node's audit trail; hooks on the same channel are
+  ignored without being decoded, and a source that cannot reach its broker
+  reports why and tries again every 5 s without stopping the console.
 - Every node's audit trail, followed every 2 s (`AnkusaConsole.Activity`): a
   change made on any node, by anyone, is a row of the fleet's activity (the
   newest 2 000), a `{:changed, kind, key}` hint, and for a tenant suspended,
