@@ -285,7 +285,7 @@ defmodule AnkusaConsoleWeb.GalleryLive do
         </.section>
 
         <.section id="table-states" title="Table">
-          <.state_box label="Rows (a row opens the panel)">
+          <.state_box label="Rows (a row opens the panel; a button in it keeps its click)">
             <.data_table
               id="gallery-nodes"
               rows={@streams.gallery_nodes}
@@ -302,6 +302,18 @@ defmodule AnkusaConsoleWeb.GalleryLive do
                   id={"checked-#{node.id}"}
                   at={@now - node.checked_s * 1000}
                 />
+              </:col>
+              <:col :let={node} label="Check">
+                <form phx-submit="gallery">
+                  <button
+                    id={"gallery-check-#{node.id}"}
+                    name="what"
+                    value={"check-#{node.id}"}
+                    class="btn btn-ghost btn-xs"
+                  >
+                    Check {node.id}
+                  </button>
+                </form>
               </:col>
             </.data_table>
           </.state_box>

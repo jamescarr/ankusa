@@ -205,7 +205,9 @@ defmodule AnkusaConsoleWeb.UI do
   stream's and each row's item is its value, unless `row_id` and `row_item`
   say otherwise. `row_click` takes a row's item and returns what clicking it,
   or pressing Enter on it, does (a `JS` command, usually `JS.patch/1` to the
-  row's panel); such a row can be reached with Tab.
+  row's panel); such a row can be reached with Tab. Enter opens it only while
+  the row itself has focus, and a link, button or field inside it keeps its
+  clicks to itself, the click a key press makes of Enter or Space included.
 
   The `empty` slot is shown when there is no row, a stream's included. Under
   768 px the table keeps its first two columns.
@@ -241,7 +243,12 @@ defmodule AnkusaConsoleWeb.UI do
       |> assign(:cols, Enum.with_index(assigns.col))
 
     ~H"""
-    <div class={["overflow-x-auto", @class]}>
+    <div
+      id={"#{@id}-table"}
+      phx-hook=".DataTable"
+      data-own-click={%JS{}}
+      class={["overflow-x-auto", @class]}
+    >
       <table class="table table-sm">
         <thead>
           <tr>
@@ -287,6 +294,23 @@ defmodule AnkusaConsoleWeb.UI do
         </tbody>
       </table>
     </div>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".DataTable">
+      import {strays} from "@/js/rows"
+
+      // LiveView gives a click to the nearest `phx-click`, which for a
+      // control of a cell without one is the row. Such a control gets the
+      // command that does nothing, before LiveView's listener on the window
+      // looks, so the row stays shut.
+      export default {
+        mounted() {
+          this.el.addEventListener("click", event => {
+            if (strays(event.target, this.el)) {
+              event.target.setAttribute("phx-click", this.el.dataset.ownClick)
+            }
+          })
+        },
+      }
+    </script>
     """
   end
 
