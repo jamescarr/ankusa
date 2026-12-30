@@ -51,6 +51,9 @@ config :logger, :default_formatter,
   format: "$time $metadata[$level] $message\n",
   metadata: [:request_id]
 
+# The sign-in form's `token` is a bearer token: never in a log line.
+config :phoenix, :filter_parameters, ["password", "token"]
+
 # Elixir's own JSON module: no Jason dependency.
 config :phoenix, :json_library, JSON
 

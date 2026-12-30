@@ -69,4 +69,19 @@ one is in `AnkusaConsole.Config`):
 | `ANKUSA_CONSOLE_IP`, `ANKUSA_CONSOLE_PORT` | the listener, `0.0.0.0` in the image and `4005` |
 | `ANKUSA_CONSOLE_EVENTS` | `nats`, `kafka`, `redis`: where the fleet's lifecycle events are read |
 
+## Signing in
+
+An operator signs in at `/sign-in` with an Ankusa admin token; against the
+test fleet, `alice-operator-token`. The token must hold `tenant:*`, one of
+`rate_limits:read`, `dlq:read`, `replays:read` or `quarantine:read`, and
+`audit:read`, `metrics:read`, `config:read` and `replays:read`, because every
+page shows what the console's own polling reads with the service token. The
+console keeps the token in memory on the server and sends every request it
+makes for that operator under it; the browser's cookie holds only a session
+id. A session unused for `ANKUSA_CONSOLE_SESSION_TTL_S` (12 hours) ends, and
+ten attempts a minute are allowed from one address. With
+`ANKUSA_CONSOLE_AUTH=none` (a loopback `ANKUSA_CONSOLE_IP`, or
+`ANKUSA_CONSOLE_ALLOW_INSECURE=true`) there is no sign-in and the service
+token does everything.
+
 The checks it must pass: `mise run check:package ankusa_console`.

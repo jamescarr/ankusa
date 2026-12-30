@@ -12,6 +12,7 @@ defmodule AnkusaConsole.Application do
     config = Config.load_or_halt!()
     Config.put(config)
     AnkusaConsoleWeb.Plugs.SSL.configure(config)
+    AnkusaConsoleWeb.Plugs.Session.configure(config)
     put_endpoint_env(Config.endpoint(config))
 
     # The HTTP pools every request to a node goes through
@@ -23,6 +24,7 @@ defmodule AnkusaConsole.Application do
         [
           {Task.Supervisor, name: AnkusaConsole.TaskSupervisor},
           {AnkusaConsole.Fleet.Supervisor, config},
+          {AnkusaConsole.Sessions, ttl_ms: config.session_ttl_s * 1_000},
           AnkusaConsoleWeb.Endpoint
         ]
 

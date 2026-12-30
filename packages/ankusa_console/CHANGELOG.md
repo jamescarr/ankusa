@@ -40,6 +40,12 @@ All notable changes to the Ankusa console are documented here. It is the
   `AnkusaConsole.Fleet.snapshot/1` and `statuses/0`; a change is announced on
   `"fleet"` at most once a second per node, and `AnkusaConsole.Changed` sends a
   `{:changed, kind, key}` hint at most once per 500 ms.
+- Sign-in with an Ankusa admin token at `/sign-in`: the fleet checks it holds
+  `tenant:*` and every read scope the console's shared polling shows, the
+  token stays on the server and the cookie holds only a session id, sessions
+  end after `ANKUSA_CONSOLE_SESSION_TTL_S` unused, ten attempts a minute per
+  address; every page redirects to `/sign-in` without a session, and
+  `ANKUSA_CONSOLE_AUTH=none` signs nobody in.
 - What each node is (`AnkusaConsole.Fleet.Facts`, in its snapshot): its roles
   and version, whether limits, suspensions, quota counts, routes and sources
   are per node, in memory or shared through a store, how hooks are routed,

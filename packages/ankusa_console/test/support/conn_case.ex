@@ -34,4 +34,14 @@ defmodule AnkusaConsoleWeb.ConnCase do
   setup _tags do
     {:ok, conn: Phoenix.ConnTest.build_conn()}
   end
+
+  @doc """
+  A conn signed in as the operator of `token`: a session on the server for
+  its credential, without asking the fleet.
+  """
+  @spec sign_in(Plug.Conn.t(), String.t()) :: Plug.Conn.t()
+  def sign_in(conn, token \\ "alice-operator-token") do
+    id = AnkusaConsole.Sessions.create(AnkusaConsole.Credential.operator(token))
+    Phoenix.ConnTest.init_test_session(conn, %{"session_id" => id})
+  end
 end
