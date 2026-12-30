@@ -368,13 +368,17 @@ defmodule AnkusaConsole.Tenants.DirectoryTest do
 
       {a, _} =
         trail_node("a", rows, fn tenant ->
-          Process.sleep(150)
+          Process.sleep(300)
           suspended_usage(tenant)
         end)
 
-      assert %{entries: entries} = suspensions([a], deadline_ms: 200)
+      # Eight at a time: the first eight answer within the deadline; the next
+      # eight start with 100 ms left and the last four after it.
+      assert %{entries: entries} = suspensions([a], deadline_ms: 400)
       assert length(entries) == 20
-      assert Enum.any?(entries, &(not &1.confirmed))
+      assert {first, rest} = Enum.split(entries, 8)
+      assert Enum.all?(first, & &1.confirmed)
+      refute Enum.any?(rest, & &1.confirmed)
     end
 
     test "a node whose audit trail it may not read is in failed; the others still list" do

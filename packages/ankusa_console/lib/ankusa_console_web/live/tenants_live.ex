@@ -280,6 +280,14 @@ defmodule AnkusaConsoleWeb.TenantsLive do
           <.empty id="limits-no-node">
             No node of this fleet takes limits yet: none has answered with the edge role.
           </.empty>
+        <% {:ok, %{asked: asked, failed: [{_id, error} | _] = failed}}
+           when length(failed) == length(asked) -> %>
+          <.error
+            id="limits-error"
+            title="The limits could not be read"
+            error={error}
+            retry="refresh"
+          />
         <% {:ok, page} -> %>
           <.partial_banner
             :if={page.failed != []}
@@ -454,6 +462,14 @@ defmodule AnkusaConsoleWeb.TenantsLive do
         </div>
 
         <%= case @suspended do %>
+          <% {:ok, %{asked: [_ | _] = asked, failed: [{_id, error} | _] = failed}}
+             when length(failed) >= length(asked) -> %>
+            <.error
+              id="suspended-error"
+              title="The suspensions could not be read"
+              error={error}
+              retry="suspended-reload"
+            />
           <% {:ok, result} -> %>
             <.partial_banner
               :if={result.failed != []}
@@ -463,7 +479,7 @@ defmodule AnkusaConsoleWeb.TenantsLive do
               missing={result.failed |> Enum.map(&elem(&1, 0)) |> Enum.uniq()}
             />
             <p :if={result.truncated} id="suspended-truncated" class="text-sm">
-              More than 50 tenants qualify; these are the 50 most recent.
+              The audit trails name more than 50 suspended tenants; these are the 50 most recent.
             </p>
             <.data_table
               id="suspended-tenants"
@@ -476,7 +492,7 @@ defmodule AnkusaConsoleWeb.TenantsLive do
                 <div class="flex flex-wrap items-center gap-x-2">
                   <.status kind={:tenant} state={suspension_state(s.mode)} />
                   <span :if={!s.confirmed} class="text-sm text-base-content/70">
-                    Not confirmed: {s.node_id} did not answer
+                    Not confirmed by {s.node_id}
                   </span>
                 </div>
               </:col>
