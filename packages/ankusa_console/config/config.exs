@@ -8,8 +8,9 @@
 import Config
 
 # Configure the endpoint
+# Its address, URL, origin check and secret come from the environment at boot
+# (`AnkusaConsole.Config.endpoint/1`).
 config :ankusa_console, AnkusaConsoleWeb.Endpoint,
-  url: [host: "localhost"],
   adapter: Bandit.PhoenixAdapter,
   render_errors: [
     formats: [html: AnkusaConsoleWeb.ErrorHTML, json: AnkusaConsoleWeb.ErrorJSON],

@@ -15,6 +15,11 @@ defmodule AnkusaConsoleWeb.Endpoint do
     websocket: [connect_info: [session: @session_options]],
     longpoll: [connect_info: [session: @session_options]]
 
+  # https when ANKUSA_CONSOLE_URL is, decided at boot. `use Phoenix.Endpoint`
+  # dispatches the sockets above before any plug here; `check_origin`, set to
+  # that URL, is what holds the websocket to it.
+  plug AnkusaConsoleWeb.Plugs.SSL
+
   # Serve at "/" the static files from "priv/static" directory.
   #
   # When code reloading is disabled (e.g., in production),

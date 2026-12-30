@@ -2,10 +2,17 @@ import Config
 
 # We don't run a server during test. If one is required,
 # you can enable the server option below.
-config :ankusa_console, AnkusaConsoleWeb.Endpoint,
-  http: [ip: {127, 0, 0, 1}, port: 4006],
-  secret_key_base: "3gnUEAYqQko4xspHOPoRxkpXPs6ZOqev+00YDpvt1bfTwKy1esPvCYtl8bfURkto",
-  server: false
+config :ankusa_console, AnkusaConsoleWeb.Endpoint, server: false
+
+# The console's environment under test, in place of the process's
+# (`AnkusaConsole.Config`): the fleet of docker-compose.yml.
+config :ankusa_console, :env, %{
+  "ANKUSA_CONSOLE_NODES" => "a=127.0.0.1:4102:4103,b=127.0.0.1:4112:4113",
+  "ANKUSA_CONSOLE_SERVICE_TOKEN" => "console-service-token",
+  "ANKUSA_CONSOLE_AUTH" => "token",
+  "ANKUSA_CONSOLE_PORT" => "4006",
+  "SECRET_KEY_BASE" => "3gnUEAYqQko4xspHOPoRxkpXPs6ZOqev+00YDpvt1bfTwKy1esPvCYtl8bfURkto"
+}
 
 # Print only warnings and errors during test
 config :logger, level: :warning

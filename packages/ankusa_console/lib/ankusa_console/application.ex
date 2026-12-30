@@ -3,8 +3,17 @@ defmodule AnkusaConsole.Application do
 
   use Application
 
+  alias AnkusaConsole.Config
+
   @impl true
   def start(_type, _args) do
+    # The environment first: a bad one stops the VM (exit 78) before anything
+    # starts.
+    config = Config.load_or_halt!()
+    Config.put(config)
+    AnkusaConsoleWeb.Plugs.SSL.configure(config)
+    put_endpoint_env(Config.endpoint(config))
+
     children = [
       AnkusaConsoleWeb.Telemetry,
       {Phoenix.PubSub, name: AnkusaConsole.PubSub},
@@ -12,6 +21,22 @@ defmodule AnkusaConsole.Application do
     ]
 
     Supervisor.start_link(children, strategy: :one_for_one, name: AnkusaConsole.Supervisor)
+  end
+
+  # The endpoint reads its application env when it starts: the settings the
+  # environment gives go in on top of config/*.exs, a keyword list merged into
+  # a keyword list.
+  defp put_endpoint_env(settings) do
+    env = Application.get_env(:ankusa_console, AnkusaConsoleWeb.Endpoint, [])
+
+    merged =
+      Keyword.merge(env, settings, fn _key, current, new ->
+        if Keyword.keyword?(current) and Keyword.keyword?(new),
+          do: Keyword.merge(current, new),
+          else: new
+      end)
+
+    Application.put_env(:ankusa_console, AnkusaConsoleWeb.Endpoint, merged)
   end
 
   # Tell Phoenix to update the endpoint configuration
