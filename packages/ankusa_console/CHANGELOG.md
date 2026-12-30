@@ -10,3 +10,6 @@ All notable changes to the Ankusa console are documented here. It is the
 
 - The package: a Phoenix LiveView app on port 4005 that answers `GET /health`
   with its status and version, and its image.
+- `DESIGN.md`: what the console looks like and how it behaves: layout, type,
+  the light and dark themes, status words, keys and states. Every UI change is
+  built to it.
