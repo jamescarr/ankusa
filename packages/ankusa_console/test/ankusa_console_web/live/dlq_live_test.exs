@@ -233,9 +233,11 @@ defmodule AnkusaConsoleWeb.DlqLiveTest do
     {node, _log} =
       dispatch_node(fn _conn -> {403, %{"error" => "forbidden", "scope" => "dlq:read"}} end)
 
-    {:ok, view, _html} = live(conn, ~p"/dlq?#{[node: node.id]}")
+    {:ok, view, _html} = live(conn, ~p"/dlq?#{[node: node.id, entry: "some-entry"]}")
     loaded(view)
     assert has_element?(view, "#dlq-error", "This token lacks dlq:read.")
+    assert has_element?(view, "#dlq-entry-unread", "could not be read")
+    refute has_element?(view, "#dlq-entry-gone")
 
     {node, _log} =
       dispatch_node(fn _conn -> {400, %{"error" => "invalid_filter", "field" => "cursor"}} end)

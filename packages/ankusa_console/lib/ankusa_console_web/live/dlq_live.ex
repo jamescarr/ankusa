@@ -68,7 +68,8 @@ defmodule AnkusaConsoleWeb.DlqLive do
        list_key: :unset,
        page: nil,
        entries: [],
-       counts: DeadLetters.counts()
+       counts: DeadLetters.counts(),
+       seen_rows: nil
      )
      |> Refresh.hold(true)}
   end
@@ -111,11 +112,11 @@ defmodule AnkusaConsoleWeb.DlqLive do
         socket
 
       is_nil(node_id) ->
-        assign(socket, node_id: nil, list_key: list_key, page: nil, entries: [])
+        assign(socket, node_id: nil, list_key: list_key, page: nil, entries: [], seen_rows: nil)
 
       true ->
         socket
-        |> assign(node_id: node_id, list_key: list_key, page: nil, entries: [])
+        |> assign(node_id: node_id, list_key: list_key, page: nil, entries: [], seen_rows: nil)
         |> Refresh.now()
     end
   end
@@ -135,8 +136,11 @@ defmodule AnkusaConsoleWeb.DlqLive do
   def loaded({:ok, {_key, {:error, %Error{kind: :unauthorized}}}}, socket),
     do: Auth.token_refused(socket)
 
-  def loaded({:ok, {_key, {:ok, page}}}, socket),
-    do: assign(socket, page: {:ok, Map.delete(page, :entries)}, entries: page.entries)
+  def loaded({:ok, {_key, {:ok, page}}}, socket) do
+    socket
+    |> assign(page: {:ok, Map.delete(page, :entries)}, entries: page.entries)
+    |> assign(:seen_rows, seen_rows(page, socket.assigns))
+  end
 
   def loaded({:ok, {_key, {:error, error}}}, socket),
     do: assign(socket, page: {:error, error}, entries: [])
@@ -154,28 +158,42 @@ defmodule AnkusaConsoleWeb.DlqLive do
 
   def handle_info({:changed, _kind, _key}, socket), do: {:noreply, socket}
 
-  def handle_info({:fleet, _what, _id}, socket), do: {:noreply, recount(socket)}
+  # Only a tab's node can change the tabs: a dispatch node, or one whose facts
+  # are not known yet.
+  def handle_info({:fleet, :node, id}, socket) do
+    if Enum.any?(socket.assigns.counts, &(&1.node_id == id)),
+      do: {:noreply, recount(socket)},
+      else: {:noreply, socket}
+  end
+
   def handle_info({:fleet, :nodes}, socket), do: {:noreply, recount(socket)}
 
   def handle_info(_message, socket), do: {:noreply, socket}
 
-  # The tabs from the snapshots again. When the shown node's count moved, its
-  # list may have too.
+  # The tabs from the snapshots again. When the shown node's count is not the
+  # one the list was read at, its list may have moved: new dead letters are in
+  # no audit row, so the count is what says so.
   defp recount(socket) do
-    %{counts: old, node_id: node_id} = socket.assigns
+    %{node_id: node_id, seen_rows: seen} = socket.assigns
     counts = DeadLetters.counts()
-    before = rows_of(old, node_id)
     now = rows_of(counts, node_id)
 
     socket = assign(socket, :counts, counts)
 
     socket =
-      if is_integer(before) and is_integer(now) and before != now,
+      if is_integer(seen) and is_integer(now) and seen != now,
         do: Refresh.dirty(socket),
         else: socket
 
     select(socket)
   end
+
+  # What the node's count was when the list was read: the node's own total of
+  # an unfiltered list, else its count by its metrics at that moment.
+  defp seen_rows(%{total: total}, %{filters: filters}) when filters == %{} and is_integer(total),
+    do: total
+
+  defp seen_rows(_page, %{counts: counts, node_id: node_id}), do: rows_of(counts, node_id)
 
   defp rows_of(counts, node_id) do
     Enum.find_value(counts, fn
@@ -193,7 +211,7 @@ defmodule AnkusaConsoleWeb.DlqLive do
     # The field shows `since` to the second: one the operator left as shown
     # keeps the address's own value.
     since =
-      if params["since"] == since_value(query["since"]),
+      if since_ms(params["since"]) == since_ms(since_value(query["since"])),
         do: query["since"],
         else: since_ms(params["since"])
 
@@ -323,6 +341,10 @@ defmodule AnkusaConsoleWeb.DlqLive do
         <%= cond do %>
           <% is_nil(@page) -> %>
             <.skeleton id="dlq-entry-loading" shape={:kv} />
+          <% match?({:error, _}, @page) -> %>
+            <.empty id="dlq-entry-unread">
+              The dead letters on {@node_id} could not be read, so this one cannot be shown.
+            </.empty>
           <% @open_entry -> %>
             <.entry_detail entry={@open_entry} />
           <% true -> %>
