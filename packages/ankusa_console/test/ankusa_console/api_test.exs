@@ -183,6 +183,25 @@ defmodule AnkusaConsole.ApiTest do
       refute Error.not_sent?(error)
     end
 
+    test "no connection free within 2 s is unreachable and provably not sent" do
+      # A node's pool holds 50 connections: hold all of them on a node that
+      # never answers, and the next request waits for one past the 2 s limit.
+      node = :silent |> stub_node() |> node_ref()
+
+      holders =
+        for _ <- 1..50, do: Task.async(fn -> get(node, timeout_ms: 4_000) end)
+
+      Process.sleep(300)
+      started = System.monotonic_time(:millisecond)
+
+      assert {:error, %Error{kind: :unreachable, reason: :pool_timeout} = error} =
+               get(node, timeout_ms: 4_000)
+
+      assert System.monotonic_time(:millisecond) - started < 3_000
+      assert Error.not_sent?(error)
+      Task.await_many(holders, 6_000)
+    end
+
     test "an https node goes through the TLS pool" do
       stub = stub_node(fn _conn -> {200, %{}} end)
 
