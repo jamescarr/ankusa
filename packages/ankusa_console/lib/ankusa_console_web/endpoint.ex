@@ -1,19 +1,16 @@
 defmodule AnkusaConsoleWeb.Endpoint do
   use Phoenix.Endpoint, otp_app: :ankusa_console
 
-  # The session will be stored in the cookie and signed,
-  # this means its contents can be read but not tampered with.
-  # Set :encryption_salt if you would also like to encrypt it.
-  @session_options [
-    store: :cookie,
-    key: "_ankusa_console_key",
-    signing_salt: "CH2PgrcE",
-    same_site: "Lax"
-  ]
-
+  # The session cookie holds only the session id, signed and encrypted; its
+  # options are decided at boot (`AnkusaConsoleWeb.Plugs.Session`), so the
+  # socket reads them through a function.
   socket "/live", Phoenix.LiveView.Socket,
-    websocket: [connect_info: [session: @session_options]],
-    longpoll: [connect_info: [session: @session_options]]
+    websocket: [connect_info: [session: {__MODULE__, :session_options, []}]],
+    longpoll: [connect_info: [session: {__MODULE__, :session_options, []}]]
+
+  @doc "The session options in force, for the LiveView socket."
+  @spec session_options() :: keyword()
+  def session_options, do: AnkusaConsoleWeb.Plugs.Session.options()
 
   # https when ANKUSA_CONSOLE_URL is, decided at boot. `use Phoenix.Endpoint`
   # dispatches the sockets above before any plug here; `check_origin`, set to
@@ -50,6 +47,6 @@ defmodule AnkusaConsoleWeb.Endpoint do
 
   plug Plug.MethodOverride
   plug Plug.Head
-  plug Plug.Session, @session_options
+  plug AnkusaConsoleWeb.Plugs.Session
   plug AnkusaConsoleWeb.Router
 end

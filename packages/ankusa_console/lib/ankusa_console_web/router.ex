@@ -17,6 +17,11 @@ defmodule AnkusaConsoleWeb.Router do
     plug :put_secure_browser_headers, @browser_headers
   end
 
+  # A signed-in operator (`AnkusaConsoleWeb.Auth`), else a redirect to /sign-in.
+  pipeline :require_operator do
+    plug AnkusaConsoleWeb.Auth, :require_operator
+  end
+
   # The probe of the image's healthcheck and of an orchestrator: no session, no
   # CSRF token.
   scope "/", AnkusaConsoleWeb do
@@ -26,6 +31,16 @@ defmodule AnkusaConsoleWeb.Router do
   scope "/", AnkusaConsoleWeb do
     pipe_through :browser
 
-    live "/", HomeLive
+    get "/sign-in", SessionController, :new
+    post "/sign-in", SessionController, :create
+    delete "/sign-out", SessionController, :delete
+  end
+
+  scope "/", AnkusaConsoleWeb do
+    pipe_through [:browser, :require_operator]
+
+    live_session :console, on_mount: [{AnkusaConsoleWeb.Auth, :require_operator}] do
+      live "/", HomeLive
+    end
   end
 end
