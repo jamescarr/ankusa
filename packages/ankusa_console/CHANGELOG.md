@@ -13,3 +13,6 @@ All notable changes to the Ankusa console are documented here. It is the
 - Configuration from `ANKUSA_CONSOLE_*` environment variables, checked at boot:
   a bad one prints `config error: <message>` and exits 78; an https
   `ANKUSA_CONSOLE_URL` redirects plain requests to https and sets HSTS.
+- `DESIGN.md`: what the console looks like and how it behaves: layout, type,
+  the light and dark themes, status words, keys and states. Every UI change is
+  built to it.
