@@ -12,12 +12,15 @@ defmodule AnkusaConsoleWeb.RoutesLive do
       panel: its definition, each node's revision and time, the nodes that
       lack it; `?route=<id>&edit=1` and `?new=1` (with `tenant`, `source_id`
       and `path` to prefill it) open `RoutesLive.EditorComponent` there;
-    * `ip-rules`: `RoutesLive.IpRulesComponent`;
-    * `test`: `RoutesLive.DryRunComponent`, prefilled from `method`, `path`
-      and `ip`.
+    * `ip-rules`: the global IP rules on every node
+      (`AnkusaConsole.Routes.IpRules.read/2`), edited, reviewed and written
+      in `RoutesLive.IpRulesComponent`;
+    * `test`: `RoutesLive.DryRunComponent`, what each node would do with a
+      request, prefilled from `method`, `path` and `ip`.
 
   The page reads again, calmly (`AnkusaConsoleWeb.Refresh`), on
-  `{:changed, :route, _}` and when a node's status changes; a paged list
+  `{:changed, :route, _}` (`{:changed, :ip_rules, _}` on the IP rules tab)
+  and when a node's status changes; a paged list
   says it changed instead. It says under the header on which nodes route
   management is disabled, and, when nodes keep routes in memory, that they
   forget the ones made here when they restart. A node that refuses the
@@ -28,6 +31,7 @@ defmodule AnkusaConsoleWeb.RoutesLive do
 
   alias AnkusaConsole.Api.Error
   alias AnkusaConsole.{Changed, Fleet, Routes}
+  alias AnkusaConsole.Routes.IpRules
   alias AnkusaConsoleWeb.{Auth, Refresh}
   alias AnkusaConsoleWeb.RoutesLive.{DryRunComponent, EditorComponent, IpRulesComponent}
 
@@ -59,6 +63,7 @@ defmodule AnkusaConsoleWeb.RoutesLive do
        page: nil,
        entries: [],
        detail: nil,
+       ip_rules: nil,
        open_value: "",
        open_error: nil,
        statuses: Map.new(snapshots, &{&1.node_id, &1.status})
@@ -76,7 +81,13 @@ defmodule AnkusaConsoleWeb.RoutesLive do
     tab = if query["tab"] in @tab_names, do: query["tab"], else: "routes"
     cursor = query["cursor"]
     route_id = query["route"]
-    list_key = if tab == "routes", do: {:routes, cursor}
+
+    list_key =
+      case tab do
+        "routes" -> {:routes, cursor}
+        "ip-rules" -> :ip_rules
+        _test -> nil
+      end
 
     old = socket.assigns
 
@@ -94,8 +105,8 @@ defmodule AnkusaConsoleWeb.RoutesLive do
       cond do
         list_key != old.list_key ->
           socket
-          |> assign(page: nil, entries: [], detail: route_id && :loading)
-          |> Refresh.hold(cursor != nil)
+          |> assign(page: nil, entries: [], detail: route_id && :loading, ip_rules: nil)
+          |> Refresh.hold(tab == "routes" and cursor != nil)
           |> Refresh.now()
 
         route_id != old.route_id ->
@@ -122,21 +133,29 @@ defmodule AnkusaConsoleWeb.RoutesLive do
       %{
         page: if(tab == "routes", do: Routes.page(operator, cursor: cursor)),
         route_id: route_id,
-        detail: route_id && Routes.get(operator, route_id)
+        detail: route_id && Routes.get(operator, route_id),
+        ip_rules: if(tab == "ip-rules", do: IpRules.read(operator))
       }
     end
   end
 
   @impl Refresh
-  def loaded({:ok, %{page: page, route_id: route_id, detail: detail}}, socket) do
-    if refused?(page) or refused?(detail) do
+  def loaded(
+        {:ok, %{page: page, route_id: route_id, detail: detail, ip_rules: ip_rules}},
+        socket
+      ) do
+    if refused?(page) or refused?(detail) or refused?({:ok, ip_rules}) do
       Auth.token_refused(socket)
     else
       socket
       |> put_page(page)
       |> put_detail(route_id, detail)
+      |> put_ip_rules(ip_rules)
     end
   end
+
+  def loaded({:exit, _reason}, %{assigns: %{tab: "ip-rules"}} = socket),
+    do: assign(socket, :ip_rules, {:error, "The console could not read the IP rules."})
 
   def loaded({:exit, _reason}, socket) do
     assign(socket,
@@ -144,6 +163,12 @@ defmodule AnkusaConsoleWeb.RoutesLive do
       entries: []
     )
   end
+
+  # A reading of the IP rules is kept only while their tab is open.
+  defp put_ip_rules(%{assigns: %{tab: "ip-rules"}} = socket, %{} = reading),
+    do: assign(socket, :ip_rules, reading)
+
+  defp put_ip_rules(socket, _reading), do: socket
 
   defp put_page(socket, nil), do: socket
 
@@ -194,6 +219,13 @@ defmodule AnkusaConsoleWeb.RoutesLive do
   # ── messages ───────────────────────────────────────────────────────────────
 
   @impl true
+  # The IP rules tab reads only the rules: a route's change is not its own.
+  def handle_info(
+        {:changed, :route, _key},
+        %{assigns: %{tab: "ip-rules", route_id: nil}} = socket
+      ),
+      do: {:noreply, socket}
+
   # A paged list holds still, but the open route's panel follows its route.
   def handle_info({:changed, :route, key}, socket) do
     %{cursor: cursor, route_id: route_id} = socket.assigns
@@ -203,6 +235,9 @@ defmodule AnkusaConsoleWeb.RoutesLive do
       do: {:noreply, read_route(socket)},
       else: {:noreply, socket}
   end
+
+  def handle_info({:changed, :ip_rules, _key}, %{assigns: %{tab: "ip-rules"}} = socket),
+    do: {:noreply, Refresh.dirty(socket)}
 
   def handle_info({:changed, _kind, _key}, socket), do: {:noreply, socket}
 
@@ -388,6 +423,8 @@ defmodule AnkusaConsoleWeb.RoutesLive do
           module={IpRulesComponent}
           id="routes-ip-rules"
           operator={@operator}
+          rules={@ip_rules}
+          storage={@storage}
         />
 
         <.live_component
