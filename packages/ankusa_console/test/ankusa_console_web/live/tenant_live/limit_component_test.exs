@@ -112,6 +112,11 @@ defmodule AnkusaConsoleWeb.TenantLive.LimitComponentTest do
     # The operator's input is still there to fix.
     assert has_element?(view, ~s|#limit-max_body_bytes[value="9000000"]|)
     assert limit_on(:a, path)["source"] == "default"
+
+    # Fixing the field takes the refusal away; the result stays as the record.
+    view |> form("#limit-form", limit: %{"max_body_bytes" => "1000000"}) |> render_change()
+    refute has_element?(view, "#limit-refused-a")
+    assert has_element?(view, "#limit-result[data-status=failed]")
   end
 
   test "a token without rate_limits:write is told so and nothing is written",

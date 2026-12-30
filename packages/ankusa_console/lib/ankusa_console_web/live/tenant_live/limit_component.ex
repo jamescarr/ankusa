@@ -90,7 +90,7 @@ defmodule AnkusaConsoleWeb.TenantLive.LimitComponent do
     socket = assign(socket, :in_force, in_force)
 
     cond do
-      socket.assigns.seeded_from == in_force -> socket
+      socket.assigns.seeded_from == in_force -> assign(socket, :stale, false)
       editing?(socket.assigns) -> assign(socket, :stale, true)
       true -> seed(socket)
     end
@@ -126,7 +126,13 @@ defmodule AnkusaConsoleWeb.TenantLive.LimitComponent do
     params = form_params(params)
 
     {:noreply,
-     assign(socket, params: params, touched: true, errors: errors(params, socket.assigns))}
+     assign(socket,
+       params: params,
+       touched: true,
+       errors: errors(params, socket.assigns),
+       refused: [],
+       write_error: nil
+     )}
   end
 
   def handle_event("review", %{"limit" => params}, socket) do
@@ -140,7 +146,9 @@ defmodule AnkusaConsoleWeb.TenantLive.LimitComponent do
   end
 
   def handle_event("edit", _params, socket), do: {:noreply, assign(socket, :step, :form)}
-  def handle_event("reseed", _params, socket), do: {:noreply, seed(socket)}
+
+  def handle_event("reseed", _params, socket),
+    do: {:noreply, socket |> seed() |> assign(refused: [], write_error: nil)}
 
   def handle_event("apply", _params, %{assigns: %{step: :review, pending: limit}} = socket),
     do: {:noreply, start_write(socket, {:put, limit}, nil)}
@@ -207,8 +215,12 @@ defmodule AnkusaConsoleWeb.TenantLive.LimitComponent do
     {:noreply, socket |> assign(:writing, nil) |> written(outcome)}
   end
 
-  def handle_async(:write, {:ok, _other_tenant}, socket),
-    do: {:noreply, assign(socket, :writing, nil)}
+  # A write of the tenant the page showed before the operator opened another:
+  # its state was reset with the tenant.
+  def handle_async(:write, {:ok, _other_tenant}, socket), do: {:noreply, socket}
+
+  def handle_async(:write, {:exit, _reason}, %{assigns: %{writing: nil}} = socket),
+    do: {:noreply, socket}
 
   def handle_async(:write, {:exit, _reason}, socket) do
     {:noreply,
@@ -230,14 +242,14 @@ defmodule AnkusaConsoleWeb.TenantLive.LimitComponent do
       |> Enum.map(fn {message, groups} -> {groups |> List.flatten() |> Enum.sort(), message} end)
       |> Enum.sort()
 
-    applied? = Enum.any?(outcomes, &(&1.result == :applied))
+    socket = assign(socket, result: result, refused: refused, step: :form)
 
-    assign(socket,
-      result: result,
-      refused: refused,
-      step: :form,
-      touched: socket.assigns.touched and not applied?
-    )
+    # What a node applied is the limit in force now: the form takes the next
+    # usage read whatever it holds, and a change seen while the write ran is
+    # this write's own.
+    if Enum.any?(outcomes, &(&1.result == :applied)),
+      do: assign(socket, touched: false, stale: false, seeded_from: :none),
+      else: socket
   end
 
   # ── render ──────────────────────────────────────────────────────────────────
@@ -458,145 +470,159 @@ defmodule AnkusaConsoleWeb.TenantLive.LimitComponent do
       novalidate
       class="space-y-4"
     >
-      <p class="text-base-content/70">
-        An override replaces the configured limit whole: a key left empty is unset, not inherited.
-      </p>
+      <%!-- Nothing to edit while a write runs: what the nodes take is the limit in force. --%>
+      <fieldset disabled={@writing != nil} class="space-y-4">
+        <p class="text-base-content/70">
+          An override replaces the configured limit whole: a key left empty is unset, not inherited.
+        </p>
 
-      <fieldset class="fieldset rounded-box border border-base-300 px-4 pb-2">
-        <legend class="fieldset-legend">Rate</legend>
-        <div class="grid gap-x-4 sm:grid-cols-2 lg:grid-cols-3">
-          <.number_field path="rate" label="Hooks per second" params={@params} errors={@errors} />
-          <.number_field
-            path="burst"
-            label="Burst (hooks back to back)"
-            params={@params}
-            errors={@errors}
-          />
-        </div>
-      </fieldset>
+        <fieldset class="fieldset rounded-box border border-base-300 px-4 pb-2">
+          <legend class="fieldset-legend">Rate</legend>
+          <div class="grid gap-x-4 sm:grid-cols-2 lg:grid-cols-3">
+            <.number_field path="rate" label="Hooks per second" params={@params} errors={@errors} />
+            <.number_field
+              path="burst"
+              label="Burst (hooks back to back)"
+              params={@params}
+              errors={@errors}
+            />
+          </div>
+        </fieldset>
 
-      <fieldset class="fieldset rounded-box border border-base-300 px-4 pb-2">
-        <legend class="fieldset-legend">Body bytes</legend>
-        <div class="grid gap-x-4 sm:grid-cols-2 lg:grid-cols-3">
-          <.number_field
-            path="bytes_per_second"
-            label="Bytes per second"
-            params={@params}
-            errors={@errors}
-            bytes
-          />
-          <.number_field
-            path="burst_bytes"
-            label="Burst bytes"
-            params={@params}
-            errors={@errors}
-            bytes
-          />
-          <.number_field
-            path="max_body_bytes"
-            label="Largest body"
-            params={@params}
-            errors={@errors}
-            bytes
-          />
-        </div>
-      </fieldset>
+        <fieldset class="fieldset rounded-box border border-base-300 px-4 pb-2">
+          <legend class="fieldset-legend">Body bytes</legend>
+          <div class="grid gap-x-4 sm:grid-cols-2 lg:grid-cols-3">
+            <.number_field
+              path="bytes_per_second"
+              label="Bytes per second"
+              params={@params}
+              errors={@errors}
+              bytes
+            />
+            <.number_field
+              path="burst_bytes"
+              label="Burst bytes"
+              params={@params}
+              errors={@errors}
+              bytes
+            />
+            <.number_field
+              path="max_body_bytes"
+              label="Largest body"
+              params={@params}
+              errors={@errors}
+              bytes
+            />
+          </div>
+        </fieldset>
 
-      <fieldset class="fieldset rounded-box border border-base-300 px-4 pb-2">
-        <legend class="fieldset-legend">Queue caps on each node</legend>
-        <div class="grid gap-x-4 sm:grid-cols-2 lg:grid-cols-3">
-          <.number_field path="max_queue" label="Hooks" params={@params} errors={@errors} />
-          <.number_field path="max_queue_bytes" label="Bytes" params={@params} errors={@errors} bytes />
-        </div>
-      </fieldset>
+        <fieldset class="fieldset rounded-box border border-base-300 px-4 pb-2">
+          <legend class="fieldset-legend">Queue caps on each node</legend>
+          <div class="grid gap-x-4 sm:grid-cols-2 lg:grid-cols-3">
+            <.number_field path="max_queue" label="Hooks" params={@params} errors={@errors} />
+            <.number_field
+              path="max_queue_bytes"
+              label="Bytes"
+              params={@params}
+              errors={@errors}
+              bytes
+            />
+          </div>
+        </fieldset>
 
-      <fieldset class="fieldset rounded-box border border-base-300 px-4 pb-2">
-        <legend class="fieldset-legend">Quota</legend>
-        <div class="grid gap-x-4 sm:grid-cols-2 lg:grid-cols-3">
-          <.input
-            type="select"
-            id="limit-quota-period"
-            name="limit[quota][period]"
-            label="Period"
-            value={@params["quota"]["period"]}
-            options={@periods}
-            errors={field_errors(@errors, "quota.period")}
-          />
-          <.number_field path="quota.hooks" label="Hooks" params={@params} errors={@errors} />
-          <.number_field path="quota.bytes" label="Bytes" params={@params} errors={@errors} bytes />
-          <div>
+        <fieldset class="fieldset rounded-box border border-base-300 px-4 pb-2">
+          <legend class="fieldset-legend">Quota</legend>
+          <div class="grid gap-x-4 sm:grid-cols-2 lg:grid-cols-3">
             <.input
               type="select"
-              id="limit-quota-on_exceed"
-              name="limit[quota][on_exceed]"
-              label="Past the quota"
-              value={@params["quota"]["on_exceed"]}
-              options={@on_exceed}
-              errors={field_errors(@errors, "quota.on_exceed")}
+              id="limit-quota-period"
+              name="limit[quota][period]"
+              label="Period"
+              value={@params["quota"]["period"]}
+              options={@periods}
+              errors={field_errors(@errors, "quota.period")}
             />
-            <p
-              :if={@wal_none != []}
-              id="limit-wal-none"
-              class="-mt-1 flex items-center gap-1.5 text-sm text-base-content/70"
-            >
-              <.icon name="hero-exclamation-triangle-micro" class="size-4 shrink-0 text-warning" />
-              {names(@wal_none)} {if length(@wal_none) == 1, do: "has", else: "have"} no disk queue and refuse Quarantine.
-            </p>
+            <.number_field path="quota.hooks" label="Hooks" params={@params} errors={@errors} />
+            <.number_field path="quota.bytes" label="Bytes" params={@params} errors={@errors} bytes />
+            <div>
+              <.input
+                type="select"
+                id="limit-quota-on_exceed"
+                name="limit[quota][on_exceed]"
+                label="Past the quota"
+                value={@params["quota"]["on_exceed"]}
+                options={@on_exceed}
+                errors={field_errors(@errors, "quota.on_exceed")}
+              />
+              <p
+                :if={@wal_none != []}
+                id="limit-wal-none"
+                class="-mt-1 flex items-center gap-1.5 text-sm text-base-content/70"
+              >
+                <.icon name="hero-exclamation-triangle-micro" class="size-4 shrink-0 text-warning" />
+                {names(@wal_none)} {if length(@wal_none) == 1, do: "has", else: "have"} no disk queue and refuse Quarantine.
+              </p>
+            </div>
+            <.number_field
+              path="quota.warn_percent"
+              label="Warn at (percent, 80 when empty)"
+              params={@params}
+              errors={@errors}
+            />
           </div>
-          <.number_field
-            path="quota.warn_percent"
-            label="Warn at (percent, 80 when empty)"
-            params={@params}
-            errors={@errors}
-          />
+        </fieldset>
+
+        <fieldset class="fieldset rounded-box border border-base-300 px-4 pb-2">
+          <legend class="fieldset-legend">Hold</legend>
+          <p class="text-sm text-base-content/70">
+            The tenant's share of the quarantine pen on each node. A key left empty is the node's.
+          </p>
+          <div class="grid gap-x-4 sm:grid-cols-2 lg:grid-cols-3">
+            <.number_field
+              path="hold.max_hooks"
+              label="Hooks held at most"
+              params={@params}
+              errors={@errors}
+            />
+            <.number_field
+              path="hold.max_bytes"
+              label="Bytes held at most"
+              params={@params}
+              errors={@errors}
+              bytes
+            />
+            <.number_field path="hold.days" label="Days kept" params={@params} errors={@errors} />
+            <.number_field
+              path="hold.rate"
+              label="Holds per second"
+              params={@params}
+              errors={@errors}
+            />
+            <.number_field
+              path="hold.burst"
+              label="Holds back to back"
+              params={@params}
+              errors={@errors}
+            />
+          </div>
+        </fieldset>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <.button id="limit-review-button" variant="primary" disabled={@writing != nil}>
+            Review
+          </.button>
+          <button
+            :if={@overrides != []}
+            id="limit-remove-button"
+            type="button"
+            class="btn btn-ghost"
+            phx-click={open_confirm("limit-remove")}
+            disabled={@writing != nil}
+          >
+            Remove override
+          </button>
         </div>
       </fieldset>
-
-      <fieldset class="fieldset rounded-box border border-base-300 px-4 pb-2">
-        <legend class="fieldset-legend">Hold</legend>
-        <p class="text-sm text-base-content/70">
-          The tenant's share of the quarantine pen on each node. A key left empty is the node's.
-        </p>
-        <div class="grid gap-x-4 sm:grid-cols-2 lg:grid-cols-3">
-          <.number_field
-            path="hold.max_hooks"
-            label="Hooks held at most"
-            params={@params}
-            errors={@errors}
-          />
-          <.number_field
-            path="hold.max_bytes"
-            label="Bytes held at most"
-            params={@params}
-            errors={@errors}
-            bytes
-          />
-          <.number_field path="hold.days" label="Days kept" params={@params} errors={@errors} />
-          <.number_field path="hold.rate" label="Holds per second" params={@params} errors={@errors} />
-          <.number_field
-            path="hold.burst"
-            label="Holds back to back"
-            params={@params}
-            errors={@errors}
-          />
-        </div>
-      </fieldset>
-
-      <div class="flex flex-wrap items-center gap-2">
-        <.button id="limit-review-button" variant="primary" disabled={@writing != nil}>
-          Review
-        </.button>
-        <button
-          :if={@overrides != []}
-          id="limit-remove-button"
-          type="button"
-          class="btn btn-ghost"
-          phx-click={open_confirm("limit-remove")}
-          disabled={@writing != nil}
-        >
-          Remove override
-        </button>
-      </div>
     </.form>
     """
   end
