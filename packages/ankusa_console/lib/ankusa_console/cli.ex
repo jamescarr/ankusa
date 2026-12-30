@@ -14,7 +14,13 @@ defmodule AnkusaConsole.CLI do
   @doc "Check the environment, print a one-line summary, exit 0. Exit 78 on error."
   @spec check_config() :: no_return()
   def check_config do
-    IO.puts(check_config_line(Config.load_or_halt!()))
+    config = Config.load_or_halt!()
+
+    # An event source this build lacks stops the console at boot: so here.
+    with {:error, message} <- AnkusaConsole.Events.Supervisor.sources(config),
+         do: Config.halt!(message)
+
+    IO.puts(check_config_line(config))
     System.halt(0)
   end
 
