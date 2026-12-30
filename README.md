@@ -187,7 +187,7 @@ node's health, queue and rates on one screen, and tenants' limits and
 suspensions, routes, sources, dead letters, replays and the quarantine pen,
 read and changed on every node at once under the operator's own token. It
 reaches the nodes only through their APIs and lifecycle events, and holds no
-database. [`docs/console.md`](docs/console.md) runs it.
+database. [`docs/console.md`](https://github.com/jamescarr/ankusa/blob/main/docs/console.md) runs it.
 
 Observability is `/metrics` (Prometheus). Gauges cover the store, queue depth,
 oldest due age, quarantine bytes, disk free, and open dispatch breakers —
@@ -255,7 +255,7 @@ Read them as a site: <https://jamescarr.github.io/ankusa/>.
 - [Delivery, retries, and dead letters](docs/delivery.md)
 - [Storage and backup](docs/storage.md)
 - [Multi-tenancy](docs/multi-tenancy.md)
-- [The console](docs/console.md)
+- [The console](https://github.com/jamescarr/ankusa/blob/main/docs/console.md)
 - [Claim check](docs/claim-check.md)
 - [Integrations: Oban, Celery, queues](docs/integrations.md)
 
