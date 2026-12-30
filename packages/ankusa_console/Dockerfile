@@ -55,7 +55,9 @@ USER ankusa
 # Distribution is on, bound to loopback only (`rel/env.sh.eex`,
 # `rel/vm.args.eex`, `rel/remote.vm.args.eex`), so `docker exec …
 # docker-entrypoint remote|rpc` works and nothing outside the container can
-# reach it.
+# reach it. Under `--network host` the host's loopback is the container's, and
+# the cookie is the same in every copy of the image: set RELEASE_DISTRIBUTION=none
+# there.
 # ANKUSA_CONSOLE_IP=0.0.0.0: a container is reached through its published port.
 ENV PHX_SERVER=true LANG=C.UTF-8 ANKUSA_CONSOLE_IP=0.0.0.0
 
