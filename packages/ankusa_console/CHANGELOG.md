@@ -53,3 +53,10 @@ All notable changes to the Ankusa console are documented here. It is the
   `/v1/config` every 60 s and at once when its config changed; and its queue
   from `/v1/wal` every 5 s. A node given without a routes port takes the one
   its config says.
+- Who a write goes to (`AnkusaConsole.Fleet.targets/1`): the nodes that hold
+  limits, suspensions, quota counts, routes, sources, replays and the pen,
+  grouped by the store they share, a node with unknown facts as a group of its
+  own; every node read at once with an unreachable one not asked
+  (`read_each/3`); several nodes' pages of one list merged in key order
+  (`merge_pages/3`); and whether the nodes agree
+  (`AnkusaConsole.Fleet.Convergence`: in sync, drifted, unknown, shared).
