@@ -239,3 +239,15 @@ All notable changes to the Ankusa console are documented here. It is the
   enabled offers the route a hook needs. Delete asks first; a node whose
   queue still holds deliveries of the source says how many, and they can be
   dead-lettered so the source is deleted.
+- The Quarantine page (`/quarantine`): the hooks each edge node holds, a tab
+  per class (verification: hooks that failed verification; policy: hooks
+  held for a tenant past its quota or while suspended) and a tab per edge
+  node with its pen's numbers. A list is the newest 100, 500 or 1,000 of a
+  class on that node, filtered by tenant, source and, on the policy class,
+  reason; it says when a filter applies to the rows read rather than on the
+  node. A hook opens in a panel. Purge, after a confirmation that repeats
+  the filter, deletes up to 1,000 matching hooks on every edge node and says
+  what each deleted, with Purge again where more may remain; a hook can be
+  purged by itself from its panel. Release starts one quarantine replay job
+  on every node that can release its pen, after a review naming them, and
+  opens it; an edge node without the dispatch role is named as unable to.
