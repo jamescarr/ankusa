@@ -15,11 +15,16 @@ defmodule AnkusaConsole.Application do
     put_endpoint_env(Config.endpoint(config))
 
     # The HTTP pools every request to a node goes through
-    # (`AnkusaConsole.Api`), before anything that makes requests.
+    # (`AnkusaConsole.Api`), before anything that makes requests; then the
+    # fleet, which uses them and PubSub, before the endpoint that shows it.
     children =
       [AnkusaConsoleWeb.Telemetry, {Phoenix.PubSub, name: AnkusaConsole.PubSub}] ++
         AnkusaConsole.Api.pools(config) ++
-        [AnkusaConsoleWeb.Endpoint]
+        [
+          {Task.Supervisor, name: AnkusaConsole.TaskSupervisor},
+          {AnkusaConsole.Fleet.Supervisor, config},
+          AnkusaConsoleWeb.Endpoint
+        ]
 
     Supervisor.start_link(children, strategy: :one_for_one, name: AnkusaConsole.Supervisor)
   end

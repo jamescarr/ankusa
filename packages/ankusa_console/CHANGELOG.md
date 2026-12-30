@@ -27,6 +27,9 @@ All notable changes to the Ankusa console are documented here. It is the
   function with deadlines and no hidden retry, one error shape with the node's
   own code and message, and a function per operation; a credential's token
   never shows in `inspect/1`.
+- The fleet's nodes (`AnkusaConsole.Fleet`): a name in `ANKUSA_CONSOLE_NODES`
+  that resolves to several addresses is one node per address, looked up again
+  every 30 s; a failed lookup changes nothing; at most 50 nodes.
 - The client of the nodes' route-management API (`AnkusaConsole.Api.Routes`):
   routes, a tenant's routes, the IP rules and the dry run; and a contract test
   that holds every operation the console calls against core's OpenAPI
