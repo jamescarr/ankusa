@@ -245,11 +245,8 @@ defmodule AnkusaConsoleWeb.SourcesLive do
           seen: socket.assigns.write.subject == panel_key(socket.assigns)
       }
 
-      {:noreply,
-       socket
-       |> assign(:write, write)
-       |> follow(write)
-       |> Refresh.now()}
+      socket = socket |> assign(:write, write) |> follow(write)
+      {:noreply, socket |> assign(:write, settle(socket.assigns.write)) |> Refresh.now()}
     end
   end
 
@@ -263,6 +260,22 @@ defmodule AnkusaConsoleWeb.SourcesLive do
 
     {:noreply, assign(socket, :write, write)}
   end
+
+  # A create or a save that a node applied belongs to its source's panel from
+  # now on, wherever the operator is; once every node applied it, the spec
+  # (which may hold a secret the operator typed) is no longer kept: nothing
+  # is left to retry.
+  defp settle(%{action: {action, _spec}, result: %Write.Result{} = result} = write)
+       when action in [:create, :save] do
+    write =
+      if Enum.any?(result.outcomes, &(&1.result == :applied)),
+        do: %{write | subject: {write.tenant, write.name}},
+        else: write
+
+    if result.status == :applied, do: %{write | action: {action, nil}}, else: write
+  end
+
+  defp settle(write), do: write
 
   defp token_refused?(%Write.Result{outcomes: outcomes}, _error),
     do: Enum.any?(outcomes, &match?(%{error: %Error{kind: :unauthorized}}, &1))

@@ -82,11 +82,27 @@ fn ->
     })
   end
 
+  # Until both nodes' dry run of the source's path matches the route: a hook
+  # is posted once per node after it, so no node queues a second delivery.
+  live = fn route_id, name ->
+    Drill.eventually(fn ->
+      Enum.all?(Drill.nodes(), fn node ->
+        match?(
+          %{"reason" => "matched", "route_id" => ^route_id},
+          Drill.routes(node, :alice, :post, "/admin/routes/test",
+            json: %{method: "POST", path: path.(name), ip: "127.0.0.1"}
+          ).body
+        )
+      end)
+    end)
+  end
+
   try do
     {:ok, create} = Changes.create(alice, tenant, "hooks", plain)
     hook_without_route = hooks.("hooks")
     route_result = route.(hooks_route, "hooks")
-    hook = Drill.eventually(fn -> (h = hooks.("hooks")) == [201, 201] and h end, 5_000)
+    live.(hooks_route, "hooks")
+    hook = hooks.("hooks")
 
     {:ok, again} = Changes.create(alice, tenant, "hooks", plain)
 
@@ -135,7 +151,8 @@ fn ->
 
     {:ok, %{status: :applied}} = Changes.create(alice, tenant, "held", held)
     %{status: :applied} = route.(held_route, "held")
-    Drill.eventually(fn -> hooks.("held") == [201, 201] end, 5_000)
+    live.(held_route, "held")
+    [201, 201] = hooks.("held")
 
     has_deliveries =
       Drill.eventually(
