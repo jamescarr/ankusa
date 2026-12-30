@@ -229,3 +229,11 @@ All notable changes to the Ankusa console are documented here. It is the
   enabled offers the route a hook needs. Delete asks first; a node whose
   queue still holds deliveries of the source says how many, and they can be
   dead-lettered so the source is deleted.
+- Lifecycle events from Kafka (`ANKUSA_CONSOLE_EVENTS=kafka`): every
+  partition of `ANKUSA_CONSOLE_KAFKA_TOPIC`, from the moment the console
+  subscribes, with no consumer group and no committed offset, so every
+  console gets every event. A topic that is not there is reported as such and
+  never created; a partition added to the topic is read within a minute. It
+  connects again by itself when the brokers come back, and reports why it is
+  disconnected meanwhile. The development console also reads node `a`'s
+  events from the fleet's Kafka.
