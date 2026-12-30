@@ -37,6 +37,16 @@ are in `test/fleet/node-a.yml`: `alice-operator-token` may do everything,
 `acme-tenant-token` reads only tenant `acme`'s limits. `mise run check:package
 ankusa_console` brings the fleet up and down around the suite.
 
+What the console does is proved by the drill, one self-asserting case per
+feature (`dev/drill/case_<name>.exs`), run against that fleet once it is
+seeded. Each case prints `PASS <name>: k=v …` or `FAIL <name>: <why>`, and
+the run exits 1 when one failed:
+
+```sh
+mix run dev/drill.exs                   # every case
+CASE=harness mix run dev/drill.exs      # one, or several comma-separated
+```
+
 ## The image
 
 ```sh
