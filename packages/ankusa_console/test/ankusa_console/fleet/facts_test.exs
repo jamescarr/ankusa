@@ -96,6 +96,9 @@ defmodule AnkusaConsole.Fleet.FactsTest do
 
     assert %Facts{routing: :path, prefix: "hooks/v1"} = facts(path)
 
+    root = put_in(path, ["route_resolver", "opts", "prefix"], [])
+    assert %Facts{routing: :path, prefix: ""} = facts(root)
+
     custom = put_in(ConfigFixture.body(), ["route_resolver", "module"], "MyApp.Resolver")
     assert %Facts{routing: :custom, prefix: nil} = facts(custom)
   end

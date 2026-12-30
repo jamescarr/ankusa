@@ -25,7 +25,7 @@ defmodule AnkusaConsole.Fleet.Facts do
       listener binds (which the console may reach through another);
     * `routing`: `:path`, `:tenant_path` or `:custom`, from
       `route_resolver.module`, and its `prefix` (the path segments before the
-      source, joined with `/`; `nil` under `:custom`);
+      source, joined with `/`, `""` for none; `nil` under `:custom`);
     * `config_sources`: the ids of the sources the node's config file defines
       (`source_store.opts.sources`), sorted, the first 200, and
       `config_source_count`, how many there are.
@@ -216,7 +216,8 @@ defmodule AnkusaConsole.Fleet.Facts do
 
   defp prefix(resolver) do
     case map(resolver["opts"])["prefix"] do
-      segments when is_list(segments) and segments != [] ->
+      # `[]` is a prefix of its own: hooks are posted at the root.
+      segments when is_list(segments) ->
         if Enum.all?(segments, &is_binary/1),
           do: Enum.join(segments, "/"),
           else: @default_prefix
