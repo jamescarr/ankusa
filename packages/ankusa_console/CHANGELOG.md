@@ -211,6 +211,16 @@ All notable changes to the Ankusa console are documented here. It is the
   every change to the console or `sdk-elixir`, publishes
   `jamescarr/ankusa-console:edge` from `main`, and releases it on an
   `ankusa_console-vX.Y.Z` tag.
+- The Replays page (`/replays`): every replay job of the fleet, newest first,
+  with its kind, its filter in words, each node's state, and what it moved,
+  delivered and dead-lettered again, kept current as each node's jobs are
+  read (every 5 s while one runs, else every 30 s). A job opens in a panel
+  with each node's copy (its state and why it paused itself or failed, and
+  its counters); Pause, Resume, Cancel (asked first) and its rate go to every
+  node that has it, each node's answer kept on the page. New replay, from the
+  page or from "Replay these" on Dead letters, starts a dead-letter replay or
+  a quarantine release on every node that can run it under one job id, after
+  a review naming those nodes, and opens it.
 - Lifecycle events from NATS (`ANKUSA_CONSOLE_EVENTS=nats`): a plain
   subscription on `ANKUSA_CONSOLE_NATS_SUBJECT` that takes every event from
   the moment it is made and never answers a message (the node's JetStream
@@ -237,3 +247,8 @@ All notable changes to the Ankusa console are documented here. It is the
   connects again by itself when the brokers come back, and reports why it is
   disconnected meanwhile. The development console also reads node `a`'s
   events from the fleet's Kafka.
+- `examples/console`: the console image in front of two nodes that share their
+  limits through Redis and publish lifecycle events to NATS JetStream;
+  `docker compose up --build -d --wait && ./run.sh` checks sign-in, both nodes
+  on the overview, a limit written through one node in force on the other, and
+  how the overview says the fleet shares state.
