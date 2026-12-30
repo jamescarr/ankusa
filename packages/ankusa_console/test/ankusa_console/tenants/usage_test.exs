@@ -141,7 +141,19 @@ defmodule AnkusaConsole.Tenants.UsageTest do
 
     assert {:ok, usage} = read([%Group{nodes: [a, b, c]}])
     assert usage.limit.status == :shared
-    assert %{scope: :fleet, hooks_used: 6, degraded: ["c"]} = usage.totals.quota
+
+    assert %{scope: :fleet, hooks_used: 6, degraded: ["c"], fleet_unread: false} =
+             usage.totals.quota
+  end
+
+  test "when no node could read the fleet's count, the largest of their own stands in, said so" do
+    a = stub("a", {200, body(%{"quota" => quota("node", 4, %{"degraded" => true})})})
+    b = stub("b", {200, body(%{"quota" => quota("node", 2, %{"degraded" => true})})})
+
+    assert {:ok, usage} = read([%Group{nodes: [a, b]}])
+
+    assert %{scope: :fleet, hooks_used: 4, degraded: ["a", "b"], fleet_unread: true} =
+             usage.totals.quota
   end
 
   test "the quota's state is the worst any node reports" do

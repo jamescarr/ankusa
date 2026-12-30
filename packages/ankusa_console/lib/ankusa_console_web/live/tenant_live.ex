@@ -287,18 +287,17 @@ defmodule AnkusaConsoleWeb.TenantLive do
       </.empty>
 
       <div :if={@valid?} class="space-y-5">
-        <div role="tablist" aria-label="Tenant" class="tabs tabs-border">
+        <nav aria-label="Tenant" class="tabs tabs-border">
           <.link
             :for={{name, label} <- @tabs}
             id={"tab-#{name}"}
             patch={tab_path(@tenant, name)}
-            role="tab"
-            aria-selected={to_string(name == @tab)}
+            aria-current={name == @tab && "page"}
             class={["tab", name == @tab && "tab-active"]}
           >
             {label}
           </.link>
-        </div>
+        </nav>
 
         <.overview
           :if={@tab == "overview"}
@@ -512,6 +511,9 @@ defmodule AnkusaConsoleWeb.TenantLive do
     </div>
     """
   end
+
+  defp count_words(%{scope: :fleet, fleet_unread: true}),
+    do: "no node could read the fleet's count; the largest of their own"
 
   defp count_words(%{scope: :fleet, degraded: []}), do: "the fleet's count"
 

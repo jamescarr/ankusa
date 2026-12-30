@@ -136,8 +136,24 @@ defmodule AnkusaConsoleWeb.TenantLiveTest do
   test "an id that cannot name a tenant reads nothing and says so", %{conn: conn} do
     {:ok, view, _html} = live(conn, "/tenants/not%20valid")
     assert has_element?(view, "#tenant-invalid")
-    refute has_element?(view, "[role=tablist]")
+    refute has_element?(view, "nav[aria-label=Tenant]")
     refute has_element?(view, "#tenant-nodes")
+  end
+
+  test "opening another tenant while a read runs shows that tenant, never the first one's answer",
+       %{conn: conn, tenant: first} do
+    for node <- [:a, :b], do: put_limit(node, first, %{rate: 7, burst: 9})
+    second = fresh("tenant")
+
+    {:ok, view, _html} = live(conn, ~p"/tenants/#{first}")
+    render_patch(view, ~p"/tenants/#{second}")
+    loaded(view)
+
+    assert has_element?(view, "header h1", second)
+    assert has_element?(view, "#tenant-node-a [data-source=default]")
+    Process.sleep(1_500)
+    refute has_element?(view, "[data-source=override]")
+    assert has_element?(view, "#tab-overview[aria-current=page]")
   end
 
   test "a token the fleet refuses ends the session", %{tenant: tenant} do

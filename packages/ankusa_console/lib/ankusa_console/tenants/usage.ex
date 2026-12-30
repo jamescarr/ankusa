@@ -31,7 +31,8 @@ defmodule AnkusaConsole.Tenants.Usage do
   The totals over the nodes that answered. `quota` is `nil` when no node
   applies a quota to the tenant; a dimension no node caps is `nil`;
   `degraded` lists the nodes that could not reach the fleet's count and
-  showed their own.
+  showed their own; `fleet_unread` is true when the count is the fleet's but
+  no node could read it, so the largest of the nodes' own counts stands in.
   """
   @type totals :: %{
           held: %{hooks: non_neg_integer(), bytes: non_neg_integer()},
@@ -42,7 +43,8 @@ defmodule AnkusaConsole.Tenants.Usage do
                 state: String.t(),
                 hooks_used: non_neg_integer() | nil,
                 bytes_used: non_neg_integer() | nil,
-                degraded: [String.t()]
+                degraded: [String.t()],
+                fleet_unread: boolean()
               }
         }
 
@@ -179,15 +181,19 @@ defmodule AnkusaConsole.Tenants.Usage do
 
   defp quota([]), do: nil
 
+  # A node that could not reach the fleet's count answers `"scope": "node"`
+  # with `"degraded": true`: its quota is the fleet's all the same.
   defp quota(quotas) do
-    {fleet, own} = Enum.split_with(quotas, fn {_id, q} -> q["scope"] == "fleet" end)
-    degraded = for {id, q} <- quotas, q["degraded"] == true, do: id
+    degraded? = fn {_id, q} -> q["degraded"] == true end
+    {fleet, own} = Enum.split_with(quotas, &(elem(&1, 1)["scope"] == "fleet" or degraded?.(&1)))
+    {degraded, counted} = Enum.split_with(fleet, degraded?)
 
     {scope, hooks_used, bytes_used} =
       if fleet == [] do
         {:node, used(own, "hooks", &Enum.sum/1), used(own, "bytes", &Enum.sum/1)}
       else
-        {:fleet, used(fleet, "hooks", &Enum.max/1), used(fleet, "bytes", &Enum.max/1)}
+        source = if counted == [], do: degraded, else: counted
+        {:fleet, used(source, "hooks", &Enum.max/1), used(source, "bytes", &Enum.max/1)}
       end
 
     %{
@@ -195,7 +201,8 @@ defmodule AnkusaConsole.Tenants.Usage do
       state: worst(Enum.map(quotas, fn {_id, q} -> q["state"] end)),
       hooks_used: hooks_used,
       bytes_used: bytes_used,
-      degraded: degraded
+      degraded: Enum.map(degraded, &elem(&1, 0)),
+      fleet_unread: fleet != [] and counted == []
     }
   end
 
