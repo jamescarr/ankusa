@@ -3,8 +3,8 @@
 // that far up until the next pointer event, which clamps it: the press on a
 // button lands, the content jumps down under the pointer, and the release
 // falls on another element, so the click is lost. That is the limit editor's
-// Review → Apply: the form is replaced by the shorter review. Chromium and
-// Firefox clamp on layout, where this changes nothing.
+// Review → Apply: the form is replaced by the shorter review. Where the
+// browser clamps on layout, as Chromium does, this changes nothing.
 //
 // app.js calls clamp/1 on every `[data-clamp-scroll]` element after each
 // patch; test/js/scroll_test.mjs tests it alone.
