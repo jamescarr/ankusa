@@ -54,7 +54,7 @@ step() { printf '\n== %s\n' "$*"; }
 request() {
   local label=$1
   shift
-  STATUS=$(curl -sS -o "$WORK/body" -D "$WORK/headers" -w '%{http_code}' "$@") \
+  STATUS=$(curl -sS --max-time 10 -o "$WORK/body" -D "$WORK/headers" -w '%{http_code}' "$@") \
     || fail "$label did not connect"
   LOCATION=$(sed -n 's/^[Ll]ocation: *//p' "$WORK/headers" | tr -d '\r')
   BODY=$(cat "$WORK/body")

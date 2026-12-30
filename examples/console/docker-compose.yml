@@ -8,10 +8,9 @@ name: ankusa-console-example
 #   ./run.sh
 #   docker compose down -v
 #
-# Published on the host, on loopback: the console (4005) and the two nodes'
-# operator APIs (4002 and 4012). The ingest ports (4000 and 4010) are published
-# on every interface, like a node's would be. Redis, NATS and the nodes'
-# route-management APIs stay on the compose network.
+# Published on the host, on loopback only: the console (4005), the two nodes'
+# ingest ports (4000 and 4010) and their operator APIs (4002 and 4012). Redis,
+# NATS and the nodes' route-management APIs stay on the compose network.
 
 # Both nodes run one image built from this checkout (the context is the repo
 # root) and one config file; each keeps its own store. ANKUSA_IMAGE names
@@ -71,7 +70,7 @@ services:
   ankusa-a:
     <<: *ankusa
     ports:
-      - "${INGEST_PORT_A:-4000}:4000"               # ingest
+      - "127.0.0.1:${INGEST_PORT_A:-4000}:4000"     # ingest
       - "127.0.0.1:${ADMIN_PORT_A:-4002}:4002"      # operator API and /metrics
     volumes:
       - ./ankusa.yml:/etc/ankusa/ankusa.yml:ro
@@ -80,7 +79,7 @@ services:
   ankusa-b:
     <<: *ankusa
     ports:
-      - "${INGEST_PORT_B:-4010}:4000"
+      - "127.0.0.1:${INGEST_PORT_B:-4010}:4000"
       - "127.0.0.1:${ADMIN_PORT_B:-4012}:4002"
     volumes:
       - ./ankusa.yml:/etc/ankusa/ankusa.yml:ro

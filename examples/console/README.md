@@ -80,10 +80,10 @@ docker compose down -v
 (The first build compiles the Ankusa and console releases from this checkout,
 so it takes a few minutes.) The console is on `localhost:4005`. The nodes'
 ingest ports are 4000 (`ankusa-a`) and 4010 (`ankusa-b`), and their operator
-APIs are on 4002 and 4012, on loopback. If one of these ports is taken on your
-machine, set `CONSOLE_PORT`, `INGEST_PORT_A`, `INGEST_PORT_B`, `ADMIN_PORT_A`
-and `ADMIN_PORT_B` for both commands. To run published images instead of
-building, set `ANKUSA_IMAGE` and `CONSOLE_IMAGE` (for example
+APIs are on 4002 and 4012, all on loopback. If one of these ports is taken on
+your machine, set `CONSOLE_PORT`, `INGEST_PORT_A`, `INGEST_PORT_B`,
+`ADMIN_PORT_A` and `ADMIN_PORT_B` for both commands. To run published images
+instead of building, set `ANKUSA_IMAGE` and `CONSOLE_IMAGE` (for example
 `jamescarr/ankusa:edge` and `jamescarr/ankusa-console:edge`) and leave out
 `--build`.
 
@@ -93,7 +93,7 @@ it proves the write reached the other node again.
 ## The checks
 
 1. **The console's probe.** `GET /health` answers
-   `200 {"status":"ok","version":"0.1.0"}`.
+   `200 {"status":"ok","version":"…"}`, with the console's version.
 2. **No session, no console.** `GET /` without a cookie is `302` to
    `/sign-in`.
 3. **Sign in.** The script reads the sign-in form's CSRF token and posts it
