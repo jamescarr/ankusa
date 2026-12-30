@@ -105,3 +105,9 @@ All notable changes to the Ankusa console are documented here. It is the
   live, an unreachable node dimmed with its last numbers; how the fleet
   shares limits, quota counts, routes, sources and lifecycle events; and the
   eight newest changes.
+- A tenant's page at `/tenants/<id>`: where it stands on every edge node (the
+  limit in force and where it comes from, the quota's count and window, the
+  queue, the held hooks beside its share, the suspension), the held hooks and
+  quota counts added up for the fleet, whether the nodes agree on its limit
+  and its suspension, and its recent changes from each node's audit trail; a
+  change made on any node shows within seconds, without a reload.
