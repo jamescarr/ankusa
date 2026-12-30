@@ -117,7 +117,7 @@ defmodule AnkusaConsoleWeb.TenantLiveTest do
     tenant: tenant
   } do
     {:ok, view, _html} = live(conn, ~p"/tenants/#{tenant}?#{[tab: "sources"]}")
-    assert has_element?(view, "[data-placeholder=sources]")
+    assert has_element?(view, "section#tenant-sources")
     assert has_element?(view, "#tab-sources.tab-active")
     refute has_element?(view, "#tenant-overview")
     assert has_element?(view, "header h1", tenant)
