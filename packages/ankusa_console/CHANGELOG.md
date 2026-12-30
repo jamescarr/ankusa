@@ -251,3 +251,16 @@ All notable changes to the Ankusa console are documented here. It is the
   purged by itself from its panel. Release starts one quarantine replay job
   on every node that can release its pen, after a review naming them, and
   opens it; an edge node without the dispatch role is named as unable to.
+- Lifecycle events from Kafka (`ANKUSA_CONSOLE_EVENTS=kafka`): every
+  partition of `ANKUSA_CONSOLE_KAFKA_TOPIC`, from the moment the console
+  subscribes, with no consumer group and no committed offset, so every
+  console gets every event. A topic that is not there is reported as such and
+  never created; a partition added to the topic is read within a minute. It
+  connects again by itself when the brokers come back, and reports why it is
+  disconnected meanwhile. The development console also reads node `a`'s
+  events from the fleet's Kafka.
+- `examples/console`: the console image in front of two nodes that share their
+  limits through Redis and publish lifecycle events to NATS JetStream;
+  `docker compose up --build -d --wait && ./run.sh` checks sign-in, both nodes
+  on the overview, a limit written through one node in force on the other, and
+  how the overview says the fleet shares state.

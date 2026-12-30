@@ -1,0 +1,104 @@
+# One config for both nodes of the console example. Every key, at its default:
+# https://github.com/jamescarr/ankusa/blob/main/packages/ankusa_server/config-examples/reference.yml
+
+node:
+  data_dir: /var/lib/ankusa
+
+# POST /webhooks/<tenant>/<source>: the URL names the tenant.
+http:
+  routing: tenant_path
+
+# The console reaches every node through its operator API and signs in with an
+# admin token, so the API takes tokens. Two demo tokens, literals because this
+# stack publishes the API on the host's loopback only. A real deployment keeps
+# them out of the file (`${file:…}`, `sha256:`; docs/configuration.md).
+admin:
+  enabled: true
+  port: 4002
+  # The console reaches it over the compose network; the host, on loopback.
+  ip: 0.0.0.0
+  auth: &auth
+    mode: token
+    tokens:
+      # The console's pollers (ANKUSA_CONSOLE_SERVICE_TOKEN): every read, for
+      # every tenant.
+      - id: console-svc
+        token: example-service-token
+        scopes: [metrics:read, config:read, sources:read, dlq:read, replays:read,
+                 quarantine:read, rate_limits:read, routes:read, claims:read,
+                 audit:read, "tenant:*"]
+      # The operator who signs in to the console, and run.sh's writes.
+      - id: operator
+        token: example-operator-token
+        scopes: [metrics:read, config:read, config:write, sources:read,
+                 sources:write, dlq:read, dlq:write, replays:read, replays:write,
+                 quarantine:read, quarantine:write, rate_limits:read,
+                 rate_limits:write, tenants:write, routes:read, routes:write,
+                 claims:read, audit:read, "tenant:*"]
+
+# Routes live in each node's memory (the default store): a route made through
+# the API is gone when that node restarts, and these come back. With routes
+# enabled a hook is admitted only through an enabled route.
+routes:
+  enabled: true
+  max_routes: 1000
+  admin:
+    port: 4003
+    ip: 0.0.0.0
+    auth: *auth
+  seed:
+    - id: orders
+      path: "/webhooks/:tenant/orders"
+      source_id: orders
+    - id: dead
+      path: "/webhooks/:tenant/dead"
+      source_id: dead
+
+# Sources made through the API, kept in each node's store.
+source_store:
+  type: persistent
+
+rate_limits:
+  # A tenant's quota is counted once, in fleet.store.
+  scope: fleet
+  # A limit or a suspension written through either node is one record in
+  # fleet.store, in force on both about a second later: the console writes it
+  # once and shows it as Shared.
+  overrides: fleet
+  default: {rate: 50, burst: 100}
+
+fleet:
+  store:
+    type: redis
+    url: redis://redis:6379
+    namespace: ankusa:fleet:console
+  timeout_ms: 200
+
+# Without a retention the node's /ready reports `archive: failing` and the
+# console shows it as Degraded.
+archive:
+  retention_days: 7
+
+# Every change a node makes is a CloudEvent on this subject, which the console
+# subscribes to. The stream that stores it is made by the `nats-init` service.
+lifecycle:
+  sinks:
+    - type: nats
+      servers: ["nats:4222"]
+      subject: ankusa.lifecycle
+
+sources:
+  orders:
+    verify: {type: none}
+    trust_url_tenant: true
+    sinks: [{type: log}]
+  # https, so the sink loads; the egress policy refuses the loopback address at
+  # delivery, a permanent failure, so every hook here is dead-lettered at once:
+  # something for the console's Dead letters page to show.
+  dead:
+    verify: {type: none}
+    trust_url_tenant: true
+    sinks:
+      - type: http
+        url: "https://127.0.0.1:9/"
+        allow_unsigned: true

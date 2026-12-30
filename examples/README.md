@@ -1,7 +1,8 @@
 # Examples
 
-Ten runnable demonstrations of the same receiver with a different last hop.
-Each one ends in a worker you could replace with your own service; read the
+Ten runnable demonstrations of the same receiver with a different last hop,
+and one of the console that operates a fleet of them. Each of the ten ends in
+a worker you could replace with your own service; read the
 [quickstart](quickstart/) first, then pick the transport you actually run.
 
 ![One provider posts to an Ankusa node that stores each hook before 201 and delivers it four ways: HTTP POST to a worker, a RabbitMQ exchange to a worker-owned queue, Kafka bridged into an SQS FIFO queue, and a NATS JetStream stream; queue workers redeem large bodies at the claim-check gateway.](../docs/diagrams/examples-overview.png)
@@ -20,6 +21,7 @@ Each one ends in a worker you could replace with your own service; read the
 | [fleet-e2e](fleet-e2e/) | RabbitMQ, two nodes behind nginx (or, from the Helm chart, on kind) | TypeScript (Postgres) | docker (kind, kubectl, helm for `./kind.sh`) | `./run.sh` |
 | [jetstream-k8s](jetstream-k8s/) | NATS JetStream, two autoscaling fleets (kind + Helm + Istio) | TypeScript | docker, kind, kubectl, helm | `./run.sh` |
 | [tenant-quotas](tenant-quotas/) | HTTP, two nodes sharing quotas, plans and suspensions through Redis | TypeScript | docker | `docker compose up --build -d --wait && ./run.sh` |
+| [console](console/) | Lifecycle events over NATS JetStream to the console, in front of two nodes sharing limits through Redis | Elixir (Phoenix LiveView) | docker | `docker compose up --build -d --wait && ./run.sh` |
 
 `quickstart`, `http-consumer`, and `nats-consumer` run the published image.
 `rabbitmq-consumer`, `kafka-sqs-consumer`, and `oban-consumer` build their
@@ -28,7 +30,9 @@ ingest app from this repo's Elixir source, so you can see the library in use.
 too unless you set `ANKUSA_IMAGE` to a published tag. `event-routing` builds the
 server image from this checkout too, because it uses keys newer than the last
 release; `ANKUSA_IMAGE` replaces that build with a published tag that has them.
-`tenant-quotas` builds it from the checkout for the same reason.
+`tenant-quotas` builds it from the checkout for the same reason. `console`
+builds both the server image and the console image from the checkout;
+`ANKUSA_IMAGE` and `CONSOLE_IMAGE` replace those builds with published tags.
 
 ## quickstart
 
@@ -170,3 +174,17 @@ receiver's overflow sink with the sink and error class they died with; the
 node's `/ready` names its local archive with no retention.
 
 [`tenant-quotas/`](tenant-quotas/)
+
+## console
+
+The Ankusa console, the web UI for operating a fleet, in front of two nodes.
+The nodes share their limits, suspensions and quota counts through Redis, keep
+their routes in memory, and publish their lifecycle events to a NATS JetStream
+subject the console subscribes to. `run.sh` checks the console's probe, that
+a browser without a session is sent to sign in, and a sign-in with the demo
+operator token. It then checks that the overview shows both nodes, that a
+limit written through one node is in force on the other, and that the
+overview says limits are shared and routes are in each node's memory. After
+that, sign in at `http://localhost:4005` and look around.
+
+[`console/`](console/)
