@@ -282,7 +282,7 @@ defmodule AnkusaConsole.Events.NATSTest do
       refute inspect(settings) =~ "t0ken-value"
     end
 
-    test "TLS verifies the server, by name when it has one" do
+    test "TLS verifies the server by the configured host, a name or an address" do
       base = %{subject: "s", username: nil, password: nil, token: nil, tls: true}
 
       [named] = NATS.settings(Map.put(base, :servers, [%{host: "nats.example.com", port: 4222}]))
@@ -292,7 +292,7 @@ defmodule AnkusaConsole.Events.NATSTest do
 
       [address] = NATS.settings(Map.put(base, :servers, [%{host: "10.0.0.1", port: 4222}]))
       assert address.ssl_opts[:verify] == :verify_peer
-      refute Keyword.has_key?(address.ssl_opts, :server_name_indication)
+      assert address.ssl_opts[:server_name_indication] == ~c"10.0.0.1"
     end
   end
 end

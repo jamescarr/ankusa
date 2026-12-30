@@ -189,26 +189,22 @@ defmodule AnkusaConsole.Events.NATS do
   defp secret(nil), do: nil
   defp secret(value) when is_binary(value), do: fn -> value end
 
+  # gnat upgrades a socket that is already connected, so ssl knows the server
+  # only by `server_name_indication`: without it the certificate's name would
+  # not be checked. A name is checked against the certificate's names, an
+  # address against its addresses.
   defp tls(settings, true, host) do
-    ssl_opts =
-      [
-        verify: :verify_peer,
-        cacerts: :public_key.cacerts_get(),
-        customize_hostname_check: [
-          match_fun: :public_key.pkix_verify_hostname_match_fun(:https)
-        ]
-      ] ++ server_name(host)
+    ssl_opts = [
+      verify: :verify_peer,
+      cacerts: :public_key.cacerts_get(),
+      server_name_indication: to_charlist(host),
+      customize_hostname_check: [
+        match_fun: :public_key.pkix_verify_hostname_match_fun(:https)
+      ]
+    ]
 
     Map.merge(settings, %{tls: true, ssl_opts: ssl_opts})
   end
 
   defp tls(settings, _tls, _host), do: settings
-
-  # An address is verified as itself; a name is also sent as SNI.
-  defp server_name(host) do
-    case :inet.parse_address(to_charlist(host)) do
-      {:ok, _address} -> []
-      {:error, _reason} -> [server_name_indication: to_charlist(host)]
-    end
-  end
 end
