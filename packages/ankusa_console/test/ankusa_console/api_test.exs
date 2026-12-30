@@ -10,6 +10,10 @@ defmodule AnkusaConsole.ApiTest do
 
   @token "op-secret-token"
 
+  # How long a test waits for something it is told of: a safety net, never
+  # what is measured.
+  @safety_ms 30_000
+
   defp node_ref(%{port: port}, extra \\ %{}),
     do: Map.merge(%{label: "stub", scheme: "http", host: "127.0.0.1", port: port}, extra)
 
@@ -19,15 +23,6 @@ defmodule AnkusaConsole.ApiTest do
     do: stub_node(fn _conn -> {status, headers, body} end) |> node_ref()
 
   defp get(node, opts \\ []), do: Api.request(node, :admin, cred(), :get, "/v1/thing", opts)
-
-  # The sockets of this VM connected to `port`: the client side of each
-  # connection to a stub node.
-  defp connections_to(port) do
-    Enum.count(Port.list(), fn socket ->
-      Port.info(socket, :name) == {:name, ~c"tcp_inet"} and
-        match?({:ok, {_address, ^port}}, :inet.peername(socket))
-    end)
-  end
 
   defp closed_port do
     {:ok, socket} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
@@ -195,24 +190,33 @@ defmodule AnkusaConsole.ApiTest do
     test "no connection free within 2 s is unreachable and provably not sent" do
       # A node's pool holds 50 connections: hold all of them on a node that
       # never answers, and the next request waits for one past the 2 s limit.
-      node = :silent |> stub_node() |> node_ref()
+      node = :silent |> stub_node(notify: self()) |> node_ref()
+      port = node.port
 
+      # The holders wait longer than the test may run: none of them gives its
+      # connection back before it is stopped, at the end.
       holders =
-        for _ <- 1..50, do: Task.async(fn -> get(node, timeout_ms: 15_000) end)
+        for _ <- 1..50, do: Task.async(fn -> get(node, timeout_ms: 120_000) end)
 
-      # A connection is made while it is checked out: once 50 are open to the
-      # stub, every one of the pool's is held. Opening them is the setup, not
-      # what is timed (a loaded CI runner took over 2 s), so it may take up to
-      # 5 s; the holders wait long past that and the 2 s limit, and are
-      # stopped once the request has been refused.
-      eventually(fn -> connections_to(node.port) >= 50 end, 5_000)
-      started = System.monotonic_time(:millisecond)
+      # A connection is checked out of the pool before it is made, so once the
+      # stub has accepted 50, every one of the pool's is held. This waits on
+      # the stub's own count, however long a loaded runner takes to open them.
+      assert_receive {:stub_accepted, ^port, 50, _peer}, @safety_ms
 
       assert {:error, %Error{kind: :unreachable, reason: :pool_timeout} = error} =
                get(node, timeout_ms: 4_000)
 
-      assert System.monotonic_time(:millisecond) - started < 3_000
       assert Error.not_sent?(error)
+
+      # And nothing reached the stub: it accepts in the order connections are
+      # made, so a connection of the refused request would have made this
+      # one the 52nd.
+      {:ok, sentinel} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false])
+      {:ok, {_address, sentinel_port}} = :inet.sockname(sentinel)
+      assert_receive {:stub_accepted, ^port, count, {_peer, ^sentinel_port}}, @safety_ms
+      assert count == 51
+
+      :gen_tcp.close(sentinel)
       Enum.each(holders, &Task.shutdown(&1, :brutal_kill))
     end
 

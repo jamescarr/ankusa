@@ -5,7 +5,9 @@ defmodule AnkusaConsoleWeb.TenantsLiveTest do
   use AnkusaConsoleWeb.ConnCase, async: false
 
   import Phoenix.LiveViewTest
-  import AnkusaConsole.FleetCase, only: [admin: 4, admin: 5, fresh: 1, eventually: 2]
+
+  import AnkusaConsole.FleetCase,
+    only: [admin: 4, admin: 5, fresh: 1, eventually: 2, audit_settled: 0]
 
   alias AnkusaConsole.Fleet.Snapshot
 
@@ -80,6 +82,10 @@ defmodule AnkusaConsoleWeb.TenantsLiveTest do
     assert has_element?(view, ~s|[data-banner="changed"]|)
     refute has_element?(view, "#limit-#{base}-b")
 
+    # The nodes say the same change again from their audit trails, up to two
+    # seconds later, and so do the limits earlier tests put back. Reload once
+    # the page has heard all of it, so the banner it clears stays cleared.
+    audit_settled()
     view |> element("#limits-changed button", "Reload") |> render_click()
     loaded(view)
 
