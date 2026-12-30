@@ -79,3 +79,12 @@ All notable changes to the Ankusa console are documented here. It is the
   provably did not take it, a `409 policy_conflict` is repeated once, and a
   write that may have reached a node is never sent again behind the
   operator's back.
+- The shell every page lives in: a rail with the eight destinations (Overview,
+  Tenants, Routes, Sources, Dead letters, Replays, Quarantine, Activity), the
+  current one marked, collapsible to icons; at its foot the fleet's status dot
+  ("n of m nodes", live), the theme toggle and the operator with Sign out; the
+  newest five alerts as they happen; the light and dark themes of `DESIGN.md`,
+  following the system unless the operator chose one. Every page's address
+  exists (`/`, `/nodes/:id`, `/tenants`, `/tenants/:tenant`, `/routes`,
+  `/sources`, `/dlq`, `/replays`, `/quarantine`, `/activity`), most of them
+  as a placeholder until their page is built.

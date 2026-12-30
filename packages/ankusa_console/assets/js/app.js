@@ -1,22 +1,3 @@
-// If you want to use Phoenix channels, run `mix help phx.gen.channel`
-// to get started and then uncomment the line below.
-// import "./user_socket.js"
-
-// You can include dependencies in two ways.
-//
-// The simplest option is to put them in assets/vendor and
-// import them using relative paths:
-//
-//     import "../vendor/some-package.js"
-//
-// Alternatively, you can `npm install some-package --prefix assets` and import
-// them using a path starting with the package name:
-//
-//     import "some-package"
-//
-// If you have dependencies that try to import CSS, esbuild will generate a separate `app.css` file.
-// To load it, simply add a second `<link>` to your `root.html.heex` file.
-
 // Include phoenix_html to handle method=PUT/DELETE in forms and buttons.
 import "phoenix_html"
 // Establish Phoenix Socket and LiveView configuration.
@@ -24,16 +5,53 @@ import {Socket} from "phoenix"
 import {LiveSocket} from "phoenix_live_view"
 import {hooks as colocatedHooks} from "phoenix-colocated/ankusa_console"
 import topbar from "../vendor/topbar"
+import {railCollapsed, setRailCollapsed, setTheme, themeChoice} from "./prefs"
+
+// The three-state theme toggle (`Layouts.theme_toggle/1`): a click on one of
+// its `data-set-theme` buttons chooses it, and `aria-pressed` follows the
+// choice, from any tab.
+const Theme = {
+  mounted() {
+    this.sync = () => {
+      const choice = themeChoice()
+      for (const button of this.el.querySelectorAll("[data-set-theme]")) {
+        button.setAttribute("aria-pressed", String(button.dataset.setTheme === choice))
+      }
+    }
+    this.el.addEventListener("click", event => {
+      const button = event.target.closest("[data-set-theme]")
+      if (button && this.el.contains(button)) setTheme(button.dataset.setTheme)
+    })
+    window.addEventListener("ankusa:prefs", this.sync)
+    this.sync()
+  },
+  destroyed() {
+    window.removeEventListener("ankusa:prefs", this.sync)
+  },
+}
+
+// The rail's Collapse button: icons only, or labels too, kept across reloads.
+const Rail = {
+  mounted() {
+    this.sync = () => this.el.setAttribute("aria-expanded", String(!railCollapsed()))
+    this.el.addEventListener("click", () => setRailCollapsed(!railCollapsed()))
+    window.addEventListener("ankusa:prefs", this.sync)
+    this.sync()
+  },
+  destroyed() {
+    window.removeEventListener("ankusa:prefs", this.sync)
+  },
+}
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   params: {_csrf_token: csrfToken},
-  hooks: {...colocatedHooks},
+  hooks: {...colocatedHooks, Theme, Rail},
 })
 
-// Show progress bar on live navigation and form submits
-topbar.config({barColors: {0: "#29d"}, shadowColor: "rgba(0, 0, 0, .3)"})
+// The top progress bar, in the console's blue, only after 300 ms.
+topbar.config({barColors: {0: "#1a6fd8"}, shadowColor: "rgba(0, 0, 0, .3)"})
 window.addEventListener("phx:page-loading-start", _info => topbar.show(300))
 window.addEventListener("phx:page-loading-stop", _info => topbar.hide())
 
@@ -80,4 +98,3 @@ if (process.env.NODE_ENV === "development") {
     window.liveReloader = reloader
   })
 }
-

@@ -3,9 +3,10 @@ defmodule AnkusaConsoleWeb.Endpoint do
 
   # The session cookie holds only the session id, signed and encrypted; its
   # options are decided at boot (`AnkusaConsoleWeb.Plugs.Session`), so the
-  # socket reads them through a function.
+  # socket reads them through a function. Frames are compressed: a page's
+  # first render and its tables are mostly repeated markup.
   socket "/live", Phoenix.LiveView.Socket,
-    websocket: [connect_info: [session: {__MODULE__, :session_options, []}]],
+    websocket: [compress: true, connect_info: [session: {__MODULE__, :session_options, []}]],
     longpoll: [connect_info: [session: {__MODULE__, :session_options, []}]]
 
   @doc "The session options in force, for the LiveView socket."
