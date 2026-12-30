@@ -11,7 +11,9 @@ defmodule AnkusaConsole.Fleet do
   5 s), what it is and where its state lives (`:config`, every 60 s), its
   queue (`:queue`, every 5 s), its gauges, rates, series and busiest tenants
   (`:metrics`, every 15 s), its audit trail as activity, `"changed"` hints and
-  alerts (`:audit`, every 2 s), and what later probes add.
+  alerts (`:audit`, every 2 s), and its replay jobs (`:replays`, every 5 s
+  while one is live, else 30 s, kept beside the snapshot in
+  `:ankusa_console_replays`).
 
   From the snapshots it answers who a write goes to (`targets/1`,
   `AnkusaConsole.Fleet.Targets`). It reads every node at once
@@ -67,7 +69,7 @@ defmodule AnkusaConsole.Fleet do
 
   @doc """
   Ask these nodes' pollers to run one probe now (`:liveness`, `:config`,
-  `:queue`, `:metrics`, `:audit`, and the probes later bullets add). A probe starts no sooner than
+  `:queue`, `:metrics`, `:audit`, `:replays`). A probe starts no sooner than
   1 s after its previous run ended, and pokes received meanwhile cause one
   run. An id the fleet does not have, or a probe its poller does not run, is
   ignored.
