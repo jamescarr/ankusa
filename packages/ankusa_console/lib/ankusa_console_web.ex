@@ -73,11 +73,12 @@ defmodule AnkusaConsoleWeb do
     quote do
       # HTML escaping functionality
       import Phoenix.HTML
-      # Core UI components
+      # Core UI components, and the console's own (DESIGN.md)
       import AnkusaConsoleWeb.CoreComponents
+      import AnkusaConsoleWeb.UI
 
       # Common modules used in templates
-      alias AnkusaConsoleWeb.Layouts
+      alias AnkusaConsoleWeb.{Layouts, UI}
       alias Phoenix.LiveView.JS
 
       # Routes generation with the ~p sigil

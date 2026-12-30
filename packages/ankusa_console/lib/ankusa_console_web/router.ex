@@ -52,6 +52,12 @@ defmodule AnkusaConsoleWeb.Router do
       live "/replays", ReplaysLive
       live "/quarantine", QuarantineLive
       live "/activity", ActivityLive
+
+      # Every component of `AnkusaConsoleWeb.UI` in every state, in
+      # development (and under test) only.
+      if Application.compile_env(:ankusa_console, :dev_routes) do
+        live "/dev/gallery", GalleryLive
+      end
     end
   end
 end

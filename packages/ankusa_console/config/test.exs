@@ -14,6 +14,9 @@ config :ankusa_console, :env, %{
   "SECRET_KEY_BASE" => "3gnUEAYqQko4xspHOPoRxkpXPs6ZOqev+00YDpvt1bfTwKy1esPvCYtl8bfURkto"
 }
 
+# The development-only routes (`/dev/gallery`), so the suite can open them.
+config :ankusa_console, dev_routes: true
+
 # Print only warnings and errors during test
 config :logger, level: :warning
 

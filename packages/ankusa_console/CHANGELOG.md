@@ -88,3 +88,13 @@ All notable changes to the Ankusa console are documented here. It is the
   exists (`/`, `/nodes/:id`, `/tenants`, `/tenants/:tenant`, `/routes`,
   `/sources`, `/dlq`, `/replays`, `/quarantine`, `/activity`), most of them
   as a placeholder until their page is built.
+- The components every page is built from (`AnkusaConsoleWeb.UI`): statuses
+  in DESIGN.md's words, the page header, dense tables, filters, the detail
+  panel that slides over a list and closes on Esc, JSON with a copy button, a
+  diff of two values, sparklines and stats with their numbers, a value per
+  node, a write's result per node with Retry on the ones that failed, the
+  partial, changed, empty, error and loading states, the confirmation dialog
+  of a destructive action, keys, and ages that tick in the browser; a page
+  reads the fleet again at most once a second when it changed
+  (`AnkusaConsoleWeb.Refresh`); and, in development, every one of them in
+  every state at `/dev/gallery`.
