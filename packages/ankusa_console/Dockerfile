@@ -52,7 +52,8 @@ USER ankusa
 # RELEASE_DISTRIBUTION=none: a release otherwise starts Erlang distribution on
 # every interface, under a cookie baked into the image. Nothing here binds it
 # to loopback yet, so it stays off.
-ENV PHX_SERVER=true LANG=C.UTF-8 RELEASE_DISTRIBUTION=none
+# ANKUSA_CONSOLE_IP=0.0.0.0: a container is reached through its published port.
+ENV PHX_SERVER=true LANG=C.UTF-8 RELEASE_DISTRIBUTION=none ANKUSA_CONSOLE_IP=0.0.0.0
 
 EXPOSE 4005
 
