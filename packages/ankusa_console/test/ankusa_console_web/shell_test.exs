@@ -29,21 +29,6 @@ defmodule AnkusaConsoleWeb.ShellTest do
     {"/activity", "Activity", "activity"}
   ]
 
-  # The pages built so far; every other address is a placeholder until its
-  # bullet builds it.
-  @built [
-    "/",
-    "/nodes/a",
-    "/tenants",
-    "/tenants/acme",
-    "/routes",
-    "/sources",
-    "/dlq",
-    "/replays",
-    "/quarantine",
-    "/activity"
-  ]
-
   @rail ~w(overview tenants routes sources dlq replays quarantine activity)
   @labels [
     "Overview",
@@ -96,7 +81,6 @@ defmodule AnkusaConsoleWeb.ShellTest do
                path
 
         assert view |> element("header h1") |> render() =~ title, path
-        assert path in @built or has_element?(view, "main#main #placeholder"), path
         assert has_element?(shell(view), "#fleet-status"), path
         assert page_title(view) == "#{title} · Ankusa console", path
       end

@@ -65,7 +65,6 @@ defmodule AnkusaConsoleWeb.OverviewLiveTest do
     end
 
     assert html =~ "forgets the routes made through the API when it restarts"
-    assert document |> LazyHTML.query("#placeholder") |> Enum.empty?()
   end
 
   test "a node's tile follows its snapshot, and the strip leaves an unreachable node out",

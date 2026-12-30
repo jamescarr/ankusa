@@ -99,10 +99,9 @@ All notable changes to the Ankusa console are documented here. It is the
   current one marked, collapsible to icons; at its foot the fleet's status dot
   ("n of m nodes", live), the theme toggle and the operator with Sign out; the
   newest five alerts as they happen; the light and dark themes of `DESIGN.md`,
-  following the system unless the operator chose one. Every page's address
-  exists (`/`, `/nodes/:id`, `/tenants`, `/tenants/:tenant`, `/routes`,
-  `/sources`, `/dlq`, `/replays`, `/quarantine`, `/activity`), most of them
-  as a placeholder until their page is built.
+  following the system unless the operator chose one, on every page (`/`,
+  `/nodes/:id`, `/tenants`, `/tenants/:tenant`, `/routes`, `/sources`,
+  `/dlq`, `/replays`, `/quarantine`, `/activity`).
 - The components every page is built from (`AnkusaConsoleWeb.UI`): statuses
   in DESIGN.md's words, the page header, dense tables, filters, the detail
   panel that slides over a list and closes on Esc, JSON with a copy button, a
