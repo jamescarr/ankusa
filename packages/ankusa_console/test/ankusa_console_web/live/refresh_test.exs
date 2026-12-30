@@ -123,6 +123,15 @@ defmodule AnkusaConsoleWeb.RefreshTest do
     assert_receive {:loaded, {:ok, 2}}
   end
 
+  test "a list paged while a change waits for its timer does not reload", %{conn: conn} do
+    view = start(conn)
+
+    changed(view)
+    send(view.pid, {:hold, true})
+    refute_receive {:reading, _n, _task}, 1_500
+    assert has_element?(view, "#list-changed")
+  end
+
   test "a read that fails reaches the page as an exit, and the next change still reads",
        %{conn: conn} do
     view = start(conn)

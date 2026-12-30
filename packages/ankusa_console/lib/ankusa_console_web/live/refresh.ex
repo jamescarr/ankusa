@@ -137,6 +137,12 @@ defmodule AnkusaConsoleWeb.Refresh do
         state.timer != timer ->
           socket
 
+        # Paged after the change arrived: it no longer reloads itself.
+        state.held ->
+          socket
+          |> assign(:list_changed, state.dirty or socket.assigns.list_changed)
+          |> put_state(%{state | timer: nil, dirty: false})
+
         state.dirty and not state.reading ->
           socket |> put_state(%{state | timer: nil}) |> start_read()
 

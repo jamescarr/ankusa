@@ -591,8 +591,11 @@ defmodule AnkusaConsoleWeb.UI do
           }
         ]
   def diff_rows(before, after_value) do
-    old = leaves(before, "")
-    new = leaves(after_value, "")
+    old_leaves = leaves(before, "")
+    new_leaves = leaves(after_value, "")
+    # An empty object or list the other side fills is shown by its new keys.
+    old = drop_filled(old_leaves, new_leaves)
+    new = drop_filled(new_leaves, old_leaves)
     old_map = Map.new(old)
     new_map = Map.new(new)
 
@@ -609,6 +612,17 @@ defmodule AnkusaConsoleWeb.UI do
       end
     end
   end
+
+  defp drop_filled(leaves, other) do
+    Enum.reject(leaves, fn {path, value} ->
+      value in [%{}, []] and Enum.any?(other, fn {other_path, _} -> inside?(other_path, path) end)
+    end)
+  end
+
+  defp inside?(path, ""), do: path != ""
+
+  defp inside?(path, prefix),
+    do: String.starts_with?(path, prefix <> ".") or String.starts_with?(path, prefix <> "[")
 
   defp leaves(nil, ""), do: []
 

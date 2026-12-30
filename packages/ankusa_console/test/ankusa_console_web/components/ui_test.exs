@@ -311,6 +311,16 @@ defmodule AnkusaConsoleWeb.UITest do
       assert query(same, "tr[data-change=changed], tr[data-change=added]") |> Enum.empty?()
 
       assert [%{path: "rate", change: :added}] = UI.diff_rows(nil, %{"rate" => 1})
+      assert [%{path: "rate", change: :added}] = UI.diff_rows(%{}, %{"rate" => 1})
+
+      assert UI.diff_rows(%{"hooks" => [], "m" => %{}}, %{"hooks" => [1], "m" => %{}}) == [
+               %{path: "m", before: "{}", after: "{}", change: :same},
+               %{path: "hooks[0]", before: "—", after: "1", change: :added}
+             ]
+
+      assert UI.diff_rows(%{"ip" => ["a"]}, %{"ip" => []}) == [
+               %{path: "ip[0]", before: ~s|"a"|, after: "—", change: :removed}
+             ]
     end
   end
 
