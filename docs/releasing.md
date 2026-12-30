@@ -13,6 +13,7 @@ the files in it decide where it publishes:
 | `ankusa`, `ankusa_rabbitmq`, `ankusa_kafka`, `ankusa_nats`, `ankusa_redis`, `ankusa_gateway`, `ankusa_gateway_postgres`, `async_api_spex` | Hex (`mix.exs`) | `<pkg>-vX.Y.Z` | [`release.yml`](https://github.com/jamescarr/ankusa/blob/main/.github/workflows/release.yml) |
 | `ankusa_server` | Docker image `jamescarr/ankusa` (`Dockerfile`, `IMAGE`) | `ankusa_server-vX.Y.Z` | [`docker.yml`](https://github.com/jamescarr/ankusa/blob/main/.github/workflows/docker.yml) |
 | `ankusa_gateway_server` | Docker image `jamescarr/ankusa-gateway` (`Dockerfile`, `IMAGE`) | `ankusa_gateway_server-vX.Y.Z` | [`docker.yml`](https://github.com/jamescarr/ankusa/blob/main/.github/workflows/docker.yml) |
+| `ankusa_console` | Docker image `jamescarr/ankusa-console` (`Dockerfile`, `IMAGE`) | `ankusa_console-vX.Y.Z` | [`docker.yml`](https://github.com/jamescarr/ankusa/blob/main/.github/workflows/docker.yml) |
 | `sdk-typescript` | npm package `ankusa` (`package.json`) | `sdk-typescript-vX.Y.Z` | [`release-npm.yml`](https://github.com/jamescarr/ankusa/blob/main/.github/workflows/release-npm.yml) |
 | `sdk-python` | PyPI package `ankusa` (`pyproject.toml`) | `sdk-python-vX.Y.Z` | [`release-python.yml`](https://github.com/jamescarr/ankusa/blob/main/.github/workflows/release-python.yml) |
 | `sdk-rust` | crates.io crate `ankusa` (`Cargo.toml`) | `sdk-rust-vX.Y.Z` | [`release-crates.yml`](https://github.com/jamescarr/ankusa/blob/main/.github/workflows/release-crates.yml) |
@@ -25,8 +26,9 @@ the files in it decide where it publishes:
 
 A Docker package's image name is not written in the release tooling: its
 `IMAGE` file holds the Docker Hub repository (one line) — `jamescarr/ankusa`
-for `ankusa_server`, `jamescarr/ankusa-gateway` for `ankusa_gateway_server` —
-which `pkg_docker_image` in `.mise/lib/pkg.sh` reads, so `release:verify`,
+for `ankusa_server`, `jamescarr/ankusa-gateway` for `ankusa_gateway_server`,
+`jamescarr/ankusa-console` for `ankusa_console` — which `pkg_docker_image` in
+`.mise/lib/pkg.sh` reads, so `release:verify`,
 `docker:build`, `docker:smoke` and `docker.yml` all agree on it.
 
 The npm, PyPI, and crates.io packages are all named `ankusa`, the RubyGems gem
@@ -151,19 +153,26 @@ applies only to packages whose `mix.exs` depends on `ankusa`).
 
 ## The images
 
-Every push to `main` touching `packages/ankusa*/**`, `packages/async_api_spex/**`, `.dockerignore`, or the
-docker/ci workflows publishes both images — `jamescarr/ankusa:edge` and
-`jamescarr/ankusa-gateway:edge`, each with `:sha-<short>` — for
-`linux/amd64` and `linux/arm64`. Pull requests touching the same paths build and
-smoke-test both without pushing. `docker.yml`'s `build` and `merge` jobs run a
-matrix over the packages: one package on a release tag, both on a branch or a
-pull request; the image each job builds comes from that package's `IMAGE` file,
-never from a name in the workflow.
+A push to `main` touching `packages/ankusa*/**`, `packages/async_api_spex/**`,
+`packages/sdk-elixir/**`, `.dockerignore`, `scripts/ci/docker-packages.sh` or
+`docker.yml` publishes the images its diff can change — `jamescarr/ankusa:edge`,
+`jamescarr/ankusa-gateway:edge`, `jamescarr/ankusa-console:edge`, each with
+`:sha-<short>` — for `linux/amd64` and `linux/arm64`. Pull requests touching
+the same paths build and smoke-test the same images without pushing.
+`scripts/ci/docker-packages.sh` chooses them from the diff: the console's image
+for `packages/ankusa_console/**` and `packages/sdk-elixir/**`, the two node
+images for every other `packages/ankusa*/**` and `packages/async_api_spex/**`,
+and all three for `.dockerignore`, `docker.yml`, the script itself, or a diff
+that cannot be read. `docker.yml`'s `build` and `merge` jobs run a matrix over
+the packages: one package on a release tag, the chosen ones on a branch or a
+pull request; the image each job builds comes from that package's `IMAGE`
+file, never from a name in the workflow.
 
 The tag run builds both architectures natively, runs the package's
 `scripts/smoke.sh` against the built image (the same script as
 `mise run docker:smoke <pkg>`: `ankusa_server`'s for `jamescarr/ankusa`,
-`ankusa_gateway_server`'s for `jamescarr/ankusa-gateway`), and only
+`ankusa_gateway_server`'s for `jamescarr/ankusa-gateway`, `ankusa_console`'s
+for `jamescarr/ankusa-console`), and only
 then publishes `X.Y.Z`, `X.Y`, `latest` (plus `X` from 1.0 on). A prerelease
 version publishes its exact tag only, so nobody can pull `latest` and get an rc.
 The same job pushes the package's `README.md` as its Docker Hub
@@ -176,6 +185,7 @@ mise run docker:build                          # jamescarr/ankusa:dev
 mise run docker:build ankusa_gateway_server    # jamescarr/ankusa-gateway:dev
 mise run docker:smoke                          # build and smoke the server image
 mise run docker:smoke ankusa_gateway_server    # build and smoke the gateway image
+mise run docker:smoke ankusa_console           # build and smoke the console image
 ```
 
 Both take the package directory under `packages/` (default `ankusa_server`).
@@ -197,7 +207,7 @@ Nothing the image or its pipeline pulls is a moving name. `mise run lint:pins`
 (in `mise run check` and the CI `lint` job) fails any GitHub action not pinned
 to a 40-character commit SHA, the BuildKit and SBOM-scanner images `docker.yml`
 builds with, and any `FROM` or `# syntax=` in a
-`packages/*/Dockerfile` (the server image's and the gateway image's) not pinned
+`packages/*/Dockerfile` (the server, gateway and console images') not pinned
 by digest. The tag or version each pin came from is the trailing
 comment; bump the SHA and the comment together (the header of
 `.mise/tasks/lint/pins` has the commands).
@@ -220,8 +230,8 @@ the matrix:
 `mise run docker:smoke [pkg]` builds locally and prints `cosign verify:
 skipped` (a local build is unsigned); `SMOKE_COSIGN_IMAGE=jamescarr/ankusa:X.Y.Z
 mise run docker:smoke`, or `smoke.sh jamescarr/ankusa@sha256:…`, verifies a
-published one (needs `cosign`) — the gateway image takes the same two forms with
-its own name. How a consumer verifies is in each image's README
+published one (needs `cosign`) — the gateway and console images take the same
+two forms with their own names. How a consumer verifies is in each image's README
 ([`ankusa_server`](https://github.com/jamescarr/ankusa/blob/main/packages/ankusa_server/README.md#verify-an-image),
 [`ankusa_gateway_server`](https://github.com/jamescarr/ankusa/blob/main/packages/ankusa_gateway_server/README.md)).
 Each CI package job also uploads `mix hex.audit`'s report as the
