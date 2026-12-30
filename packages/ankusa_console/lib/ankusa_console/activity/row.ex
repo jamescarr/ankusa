@@ -46,9 +46,35 @@ defmodule AnkusaConsole.Activity.Row do
 
   @strings ~w(actor action tenant resource request_id result remote_ip before_hash after_hash)a
 
+  @typedoc "A row's key in the activity table."
+  @type key :: {integer(), String.t(), non_neg_integer()}
+
   @doc "The row's key in the activity table: time order across nodes."
-  @spec key(t()) :: {integer(), String.t(), non_neg_integer()}
+  @spec key(t()) :: key()
   def key(%__MODULE__{at_ms: at_ms, node_id: node_id, seq: seq}), do: {at_ms, node_id, seq}
+
+  @doc """
+  The row as the node wrote it: the fields of a `GET /v1/audit` entry, under
+  their names.
+  """
+  @spec to_json(t()) :: %{String.t() => term()}
+  def to_json(%__MODULE__{} = row) do
+    %{
+      "seq" => row.seq,
+      "at" => row.at,
+      "actor" => row.actor,
+      "remote_ip" => row.remote_ip,
+      "action" => row.action,
+      "tenant" => row.tenant,
+      "resource" => row.resource,
+      "before_hash" => row.before_hash,
+      "after_hash" => row.after_hash,
+      "request_id" => row.request_id,
+      "result" => row.result,
+      "revision" => row.revision,
+      "detail" => row.detail
+    }
+  end
 
   @doc """
   A row of `GET /v1/audit` from `node_id`, or `:error` when its `seq` is not a
