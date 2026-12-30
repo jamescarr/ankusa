@@ -1,12 +1,14 @@
-// The shell's browser side: the theme and the rail the operator chooses
-// (assets/js/prefs.js), applied before the page paints (theme.js) and changed
-// by the `Theme` and `Rail` hooks (app.js).
+// The shell's browser side: the theme, the rail and the single-letter keys the
+// operator chooses (assets/js/prefs.js), applied before the page paints
+// (theme.js) and changed by the `Theme`, `Rail` and `SingleKeys` hooks
+// (app.js).
 //
 // It runs the real files, unchanged, in one fresh `vm` realm per page load,
 // with a small browser of its own: one localStorage shared by every tab, the
-// system's colour scheme, and the toggle and the rail button as
-// `Layouts.theme_toggle/1` and `Layouts.app/1` render them. app.js's imports
-// from Phoenix, the colocated hooks and topbar are stubs; prefs.js is the real
+// system's colour scheme, and the toggle, the rail button and the keys switch
+// as `Layouts.theme_toggle/1`, `Layouts.app/1` and `Layouts.shortcuts/1`
+// render them. app.js's imports from Phoenix, the colocated hooks and topbar
+// are stubs; prefs.js is the real
 // file, loaded once for theme.js and once for app.js, because esbuild builds
 // them as two bundles.
 //
@@ -126,9 +128,10 @@ class Element extends Target {
 // --- the browser ------------------------------------------------------------
 
 class Browser {
-  constructor({dark = false, storageRefused = false} = {}) {
+  constructor({dark = false, storageRefused = false, platform = null} = {}) {
     this.dark = dark
     this.storageRefused = storageRefused
+    this.platform = platform
     this.storage = new Map()
     this.tabs = []
   }
@@ -210,6 +213,7 @@ class Tab {
       removeEventListener: window.removeEventListener.bind(window),
       dispatchEvent: window.dispatchEvent.bind(window),
     }
+    if (browser.platform) globals.navigator = {platform: browser.platform}
     const realm = vm.createContext(globals)
     realm.window = realm
     Object.defineProperty(realm, "localStorage", {
@@ -236,6 +240,8 @@ class Tab {
     this.railButton = html.append(
       new Element("button", {id: "rail-toggle", "aria-controls": "rail", "aria-expanded": "true"}),
     )
+    this.keysSwitch = html.append(new Element("input", {id: "single-keys", type: "checkbox"}))
+    this.keysSwitch.checked = true
 
     const app = {LiveSocket: null}
     await run("app.js", realm, app)
@@ -244,7 +250,14 @@ class Tab {
     assert.ok(app.LiveSocket.connected, "app.js connects its LiveSocket")
     this.mount(hooks.Theme, this.toggle)
     this.mount(hooks.Rail, this.railButton)
+    this.mount(hooks.SingleKeys, this.keysSwitch)
     return this
+  }
+
+  // The operator flips the keys switch.
+  setKeys(on) {
+    this.keysSwitch.checked = on
+    this.keysSwitch.dispatchEvent({type: "change", target: this.keysSwitch})
   }
 
   mount(hook, el) {
@@ -448,6 +461,44 @@ test("a choice made in one tab reaches the others", async () => {
   assert.equal(second.attr("data-theme"), "ankusa-light")
 })
 
+test("the single-letter keys, turned off, stay off across a reload and in every tab", async () => {
+  const browser = new Browser()
+  const first = await browser.open()
+  const second = await browser.open()
+
+  assert.equal(first.attr("data-keys"), "on")
+  assert.equal(first.keysSwitch.checked, true)
+
+  first.button("dark").click()
+  first.railButton.click()
+  first.setKeys(false)
+  assert.equal(first.attr("data-keys"), "off")
+  assert.equal(first.attr("data-theme"), "ankusa-dark", "the switch leaves the theme alone")
+  assert.equal(first.attr("data-rail"), "collapsed", "and the rail")
+  assert.equal(second.attr("data-keys"), "off")
+  assert.equal(second.keysSwitch.checked, false)
+
+  first.button("light").click()
+  first.railButton.click()
+  assert.equal(first.attr("data-keys"), "off", "a theme or rail change keeps the keys off")
+
+  await first.reload()
+  assert.equal(first.painted.keys, "off", "theme.js turns them off before the paint")
+  assert.equal(first.keysSwitch.checked, false)
+
+  second.setKeys(true)
+  assert.equal(first.attr("data-keys"), "on")
+  assert.equal(first.keysSwitch.checked, true)
+  await first.reload()
+  assert.equal(first.painted.keys, "on")
+})
+
+test("the platform names the palette's chord", async () => {
+  assert.equal((await new Browser({platform: "MacIntel"}).open()).painted.platform, "mac")
+  assert.equal((await new Browser({platform: "Win32"}).open()).painted.platform, "other")
+  assert.equal((await new Browser().open()).painted.platform, "other")
+})
+
 test("a browser that refuses storage keeps the choice for the page", async () => {
   const browser = new Browser({storageRefused: true})
   const tab = await browser.open()
@@ -460,8 +511,14 @@ test("a browser that refuses storage keeps the choice for the page", async () =>
   assert.equal(tab.attr("data-rail"), "collapsed")
   assert.equal(tab.railButton.getAttribute("aria-expanded"), "false")
   assert.equal(tab.attr("data-theme"), "ankusa-dark", "collapsing keeps the page's theme")
+  tab.setKeys(false)
+  assert.equal(tab.attr("data-keys"), "off")
+  tab.button("light").click()
+  assert.equal(tab.attr("data-keys"), "off", "a theme change keeps the page's keys")
+  assert.equal(tab.keysSwitch.checked, false)
 
   await tab.reload()
   assert.equal(tab.attr("data-theme-choice"), "system")
   assert.equal(tab.attr("data-rail"), "expanded")
+  assert.equal(tab.attr("data-keys"), "on")
 })
