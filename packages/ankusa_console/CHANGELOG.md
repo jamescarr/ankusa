@@ -157,3 +157,14 @@ All notable changes to the Ankusa console are documented here. It is the
   revision and last change; and a note when nodes keep routes in memory (they
   forget the ones made through the API on a restart) or have route management
   off. A tenant's Routes tab lists the routes that tenant owns.
+- Writing routes from the Routes page: New route (prefilled from a tenant or
+  source) and Edit open a form of the route's tenant, source, path, methods,
+  its own IP rules and metadata, checked before anything is sent and reviewed
+  key by key with where it will be written and, on nodes that keep routes in
+  memory, that they forget it on a restart; then it is written to every node
+  that holds routes (once through a shared store). A node's refusal is shown
+  beside the field it names, and a route that already captures the path is
+  named as a link. Each row and the panel have an enabled switch, Delete asks
+  first, and a drifted route is repaired by applying one node's definition to
+  all. Each node's answer stays in the route's panel, with Retry on the ones
+  that failed.
