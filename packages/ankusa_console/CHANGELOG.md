@@ -98,6 +98,13 @@ All notable changes to the Ankusa console are documented here. It is the
   reads the fleet again at most once a second when it changed
   (`AnkusaConsoleWeb.Refresh`); and, in development, every one of them in
   every state at `/dev/gallery`.
+- The overview at `/`: the fleet on one screen. A strip of numbers (nodes by
+  status, ingest and delivery per second, pending, dead letters, held hooks,
+  suspended tenants, open breakers), a tile per node with its status, failing
+  checks and their reasons, ingest, queue and the age of its last answer,
+  live, an unreachable node dimmed with its last numbers; how the fleet
+  shares limits, quota counts, routes, sources and lifecycle events; and the
+  eight newest changes.
 - A node's page (`/nodes/:id`): its readiness checks with each reason in
   words; its queue, dead-letter and quarantine numbers, its six series and its
   busiest tenants; and its config as the node redacts it, read with the
