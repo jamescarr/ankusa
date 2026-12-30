@@ -34,6 +34,10 @@ defmodule AnkusaConsoleWeb.ActivityLive do
   nothing here subscribes to is a warning: its later events wait behind every
   failed publish.
 
+  Another source's copy of an event adds that source to its row: the newest
+  50 events are read again 1 s after they arrive and every 5 s after that,
+  for 30 s.
+
   The address holds the tab (`?tab=events`), the filters (`node`, `action`, a
   prefix of the action, `tenant`, `actor`), the open row (`row`) and the open
   event (`event`).
@@ -54,6 +58,7 @@ defmodule AnkusaConsoleWeb.ActivityLive do
   @max_history 1_500
   @max_fresh 50
   @fresh_ms 1_000
+  @fresh_for_ms 30_000
   @sources_ms 5_000
 
   @route_id ~r/\A[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?\z/
@@ -131,7 +136,7 @@ defmodule AnkusaConsoleWeb.ActivityLive do
        sources: [],
        node_lines: [],
        instances: %{},
-       fresh: [],
+       fresh: %{},
        fresh_timer: nil,
        sources_timer: nil
      )
@@ -308,6 +313,43 @@ defmodule AnkusaConsoleWeb.ActivityLive do
 
   defp schedule_sources(socket), do: socket
 
+  # The newest events, by ring seq, with the sources the page shows for each.
+  defp keep_fresh(fresh, row) do
+    fresh = Map.put(fresh, row.seq, {Enum.sort(row.sources), row.received_at_ms})
+
+    if map_size(fresh) > @max_fresh,
+      do: Map.delete(fresh, fresh |> Map.keys() |> Enum.min()),
+      else: fresh
+  end
+
+  # Another source's copy of an event adds that source to its row, which the
+  # page reads again while the event is fresh; the sources' lines with it.
+  defp recheck(socket) do
+    now = System.system_time(:millisecond)
+
+    {socket, fresh} =
+      socket.assigns.fresh
+      |> Enum.sort()
+      |> Enum.reduce({socket, %{}}, fn {seq, {shown, at}}, {socket, fresh} ->
+        case now - at <= @fresh_for_ms && Events.get(seq) do
+          %{sources: sources} = row ->
+            sources = Enum.sort(sources)
+
+            socket =
+              if sources == shown, do: socket, else: stream_insert(socket, :events, row, at: 0)
+
+            {socket, Map.put(fresh, seq, {sources, at})}
+
+          _stale_or_gone ->
+            {socket, fresh}
+        end
+      end)
+
+    socket
+    |> assign(fresh: fresh, sources: Intake.sources(Config.get(), Events.sources()))
+    |> load_event_panel()
+  end
+
   defp schedule_fresh(%{assigns: %{fresh_timer: nil}} = socket),
     do: assign(socket, :fresh_timer, Process.send_after(self(), :fresh_tick, @fresh_ms))
 
@@ -339,45 +381,24 @@ defmodule AnkusaConsoleWeb.ActivityLive do
     {:noreply,
      socket
      |> stream_insert(:events, row, at: 0, limit: @max_rows)
-     |> update(:fresh, &Enum.take([row.seq | &1], @max_fresh))
+     |> update(:fresh, &keep_fresh(&1, row))
      |> schedule_fresh()}
   end
 
-  # A moment after an event arrived, its row is read again: another source's
-  # copy of it adds that source.
   def handle_info(:fresh_tick, socket) do
     socket = assign(socket, :fresh_timer, nil)
 
-    if socket.assigns.tab == "events" do
-      socket =
-        socket.assigns.fresh
-        |> Enum.reverse()
-        |> Enum.reduce(socket, fn seq, socket ->
-          case Events.get(seq) do
-            nil -> socket
-            row -> stream_insert(socket, :events, row, at: 0)
-          end
-        end)
-
-      {:noreply,
-       socket
-       |> assign(fresh: [], sources: Intake.sources(Config.get(), Events.sources()))
-       |> load_event_panel()}
-    else
-      {:noreply, assign(socket, :fresh, [])}
-    end
+    if socket.assigns.tab == "events",
+      do: {:noreply, recheck(socket)},
+      else: {:noreply, assign(socket, :fresh, %{})}
   end
 
   def handle_info(:sources_tick, socket) do
     socket = assign(socket, :sources_timer, nil)
 
     if socket.assigns.tab == "events",
-      do:
-        {:noreply,
-         socket
-         |> assign(:sources, Intake.sources(Config.get(), Events.sources()))
-         |> schedule_sources()},
-      else: {:noreply, socket}
+      do: {:noreply, socket |> recheck() |> schedule_sources()},
+      else: {:noreply, assign(socket, :fresh, %{})}
   end
 
   def handle_info({:fleet, :nodes}, socket) do

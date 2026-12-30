@@ -257,7 +257,9 @@ defmodule AnkusaConsoleWeb.ActivityLiveTest do
       actor = fresh("actor")
       base = System.system_time(:millisecond) - 86_400_000
       {long, long_log} = trail_node(for seq <- 1..250, do: {seq, base + seq * 1_000})
-      {short, _short_log} = trail_node(for seq <- 1..40, do: {seq, base + seq * 7_000})
+      # Both longer than a page, spaced differently: each press cuts one of
+      # them short, and the short node's newest rows wait a press.
+      {short, _short_log} = trail_node(for seq <- 1..140, do: {seq, base + seq * 7_000})
 
       {:ok, view, _html} = live(conn, ~p"/activity?#{[actor: actor]}")
       assert row_ids(view) == []
@@ -268,7 +270,7 @@ defmodule AnkusaConsoleWeb.ActivityLiveTest do
 
       expected =
         (for(seq <- 1..250, do: {base + seq * 1_000, long.id, seq}) ++
-           for(seq <- 1..40, do: {base + seq * 7_000, short.id, seq}))
+           for(seq <- 1..140, do: {base + seq * 7_000, short.id, seq}))
         |> Enum.sort(:desc)
         |> Enum.map(&Feed.dom_id({:row, &1, "route.update"}))
 
@@ -276,7 +278,7 @@ defmodule AnkusaConsoleWeb.ActivityLiveTest do
 
       queries = long_log.()
       assert Enum.all?(queries, &(&1["limit"] == "100" and &1["actor"] == actor))
-      assert Enum.map(queries, & &1["cursor"]) == [nil, "151", "51"]
+      assert Enum.map(queries, & &1["cursor"]) == [nil, nil, "151", "51"]
     end
 
     defp press_until_done(view) do
