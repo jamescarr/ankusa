@@ -57,6 +57,10 @@ defmodule AnkusaConsoleWeb.RoutesLive.DryRunComponent do
         {:ok, request} when map_size(prefill) == 3 ->
           {:ok, if(connected?(socket), do: run(socket, request), else: socket)}
 
+        # A request in the address that cannot be tested says why, by field.
+        {:error, errors} when map_size(prefill) == 3 ->
+          {:ok, assign(socket, :errors, errors)}
+
         _incomplete ->
           {:ok, socket}
       end
@@ -247,7 +251,21 @@ defmodule AnkusaConsoleWeb.RoutesLive.DryRunComponent do
               rows={result.rows}
               row_id={&"dry-run-node-#{&1.node_id}"}
             >
-              <:col :let={row} label="Node"><span class="font-mono">{row.node_id}</span></:col>
+              <:col :let={row} label="Node">
+                <span class="inline-flex items-center gap-2">
+                  <span class="font-mono">{row.node_id}</span>
+                  <span
+                    :if={row.node_id in differing(result.convergence)}
+                    data-differs
+                    class="inline-flex items-center gap-1 text-sm"
+                  >
+                    <.icon
+                      name="hero-exclamation-triangle-micro"
+                      class="size-4 shrink-0 text-warning"
+                    /> Differs
+                  </span>
+                </span>
+              </:col>
               <:col :let={row} label="Decision"><.decision answer={row.answer} /></:col>
               <:col :let={row} label="Why"><.reason answer={row.answer} /></:col>
               <:col :let={row} label="Route">
@@ -359,6 +377,14 @@ defmodule AnkusaConsoleWeb.RoutesLive.DryRunComponent do
     <span class="text-base-content/70">—</span>
     """
   end
+
+  # The nodes whose answer is not the one most nodes gave, when they differ.
+  defp differing(%{status: :drifted, values: values}) do
+    majority = Enum.max_by(values, &length(&1.nodes))
+    values |> Enum.reject(&(&1 == majority)) |> Enum.flat_map(& &1.nodes)
+  end
+
+  defp differing(_convergence), do: []
 
   defp reason_words("matched"), do: "A route admits it"
   defp reason_words("no_route"), do: "No enabled route has this path"

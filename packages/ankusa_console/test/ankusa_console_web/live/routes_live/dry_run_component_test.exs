@@ -156,5 +156,15 @@ defmodule AnkusaConsoleWeb.RoutesLive.DryRunComponentTest do
     assert has_element?(view, "#dry-run-differ", "would not treat this request alike")
     assert has_element?(view, "#dry-run-node-a [data-reason=matched]")
     assert has_element?(view, "#dry-run-node-b [data-reason=no_route]", "No enabled route")
+    assert has_element?(view, "#dry-run-node-b [data-differs]", "Differs")
+  end
+
+  test "an address whose request cannot be tested says why and asks nothing", %{conn: conn} do
+    {:ok, view, _html} =
+      live(conn, ~p"/routes?#{[tab: "test", path: "/webhooks/x", method: "POST", ip: "nope"]}")
+
+    assert has_element?(view, "#dry-run-form", "Must be an IPv4 or IPv6 address.")
+    refute has_element?(view, "#dry-run-loading")
+    refute has_element?(view, "#dry-run-results")
   end
 end

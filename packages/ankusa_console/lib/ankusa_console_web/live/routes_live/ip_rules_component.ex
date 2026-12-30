@@ -99,7 +99,11 @@ defmodule AnkusaConsoleWeb.RoutesLive.IpRulesComponent do
 
   def handle_event("remove", %{"index" => index}, socket) do
     %{draft: draft} = socket.assigns
-    {:noreply, edit(socket, %{draft | "rules" => List.delete_at(draft["rules"], int(index))})}
+    index = int(index)
+
+    if index in 0..(length(draft["rules"]) - 1)//1,
+      do: {:noreply, edit(socket, %{draft | "rules" => List.delete_at(draft["rules"], index)})},
+      else: {:noreply, socket}
   end
 
   def handle_event("move", %{"index" => index, "by" => by}, socket) do
@@ -161,7 +165,7 @@ defmodule AnkusaConsoleWeb.RoutesLive.IpRulesComponent do
     assign(socket, draft: draft, touched: true, errors: errors)
   end
 
-  defp move(rules, index, by) do
+  defp move(rules, index, by) when is_integer(index) and is_integer(by) do
     to = index + by
 
     if index in 0..(length(rules) - 1)//1 and to in 0..(length(rules) - 1)//1 do
@@ -172,14 +176,18 @@ defmodule AnkusaConsoleWeb.RoutesLive.IpRulesComponent do
     end
   end
 
+  defp move(rules, _index, _by), do: rules
+
   defp int(value) when is_integer(value), do: value
 
   defp int(value) when is_binary(value) do
     case Integer.parse(value) do
       {n, ""} -> n
-      _other -> -1
+      _other -> nil
     end
   end
+
+  defp int(_value), do: nil
 
   # One write at a time, in a task: the page stays live while the nodes answer.
   defp start_write(%{assigns: %{writing: nil}} = socket, rules, only) do
