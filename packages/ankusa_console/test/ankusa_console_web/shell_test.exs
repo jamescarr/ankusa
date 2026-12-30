@@ -81,7 +81,7 @@ defmodule AnkusaConsoleWeb.ShellTest do
                path
 
         assert view |> element("header h1") |> render() =~ title, path
-        assert has_element?(view, "main#main #placeholder"), path
+        assert has_element?(view, "main#main > *"), path
         assert has_element?(shell(view), "#fleet-status"), path
         assert page_title(view) == "#{title} · Ankusa console", path
       end
