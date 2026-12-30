@@ -65,7 +65,8 @@ defmodule AnkusaConsole.Fleet.Poller do
     liveness: AnkusaConsole.Fleet.Probe.Liveness,
     config: AnkusaConsole.Fleet.Probe.Config,
     queue: AnkusaConsole.Fleet.Probe.Queue,
-    metrics: AnkusaConsole.Fleet.Probe.Metrics
+    metrics: AnkusaConsole.Fleet.Probe.Metrics,
+    audit: AnkusaConsole.Fleet.Probe.Audit
   ]
 
   @registry AnkusaConsole.Fleet.Pollers
