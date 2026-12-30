@@ -48,4 +48,5 @@ library in your own application starts at [`elixir.md`](elixir.md).
 | --- | --- |
 | `jamescarr/ankusa` | [Docker Hub](https://hub.docker.com/r/jamescarr/ankusa): core and every adapter, configured in YAML ([`configuration.md`](configuration.md)) |
 | `jamescarr/ankusa-gateway` | [Docker Hub](https://hub.docker.com/r/jamescarr/ankusa-gateway): the claim-check gateway on its own ([`claim-check.md`](claim-check.md)) |
+| `jamescarr/ankusa-console` | [Docker Hub](https://hub.docker.com/r/jamescarr/ankusa-console): the web console that operates a fleet over the nodes' APIs and lifecycle events ([`console.md`](console.md)) |
 | Helm chart | [`deploy/helm/ankusa`](https://github.com/jamescarr/ankusa/tree/main/deploy/helm/ankusa) ([`deployment.md`](deployment.md#kubernetes-the-helm-chart)) |

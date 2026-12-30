@@ -74,6 +74,11 @@ packages/
                               the YAML machinery both images share. Not on Hex.
   ankusa_server               the jamescarr/ankusa Docker image: core + every
                               adapter, configured by YAML. Not on Hex.
+  ankusa_console              the jamescarr/ankusa-console Docker image: a
+                              Phoenix LiveView console for a fleet, an HTTP
+                              client of the nodes and a subscriber of their
+                              lifecycle events (gnat, brod, redix). Path-dep
+                              on sdk-elixir only, never on core. Not on Hex.
   async_api_spex              generic AsyncAPI 3.0 library: document structs,
                               `use AsyncApiSpex.Schema`/`Message`/`Channel`/`Spec`
                               (decorate an app's own structs and publishers), a
@@ -238,6 +243,17 @@ benefit: every role's code uses the same dependencies core already pulls in
 (the store included). One
 release, many roles, config decides what boots. See
 [`deployment.md`](deployment.md).
+
+The console image carries all three broker clients for the same reason
+`ankusa_server` carries every adapter: it is a bundle, not a library. Which
+brokers it reads lifecycle events from is decided when it starts
+(`ANKUSA_CONSOLE_EVENTS`), and a client it is not told to use is never
+started. A package per broker exists so that a Hex user's `mix deps.get`
+compiles only the client they chose; nobody runs `mix deps.get` against an
+image, so three console images would buy a build matrix and nothing else. The
+console depends on `sdk-elixir` and never on core, so a core change does not
+rebuild it and it cannot reach into a node except through its APIs
+([the console](https://github.com/jamescarr/ankusa/blob/main/docs/console.md)).
 
 ## Adding a new adapter package
 
