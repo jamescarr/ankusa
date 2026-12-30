@@ -375,7 +375,8 @@ defmodule AnkusaConsole.Fleet.Poller do
   end
 
   # A 401 sends the other probes to the slow retry; the node coming back, or
-  # the 401 clearing, runs them at once.
+  # the 401 clearing, runs them at once, and the probe whose answer cleared it
+  # goes back to its own interval.
   defp rearm(state, name, {was_paused, was_down}) do
     others = Enum.reject(state.order, &(&1 == :liveness))
 
@@ -384,7 +385,8 @@ defmodule AnkusaConsole.Fleet.Poller do
         Enum.reduce(others, state, &arm_tick(&2, &1, state.retry_ms))
 
       (was_paused or was_down) and not paused?(state) and not down?(state) ->
-        Enum.reduce(others -- [name], state, &arm_tick(&2, &1, 0))
+        state = Enum.reduce(others -- [name], state, &arm_tick(&2, &1, 0))
+        if name in others, do: arm_tick(state, name, next_delay(state, name)), else: state
 
       true ->
         state

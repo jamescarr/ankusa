@@ -48,7 +48,7 @@ defmodule AnkusaConsole.Changed do
     now = System.monotonic_time(:millisecond)
 
     key =
-      if key == :all or room?(table) do
+      if key == :all or room?(table) or :ets.member(table, {kind, key}) do
         key
       else
         if claim(table, :sweep, now), do: sweep(table, now)
