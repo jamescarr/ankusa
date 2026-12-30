@@ -84,4 +84,6 @@ ten attempts a minute are allowed from one address. With
 `ANKUSA_CONSOLE_ALLOW_INSECURE=true`) there is no sign-in and the service
 token does everything.
 
-The checks it must pass: `mise run check:package ankusa_console`.
+The checks it must pass: `mise run check:package ankusa_console`. Its suite
+also runs the shell's browser script (`test/js/shell_test.mjs`: the theme and
+the rail) under Node, which `mise install` provides.
