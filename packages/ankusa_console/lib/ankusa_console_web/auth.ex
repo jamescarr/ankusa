@@ -71,7 +71,7 @@ defmodule AnkusaConsoleWeb.Auth do
   """
   @spec sign_in(Plug.Conn.t(), Credential.t()) :: Plug.Conn.t()
   def sign_in(conn, %Credential{} = credential) do
-    Sessions.delete(get_session(conn, @session_key))
+    end_session(conn)
     id = Sessions.create(credential)
 
     conn
