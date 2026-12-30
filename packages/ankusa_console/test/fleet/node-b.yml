@@ -1,0 +1,146 @@
+# Node b of the console's test fleet (docker-compose.yml). node-a.yml is the
+# same file except for `routes.seed` (drift-demo there) and `lifecycle.sinks`
+# (NATS and Kafka instead of Redis). Every key, at its default:
+# packages/ankusa_server/config-examples/reference.yml
+
+node:
+  data_dir: /var/lib/ankusa
+
+# POST /webhooks/<tenant>/<source>: a hook for tenant T to the source `orders`
+# is POST /webhooks/T/orders on the ingest port.
+http:
+  routing: tenant_path
+
+# The four tokens the console's tests and drill use. Literals, because this
+# fleet exists only on a developer's machine and in CI, behind loopback ports.
+admin:
+  enabled: true
+  port: 4002
+  ip: 0.0.0.0
+  auth: &auth
+    mode: token
+    tokens:
+      # The console's pollers: every read, for every tenant.
+      - id: console-svc
+        token: console-service-token
+        scopes: &read_scopes
+          - metrics:read
+          - config:read
+          - sources:read
+          - dlq:read
+          - replays:read
+          - quarantine:read
+          - rate_limits:read
+          - routes:read
+          - claims:read
+          - audit:read
+          - "tenant:*"
+      # An operator who may do everything.
+      - id: alice
+        token: alice-operator-token
+        scopes:
+          - metrics:read
+          - config:read
+          - config:write
+          - sources:read
+          - sources:write
+          - dlq:read
+          - dlq:write
+          - replays:read
+          - replays:write
+          - quarantine:read
+          - quarantine:write
+          - rate_limits:read
+          - rate_limits:write
+          - tenants:write
+          - routes:read
+          - routes:write
+          - claims:read
+          - audit:read
+          - "tenant:*"
+      # An operator who may only read.
+      - id: bob
+        token: bob-readonly-token
+        scopes: *read_scopes
+      # A token limited to one tenant, which the console refuses to sign in.
+      - id: acme-only
+        token: acme-tenant-token
+        scopes: [rate_limits:read, "tenant:acme"]
+
+routes:
+  enabled: true
+  max_routes: 1000
+  admin:
+    port: 4003
+    ip: 0.0.0.0
+    auth: *auth
+  # The fleet's routes live in each node's memory and come back from here on
+  # every boot: the drill restarts nodes, and a route made through the API
+  # would be gone. With routes enabled a hook is admitted only through an
+  # enabled route, and is 404 otherwise.
+  seed:
+    - id: orders
+      path: "/webhooks/:tenant/orders"
+      source_id: orders
+    - id: dead
+      path: "/webhooks/:tenant/dead"
+      source_id: dead
+    - id: acme-billing
+      tenant_id: acme
+      source_id: acme.billing
+      path: /webhooks/acme/acme.billing
+      enabled: false
+
+# API-managed sources, kept in this node's store (per node).
+source_store:
+  type: persistent
+
+# Per node: no `scope` and no `overrides` key.
+rate_limits:
+  default: {rate: 50, burst: 100}
+
+# Without a retention the storage role reports `archive: failing` in /ready and
+# the console would read the node as degraded.
+archive:
+  retention_days: 7
+
+# Load-bearing: this is also the lifecycle outbox's retry policy. Node b's
+# Redis sink has no subscriber whenever no console listens there, and each of
+# its events is then two failed publishes about 100 ms apart and a drop. Never
+# raise max_attempts or remove this block: under the default the first such
+# event would hold node b's outbox for 24 hours.
+dispatch:
+  retry:
+    base_ms: 100
+    max_ms: 200
+    max_attempts: 2
+
+# Config-file sources: the sources API never lists them.
+sources:
+  orders:
+    verify: {type: none}
+    trust_url_tenant: true
+    sinks: [{type: log}]
+  # The same as orders, and no seed route admits it: a case that makes its own
+  # route can tell that the route is what let the hook in.
+  plain:
+    verify: {type: none}
+    trust_url_tenant: true
+    sinks: [{type: log}]
+  # https, so the sink loads; the egress policy refuses the loopback address at
+  # delivery, a permanent failure, so every hook is dead-lettered at once.
+  dead:
+    verify: {type: none}
+    trust_url_tenant: true
+    sinks:
+      - type: http
+        url: "https://127.0.0.1:9/"
+        allow_unsigned: true
+
+# Nothing subscribes to this channel unless a console with the `redis` event
+# source runs; see `dispatch.retry` above for what that costs.
+lifecycle:
+  sinks:
+    - type: redis
+      url: "redis://redis:6379"
+      channel: console.lifecycle
