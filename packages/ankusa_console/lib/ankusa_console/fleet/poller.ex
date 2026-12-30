@@ -66,7 +66,8 @@ defmodule AnkusaConsole.Fleet.Poller do
     config: AnkusaConsole.Fleet.Probe.Config,
     queue: AnkusaConsole.Fleet.Probe.Queue,
     metrics: AnkusaConsole.Fleet.Probe.Metrics,
-    audit: AnkusaConsole.Fleet.Probe.Audit
+    audit: AnkusaConsole.Fleet.Probe.Audit,
+    replays: AnkusaConsole.Fleet.Probe.Replays
   ]
 
   @registry AnkusaConsole.Fleet.Pollers
@@ -107,8 +108,8 @@ defmodule AnkusaConsole.Fleet.Poller do
   end
 
   @doc """
-  Stop the poller of a node and delete its snapshot. Options: `:registry`,
-  `:supervisor`, `:tables`.
+  Stop the poller of a node and delete its snapshot and its replay jobs.
+  Options: `:registry`, `:supervisor`, `:tables`, `:replays` (the jobs' table).
   """
   @spec stop(String.t(), keyword()) :: :ok
   def stop(node_id, opts \\ []) do
@@ -118,6 +119,7 @@ defmodule AnkusaConsole.Fleet.Poller do
         do: DynamicSupervisor.terminate_child(supervisor, pid)
 
     Snapshot.delete(node_id, Keyword.get(opts, :tables, Snapshot.tables()))
+    Probe.Replays.delete(node_id, Keyword.get(opts, :replays, Probe.Replays.table()))
     :ok
   end
 
