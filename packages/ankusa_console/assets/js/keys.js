@@ -6,9 +6,11 @@
 /** How long after `g` its second letter still counts, in milliseconds. */
 export const CHORD_MS = 1500
 
-const TYPED = new Set(["button", "submit", "reset", "checkbox", "radio", "range", "color", "file"])
+// Inputs where neither letters nor the arrows mean anything to the control
+// (a radio group and a range take the arrows).
+const TYPED = new Set(["button", "submit", "reset", "checkbox", "color", "file"])
 
-/** Whether typing in `el` is text, where the single-letter keys must do nothing. */
+/** Whether keys typed in `el` are the control's, where the page's keys must do nothing. */
 export function isField(el) {
   if (!el || !el.tagName) return false
   if (el.isContentEditable) return true

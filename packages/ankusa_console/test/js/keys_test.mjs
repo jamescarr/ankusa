@@ -86,6 +86,8 @@ test("a text field is one where typing is text", () => {
   assert.equal(isField(el("TEXTAREA")), true)
   assert.equal(isField(el("SELECT")), true)
   assert.equal(isField(el("DIV", {}, {isContentEditable: true})), true)
+  assert.equal(isField(el("INPUT", {type: "radio"})), true, "a radio group takes the arrows")
+  assert.equal(isField(el("INPUT", {type: "range"})), true, "and so does a range")
   assert.equal(isField(el("INPUT", {type: "checkbox"})), false)
   assert.equal(isField(el("INPUT", {type: "submit"})), false)
   assert.equal(isField(el("BUTTON")), false)

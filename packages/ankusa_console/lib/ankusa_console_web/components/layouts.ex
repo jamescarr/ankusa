@@ -397,7 +397,7 @@ defmodule AnkusaConsoleWeb.Layouts do
               data-palette-text={"node " <> String.downcase(id)}
               class={option_class()}
             >
-              <.icon name="hero-server-micro" class="size-[18px] shrink-0" />
+              <.icon name="hero-server" class="size-[18px] shrink-0" />
               <span class="flex-1 truncate">Node <span class="font-mono">{id}</span></span>
             </.link>
           </div>
@@ -414,7 +414,7 @@ defmodule AnkusaConsoleWeb.Layouts do
               data-palette-action="theme"
               class={option_class()}
             >
-              <.icon name="hero-swatch-micro" class="size-[18px] shrink-0" />
+              <.icon name="hero-swatch" class="size-[18px] shrink-0" />
               <span class="flex-1 truncate">Toggle theme</span>
             </button>
             <button
@@ -427,7 +427,7 @@ defmodule AnkusaConsoleWeb.Layouts do
               data-palette-action="rail"
               class={option_class()}
             >
-              <.icon name="hero-chevron-double-left-micro" class="size-[18px] shrink-0" />
+              <.icon name="hero-chevron-double-left" class="size-[18px] shrink-0" />
               <span class="flex-1 truncate">
                 <span class="[[data-rail=collapsed]_&]:hidden">Collapse rail</span>
                 <span class="hidden [[data-rail=collapsed]_&]:inline">Expand rail</span>
@@ -443,7 +443,7 @@ defmodule AnkusaConsoleWeb.Layouts do
               data-palette-action="shortcuts"
               class={option_class()}
             >
-              <.icon name="hero-command-line-micro" class="size-[18px] shrink-0" />
+              <.icon name="hero-command-line" class="size-[18px] shrink-0" />
               <span class="flex-1 truncate">Keyboard shortcuts</span>
               <kbd class="kbd kbd-sm" aria-hidden="true">?</kbd>
             </button>
@@ -458,7 +458,7 @@ defmodule AnkusaConsoleWeb.Layouts do
               data-palette-text="sign out"
               class={option_class()}
             >
-              <.icon name="hero-arrow-right-start-on-rectangle-micro" class="size-[18px] shrink-0" />
+              <.icon name="hero-arrow-right-start-on-rectangle" class="size-[18px] shrink-0" />
               <span class="flex-1 truncate">Sign out</span>
             </.link>
           </div>
@@ -470,10 +470,9 @@ defmodule AnkusaConsoleWeb.Layouts do
             <button
               :for={
                 {param, label, base, placeholder, icon} <- [
-                  {"tenant", "Go to tenant", "/tenants/", "A tenant id, then Enter",
-                   "hero-user-micro"},
+                  {"tenant", "Go to tenant", "/tenants/", "A tenant id, then Enter", "hero-user"},
                   {"route", "Go to route", "/routes?route=", "A route id, then Enter",
-                   "hero-arrows-right-left-micro"}
+                   "hero-arrows-right-left"}
                 ]
               }
               type="button"
@@ -492,11 +491,18 @@ defmodule AnkusaConsoleWeb.Layouts do
               <span class="flex-1 truncate" data-palette-shown>{label}…</span>
             </button>
           </div>
-
-          <p id="command-palette-empty" hidden class="px-3 py-6 text-center text-base-content/70">
-            Nothing matches. Type a tenant or route id to open it.
-          </p>
         </div>
+
+        <%!-- Outside the listbox, which holds only options and their groups. --%>
+        <p
+          id="command-palette-empty"
+          role="status"
+          aria-live="polite"
+          hidden
+          class="px-3 py-6 text-center text-base-content/70"
+        >
+          Nothing matches. Type a tenant or route id to open it.
+        </p>
 
         <div class="flex items-center gap-4 border-t border-base-300 bg-base-200 px-4 py-2 text-xs text-base-content/70">
           <span class="flex items-center gap-1">
@@ -529,20 +535,32 @@ defmodule AnkusaConsoleWeb.Layouts do
           this.input.addEventListener("input", () => this.refresh())
           this.input.addEventListener("keydown", event => this.inputKey(event))
           this.el.addEventListener("click", event => this.click(event))
-          this.el.addEventListener("pointermove", event => {
-            const option = event.target.closest("[role=option]")
-            if (option && option.id !== this.activeId) this.activate(option.id, false)
-          })
+          // The pointer chooses an option only when it moves: a palette that
+          // opens, or a list that shrinks, under a resting pointer keeps the
+          // option the keys chose. Its position is followed on the whole page.
+          this.onPointer = event => {
+            const at = `${event.screenX},${event.screenY}`
+            if (at === this.pointerAt) return
+            this.pointerAt = at
+            const option = this.el.open && event.target.closest && event.target.closest("[role=option]")
+            if (option && this.el.contains(option) && option.id !== this.activeId) {
+              this.activate(option.id, false)
+            }
+          }
+          window.addEventListener("pointermove", this.onPointer)
           this.refresh()
         },
 
         updated() {
-          // A patch of the shell puts the options back as rendered.
+          // A patch of the shell puts the options, the mode's chip and the
+          // placeholder back as rendered.
+          this.setMode(this.mode)
           this.refresh()
         },
 
         destroyed() {
           window.removeEventListener("keydown", this.onKey)
+          window.removeEventListener("pointermove", this.onPointer)
         },
 
         options() {
