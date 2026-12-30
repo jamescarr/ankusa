@@ -58,7 +58,9 @@ defmodule AnkusaConsole.Dev.StubNode do
       {:DOWN, ^monitor, :process, ^pid, reason} ->
         raise "the stub node did not start: #{inspect(reason)}"
     after
-      5_000 -> raise "the stub node did not start within 5 s"
+      5_000 ->
+        Process.exit(pid, :kill)
+        raise "the stub node did not start within 5 s"
     end
   end
 
@@ -144,6 +146,8 @@ defmodule AnkusaConsole.Dev.StubNode do
 
     defp respond(%Conn{state: :unset} = conn, _original),
       do: Conn.send_resp(conn, conn.status || 200, conn.resp_body || "")
+
+    defp respond(%Conn{state: :set} = conn, _original), do: Conn.send_resp(conn)
 
     defp respond(%Conn{} = conn, _original), do: conn
 

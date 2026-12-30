@@ -26,6 +26,11 @@ defmodule AnkusaConsole.FleetCase do
 
   A test that changes fleet-wide state (the IP rules) is tagged `:global`,
   runs with `async: false`, and puts it back.
+
+  The suite runs `dev/seed.exs` (`AnkusaConsole.FleetTest`), so the fleet may
+  hold the seed's objects at any point of a run: the tenants `acme`, `globex`,
+  `initech` and `umbrella`, `acme`'s sources, the dead letters and the held
+  hooks. A test never changes or counts those; it makes its own with `fresh/1`.
   """
 
   use ExUnit.CaseTemplate

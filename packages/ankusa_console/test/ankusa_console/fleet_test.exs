@@ -183,6 +183,7 @@ defmodule AnkusaConsole.FleetTest do
             "/json" -> {409, %{error: "policy_conflict", body: conn.assigns.body}}
             "/text" -> {503, [{"retry-after", "2"}], "busy"}
             "/conn" -> Plug.Conn.put_status(conn, 204)
+            "/set" -> Plug.Conn.resp(conn, 201, "set")
             "/sent" -> Plug.Conn.send_resp(conn, 202, "sent")
           end
         end)
@@ -196,6 +197,8 @@ defmodule AnkusaConsole.FleetTest do
       assert Req.Response.get_header(text, "retry-after") == ["2"]
 
       assert Req.get!(url <> "/conn", retry: false).status == 204
+      set = Req.get!(url <> "/set", retry: false)
+      assert {set.status, set.body} == {201, "set"}
       assert Req.get!(url <> "/sent", retry: false).body == "sent"
     end
 
