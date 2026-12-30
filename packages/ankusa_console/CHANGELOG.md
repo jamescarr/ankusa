@@ -6,6 +6,11 @@ All notable changes to the Ankusa console are documented here. It is the
 
 ## [Unreleased]
 
+### Fixed
+
+- A link, button or checkbox inside a list row that opens (a click, or Enter
+  or Space on it) does only its own thing; it no longer opens the row too.
+
 ### Added
 
 - The package: a Phoenix LiveView app on port 4005 that answers `GET /health`
