@@ -72,3 +72,10 @@ All notable changes to the Ankusa console are documented here. It is the
   resumed, near or over its quota or with a full hold share, one alert
   (`AnkusaConsole.Alerts`); a node whose trail was replaced or restored is
   read again from its newest rows.
+- A write spread over the fleet (`AnkusaConsole.Fleet.Write.run/4`): once per
+  node or shared store, all at once, under the operator's token and one
+  request id every node's audit trail records, with what each node answered;
+  a write moves to another node of a shared store only when the first
+  provably did not take it, a `409 policy_conflict` is repeated once, and a
+  write that may have reached a node is never sent again behind the
+  operator's back.
