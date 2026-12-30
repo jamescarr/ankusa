@@ -20,6 +20,11 @@ defmodule AnkusaConsole.Events.Source do
   `{:disconnected, :overloaded}`, drops them, and subscribes again 5 s later:
   the audit trail still brings every change, two seconds later.
 
+  The callbacks run in this process, so a module gives every blocking call
+  (a connect, a metadata read) a timeout of its own. A reason reported as
+  `{:disconnected, reason}` keeps its atoms only (`{:exit, :econnrefused}`):
+  a client's exit reason may carry the options it was started with.
+
   A module `use`s this one with its source's name:
 
       use AnkusaConsole.Events.Source, source: :nats
@@ -255,7 +260,17 @@ defmodule AnkusaConsole.Events.Source do
     :ok
   end
 
+  defp report(state, {:disconnected, reason}),
+    do: Events.status(state.source, {:disconnected, safe(reason)}, state.intake)
+
   defp report(state, status), do: Events.status(state.source, status, state.intake)
+
+  # A reason as the status keeps it: its atoms only. A client's exit reason
+  # may hold the arguments of the call that failed, credentials included.
+  defp safe(reason) when is_atom(reason), do: reason
+  defp safe({tag, inner}) when is_atom(tag), do: {tag, safe(inner)}
+  defp safe(%{__exception__: true, reason: inner}), do: safe(inner)
+  defp safe(_other), do: :unreadable
 
   # A callback's answer, or how it failed: its reason is not kept, since it
   # may carry the config it was given.

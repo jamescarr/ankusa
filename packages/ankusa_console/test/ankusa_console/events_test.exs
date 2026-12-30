@@ -278,6 +278,12 @@ defmodule AnkusaConsole.EventsTest do
       other = event("io.ankusa.route.created", "r", %{"instance" => "elsewhere"})
       assert Events.ingest(:nats, lifecycle(other), intake) == :accepted
       assert_receive {:poked, ["n1", "n2", "n3"]}
+
+      # No instance is no match, not the nodes whose facts are unknown.
+      nameless = event("io.ankusa.tenant.resumed", "acme", %{"instance" => nil})
+      assert Events.ingest(:nats, lifecycle(nameless), intake) == :accepted
+      assert_receive {:poked, ["n1", "n2", "n3"]}
+      assert_receive {:alert, %{type: "io.ankusa.tenant.resumed", node_id: nil}}
     end
   end
 

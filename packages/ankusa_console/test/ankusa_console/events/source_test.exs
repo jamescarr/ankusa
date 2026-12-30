@@ -179,7 +179,8 @@ defmodule AnkusaConsole.Events.SourceTest do
     test = self()
 
     connect = fn config ->
-      client = spawn_link(fn -> receive(do: (:die -> exit(:gone))) end)
+      # Its exit reason holds a secret, as a crashed client's arguments may.
+      client = spawn_link(fn -> receive(do: (:die -> exit({:gone, config.secret}))) end)
       send(test, {:client, client})
       {:ok, %{test: config.test, client: client}}
     end
@@ -192,7 +193,7 @@ defmodule AnkusaConsole.Events.SourceTest do
 
     send(client, :die)
     assert_receive :disconnect_called
-    eventually(fn -> status(tables) == {:disconnected, {:exit, :gone}} end)
+    eventually(fn -> status(tables) == {:disconnected, {:exit, {:gone, :unreadable}}} end)
     assert_receive {:client, second}, 1_000
     assert second != client
     assert Process.alive?(pid)

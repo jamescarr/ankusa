@@ -262,8 +262,8 @@ defmodule AnkusaConsole.Events do
       claimed(intake, source, message)
     else
       # A bag keeps one copy of an identical object: the same source twice is
-      # one source.
-      :ets.insert(ids, {id, source})
+      # one source. An id evicted meanwhile is not brought back.
+      if :ets.member(ids, id), do: :ets.insert(ids, {id, source})
       last(intake, source, id)
       count(intake, source, :duplicate)
     end
@@ -315,7 +315,9 @@ defmodule AnkusaConsole.Events do
         do: Changed.broadcast(kind, key, intake.changed)
 
     nodes = intake.instances.()
-    publishers = for {id, instance} <- nodes, instance == event.instance, do: id
+    # A node whose facts are not known yet has no instance: it publishes
+    # nothing as far as the console knows.
+    publishers = for {id, instance} <- nodes, instance != nil, instance == event.instance, do: id
 
     if row.mark == nil and event.type in Alerts.types() do
       node_id =
