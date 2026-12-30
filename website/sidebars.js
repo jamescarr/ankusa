@@ -36,6 +36,7 @@ module.exports = {
         doc('storage', 'Storage'),
         doc('claim-check', 'Claim check'),
         doc('multi-tenancy', 'Multi-tenancy'),
+        doc('console', 'Console'),
         doc('integrations', 'Integrations'),
         doc('asyncapi', 'AsyncAPI'),
         doc('elixir', 'Elixir library'),

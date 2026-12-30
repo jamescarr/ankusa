@@ -16,6 +16,7 @@ If you want to run it first, start with [quickstart.md](quickstart.md).
 | [storage.md](storage.md) | Where does a hook live — the node store, the archive, backup, and restore? |
 | [claim-check.md](claim-check.md) | How do large payloads reach queue workers without giving them storage credentials, and how does the gateway decide who may read them (authentication, rules, external PDPs, grants and share links, permission tables)? |
 | [multi-tenancy.md](multi-tenancy.md) | How do I serve many customers from one instance, and isolate or erase one? |
+| [console.md](console.md) | How do I run the web console in front of a fleet, which tokens does it need, and how do its writes and its view of changes reach every node? |
 | [integrations.md](integrations.md) | How do I hand deliveries to Oban, Celery, or a queue consumer, and verify signatures? |
 | [asyncapi.md](asyncapi.md) | What AsyncAPI document and lifecycle events does an instance serve? |
 | [elixir.md](elixir.md) | How do I embed Ankusa in an Elixir application? |

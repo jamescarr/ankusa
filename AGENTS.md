@@ -20,6 +20,7 @@ guarantees: [`docs/architecture.md`](docs/architecture.md).
 | `conformance/` | Language-neutral SDK vectors (`features.json`, `cases/*.json`; `cases/producer.json` is generated from core's encoder by `mix ankusa.conformance.gen`, never edited) and the checker (`check.mjs`) every `packages/sdk-*` must pass; `mise run check:conformance`. |
 | `packages/ankusa_server` | The `jamescarr/ankusa` Docker image: core + every adapter, driven entirely by YAML (its `config.ex` loads through the machinery `ankusa_gateway_server` holds). Path-depends on `ankusa_gateway_server`; not published to Hex. |
 | `packages/ankusa_gateway_server` | The `jamescarr/ankusa-gateway` Docker image, and the YAML machinery both images share: `AnkusaGatewayServer.{Document,Schema,Sections,GatewaySection}` (the document pipeline — locate, migrate, `${…}`, env overrides — the typed accessors, the sections both images read, the `gateway:` parser), plus `Secrets` + `SecretProvider.{Vault,AwsSecretsManager}`, `ConfigError`, `LogFormatter`, `Tracing` and `GcpToken`. Its own `Config`/`CLI`/`Application` boot a core instance with no role and `Ankusa.Gateway` beside it, from `/etc/ankusa/gateway.yml`. Not published to Hex. |
+| `packages/ankusa_console` | The `jamescarr/ankusa-console` Docker image: a Phoenix LiveView admin UI for a fleet, an HTTP client of the nodes' operator and route-management APIs plus a subscriber of their lifecycle events (NATS, Kafka, Redis); no database, one replica. Depends on no Ankusa package but `ankusa_sdk` (path `../sdk-elixir`). `DESIGN.md` binds its UI; its own `docker-compose.yml` is two real nodes and three brokers; `dev/drill.exs` runs one self-asserting case per feature against them. Guide: [`console.md`](docs/console.md). Not published to Hex. |
 | `packages/sdk-typescript`, `sdk-python`, `sdk-rust`, `sdk-ruby`, `sdk-go`, `sdk-php`, `sdk-elixir`, `sdk-java`, `sdk-clojure` | Published client SDKs (npm `ankusa`, PyPI `ankusa`, crates.io `ankusa`, RubyGems `ankusa-sdk`, Go module `github.com/jamescarr/ankusa/packages/sdk-go`, Packagist `jamescarr/ankusa`, Hex `ankusa_sdk`, Maven Central `io.github.jamescarr:ankusa-sdk`, Clojars `io.github.jamescarr/ankusa-clj`) for writing worker consumers. |
 | `examples/*` | Runnable Docker-composed demos, one per delivery transport; see [`examples/README.md`](examples/README.md). |
 | `deploy/helm/ankusa` | The production Helm chart: StatefulSet (`wal.type: disk \| dual`) or Deployment (`none`), restricted pod spec, probes, PDB, HPA, NetworkPolicy, and the claim-check gateway (the gateway image, `claimCheck.image`, with its own `gateway.yml` ConfigMap). Guide: [`deployment.md`](docs/deployment.md#kubernetes-the-helm-chart). `ci/*-values.yaml` is what `check:examples` renders. |
@@ -64,13 +65,14 @@ Why the package split (and when a new adapter earns its own package):
 | [`storage.md`](docs/storage.md) | the node's store and the object stores |
 | [`claim-check.md`](docs/claim-check.md) | large payloads to queue workers, and the gateway that serves them: running it, authentication, the authorizers (rules, external PDPs, grants and share links, `table`), the objects API |
 | [`multi-tenancy.md`](docs/multi-tenancy.md) | catch URLs per customer |
+| [`console.md`](docs/console.md) | the web console in front of a fleet: running the image, its tokens and scopes, how a write reaches every node, how changes arrive |
 | [`integrations.md`](docs/integrations.md) | Oban, Celery, queues |
 | [`asyncapi.md`](docs/asyncapi.md) | the AsyncAPI document an instance serves, and lifecycle events (endpoint/route created, updated, deleted) |
 | [`elixir.md`](docs/elixir.md) | embed the library in your own app |
 | [`testing.md`](docs/testing.md) | running the suites, local infra, what each one covers |
 | [`packaging.md`](docs/packaging.md) | why adapters are separate packages, and how to add one |
 | [`critical-review.md`](docs/critical-review.md) | the 2026-10 end-to-end review: findings by root cause, and which are fixed |
-| [`releasing.md`](docs/releasing.md) | releasing any package: Hex (core, adapters, the gateway library, and the Elixir SDK), the two images, npm, PyPI, crates.io, RubyGems, Go, Packagist, Maven Central, or Clojars |
+| [`releasing.md`](docs/releasing.md) | releasing any package: Hex (core, adapters, the gateway library, and the Elixir SDK), the three images, npm, PyPI, crates.io, RubyGems, Go, Packagist, Maven Central, or Clojars |
 | [`adr/`](docs/adr/README.md) | the design records ground rule 14 requires before a change to the ack path, the store key layout, a wire format, the isolation model or the durability mode |
 | [`runbooks/`](docs/runbooks/README.md) | an alert fired: what to look at and what to do |
 
@@ -102,7 +104,7 @@ one; CI runs the same tasks this table does.
 | `mise run deps` | refresh every `mix.lock` after adding/removing a core dependency |
 | `mise run new:adapter <name>` | scaffold `packages/ankusa_<name>/` |
 | `mise run status` | every package's version, last tag, published or not |
-| `mise run docker:build [pkg]` | build one image, tagged `:dev` (default `ankusa_server`; `ankusa_gateway_server` builds `jamescarr/ankusa-gateway`). The Docker Hub name comes from the package's `IMAGE` file |
+| `mise run docker:build [pkg]` | build one image, tagged `:dev` (default `ankusa_server`; `ankusa_gateway_server` builds `jamescarr/ankusa-gateway`, `ankusa_console` `jamescarr/ankusa-console`). The Docker Hub name comes from the package's `IMAGE` file |
 | `mise run docker:smoke [pkg]` | build that image and run `packages/<pkg>/scripts/smoke.sh` against it (`SMOKE_COSIGN_IMAGE=<published image>` also runs `cosign verify` on it); default `ankusa_server` |
 | `mise run bench` | core's in-process ingest → dispatch bench (`N`, `CONCURRENCY`, `BODY_BYTES`, `SINK_LATENCY_MS` pass through) |
 | `mise run bench:gate` | the perf regression gate: bench matrix (512 B / 10 KB), median of 3, vs. `packages/ankusa/bench/baseline.json`; p99 > 1.2× or ingest/s < 0.8× fails ([`testing.md`](docs/testing.md#perf-gate-mise-run-benchgate)) |

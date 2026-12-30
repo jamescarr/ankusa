@@ -182,6 +182,13 @@ limits and dispatch fairness are per tenant, routes and source definitions can
 be shared through Redis, and a tenant can be erased. [`docs/multi-tenancy.md`](docs/multi-tenancy.md)
 has the URL schemes and the isolation rules.
 
+The console (`jamescarr/ankusa-console`) is a web UI in front of a fleet: every
+node's health, queue and rates on one screen, and tenants' limits and
+suspensions, routes, sources, dead letters, replays and the quarantine pen,
+read and changed on every node at once under the operator's own token. It
+reaches the nodes only through their APIs and lifecycle events, and holds no
+database. [`docs/console.md`](docs/console.md) runs it.
+
 Observability is `/metrics` (Prometheus). Gauges cover the store, queue depth,
 oldest due age, quarantine bytes, disk free, and open dispatch breakers —
 enough to alert on a backlog before a provider sees a `503`. There is no
@@ -248,6 +255,7 @@ Read them as a site: <https://jamescarr.github.io/ankusa/>.
 - [Delivery, retries, and dead letters](docs/delivery.md)
 - [Storage and backup](docs/storage.md)
 - [Multi-tenancy](docs/multi-tenancy.md)
+- [The console](docs/console.md)
 - [Claim check](docs/claim-check.md)
 - [Integrations: Oban, Celery, queues](docs/integrations.md)
 

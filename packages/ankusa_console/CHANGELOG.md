@@ -278,3 +278,9 @@ All notable changes to the Ankusa console are documented here. It is the
   and an Events tab with the lifecycle events as they arrive, each source's
   state, where each node publishes, and a warning for a node that publishes to
   a Redis channel nothing here subscribes to.
+- `docs/console.md`, the console's page on the documentation site: what it is
+  and is not, running the image with every environment variable, the tokens
+  and scopes it needs, how a write reaches every node, routes on the default
+  store, how changes arrive and what each event broker costs, what it cannot
+  know, and every page with a screenshot. The drill's `docs_env` case fails
+  when the page's variable table and `AnkusaConsole.Config` differ.

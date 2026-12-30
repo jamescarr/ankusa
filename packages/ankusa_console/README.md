@@ -3,8 +3,27 @@
 The Ankusa console: a Phoenix LiveView app for administering an Ankusa fleet.
 It reaches the nodes only through what every node already serves, the
 operator API, the route-management API and the lifecycle events the fleet
-publishes, and holds no database. The plan it is built from is
+publishes, and holds no database. Running it in front of a fleet, the tokens
+it needs, how a write reaches every node and how changes arrive are in
+[`docs/console.md`](https://github.com/jamescarr/ankusa/blob/main/docs/console.md);
+[`examples/console`](https://github.com/jamescarr/ankusa/tree/main/examples/console)
+runs the image in front of two nodes. How it looks and behaves is
+[`DESIGN.md`](DESIGN.md). The plan it is built from is
 [`ANKUSA_CONSOLE_PLAN.md`](https://github.com/jamescarr/ankusa/blob/main/ANKUSA_CONSOLE_PLAN.md).
+
+## What is in it
+
+| Page | Address |
+| --- | --- |
+| Overview: every node, the fleet's numbers, how it shares state | `/` |
+| A node: its checks, queue, rates and config | `/nodes/<id>` |
+| Tenants, and one tenant's usage, limit, suspension, routes, sources and activity | `/tenants`, `/tenants/<id>` |
+| Routes, the IP rules and the dry run | `/routes` |
+| Sources | `/sources` |
+| Dead letters | `/dlq` |
+| Replays | `/replays` |
+| Quarantine | `/quarantine` |
+| Activity: changes and lifecycle events | `/activity` |
 
 ## Run it from the checkout
 
@@ -64,7 +83,9 @@ docker run --rm -p 4005:4005 -e SECRET_KEY_BASE="$(mix phx.gen.secret)" \
 
 The environment is checked when the console starts; a bad one prints one
 `config error:` line and exits 78. The variables most deployments set (every
-one is in `AnkusaConsole.Config`):
+one is in `AnkusaConsole.Config`, and in the table of
+[`docs/console.md`](https://github.com/jamescarr/ankusa/blob/main/docs/console.md#environment),
+which the drill's `docs_env` case holds to it):
 
 | Variable | |
 | --- | --- |
