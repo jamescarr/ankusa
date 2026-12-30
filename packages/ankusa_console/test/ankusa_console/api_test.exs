@@ -198,11 +198,14 @@ defmodule AnkusaConsole.ApiTest do
       node = :silent |> stub_node() |> node_ref()
 
       holders =
-        for _ <- 1..50, do: Task.async(fn -> get(node, timeout_ms: 4_000) end)
+        for _ <- 1..50, do: Task.async(fn -> get(node, timeout_ms: 15_000) end)
 
       # A connection is made while it is checked out: once 50 are open to the
-      # stub, every one of the pool's is held.
-      eventually(fn -> connections_to(node.port) >= 50 end, 2_000)
+      # stub, every one of the pool's is held. Opening them is the setup, not
+      # what is timed (a loaded CI runner took over 2 s), so it may take up to
+      # 5 s; the holders wait long past that and the 2 s limit, and are
+      # stopped once the request has been refused.
+      eventually(fn -> connections_to(node.port) >= 50 end, 5_000)
       started = System.monotonic_time(:millisecond)
 
       assert {:error, %Error{kind: :unreachable, reason: :pool_timeout} = error} =
@@ -210,7 +213,7 @@ defmodule AnkusaConsole.ApiTest do
 
       assert System.monotonic_time(:millisecond) - started < 3_000
       assert Error.not_sent?(error)
-      Task.await_many(holders, 6_000)
+      Enum.each(holders, &Task.shutdown(&1, :brutal_kill))
     end
 
     test "an https node goes through the TLS pool" do
