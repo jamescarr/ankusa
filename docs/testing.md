@@ -37,14 +37,17 @@ gate.
 | `docs/**`, any `*.md`, `marketing/**`, `static/**` | none of the package jobs; `lint` is the guard, and the summary says "docs-only" |
 | `deploy/monitoring/**` | none of the package jobs; `check:monitoring` is one of `lint`'s steps |
 | `packages/ankusa/**` | the Mix group except the three gateway packages — `ankusa (static)`, `ankusa (tests, 1/4)` … `(tests, 4/4)`, `ankusa (coverage)`, the five adapters, `ankusa_server`, `async_api_spex`, `sdk-elixir` — plus `core integration`, `sdk conformance`, both crash drills and `examples`. Every adapter package and `ankusa_server` path-depend on `ankusa`, so a core change is not finished until they pass, and the producer vectors `sdk conformance` regenerates are core's encoder's output. `ankusa_gateway`, `ankusa_gateway_postgres` and `ankusa_gateway_server` do not depend on core (ADR 0006), so a core change cannot reach them |
+| `packages/ankusa/priv/openapi/**` | what `packages/ankusa/**` runs except the crash drills (the files are core's, outside its `lib/`), plus `ankusa_console`, whose client is tested against `admin.v1.yaml` |
 | `packages/async_api_spex/**` | the whole Mix group (`ankusa`'s `Ankusa.AsyncApi` and every project that pins it by path) and `examples` |
 | `packages/ankusa_gateway/**` | the whole Mix group: `ankusa_gateway`, `ankusa_gateway_postgres` (it implements the gateway's table source behaviour), `ankusa_gateway_server`, and `ankusa` with everything that depends on it (core takes the gateway as its optional dependency for claim checks and the object stores); `core integration` (the gateway's emulator suite runs there), both crash drills (its `lib/` is in the drill rule), and `examples` for the two example apps that path-depend on it |
 | `packages/ankusa_gateway/{lib,bench}/**`, `.mise/tasks/bench/gateway` | `bench-gateway` (`mise run bench:gateway`: the gateway's own budgets, [below](#the-gateways-budgets-mise-run-benchgateway)) |
 | `packages/ankusa_gateway_server/**` | `ankusa_gateway_server` and `ankusa_server` (it path-depends on it); both crash drills when the diff touches its `lib/` or `mix.exs` |
 | `packages/ankusa_gateway_postgres/**` | `ankusa_gateway_postgres` (its compose Postgres), plus `ankusa_gateway_server` and `ankusa_server` (both bundle it) |
+| `packages/sdk-elixir/**` | `sdk-elixir` and `ankusa_console`, which path-depends on it |
 | `packages/sdk-*` | that SDK alone; its `check:package` runs its own `conformance_test`, so the shared `sdk conformance` job is only for `conformance/**` and the producer vectors core generates |
 | an adapter (`packages/ankusa_kafka`, `…_nats`, `…_rabbitmq`, `…_redis`) | that package, both crash drills (they ack through the image), and `examples` for the two an example path-depends on |
 | `packages/ankusa_server/**` | `ankusa_server` and both crash drills |
+| `packages/ankusa_console/**` | `ankusa_console` alone: no crash drill, no `examples`, and no `Docker image` run. The console is an HTTP client of the nodes that path-depends only on `sdk-elixir`, so it is the one Mix package a core or gateway change does not run |
 | `conformance/**` | `sdk conformance` |
 | `examples/**`, `deploy/helm/**` | `examples` |
 | `tools/**` | `tools` and `examples` |
@@ -84,13 +87,14 @@ reaches only the jobs that list it.
 
 `check:package` runs these on every Mix package (sobelow only on the packages
 that serve HTTP: `ankusa`, `ankusa_gateway`, `ankusa_gateway_server`,
-`ankusa_server`) between `mix compile --warnings-as-errors` and the tests:
+`ankusa_server`, `ankusa_console`) between `mix compile --warnings-as-errors`
+and the tests:
 
 | Gate | What fails it | Config |
 | --- | --- | --- |
 | `mix credo --strict` | any issue | [`.credo.exs`](https://github.com/jamescarr/ankusa/blob/main/.credo.exs): the default checks, except `Design.AliasUsage` is off and the nesting and cyclomatic-complexity ceilings sit at the worst function that exists today (5 and 20) |
 | `mix dialyzer` | any warning (a wrong `@spec`, an unreachable clause, a call that can never succeed) | PLTs live in `_build/plts`; CI caches `_build` keyed on the toolchain pins and `mix.lock`, so a PLT rebuilds only when one changes |
-| `mix sobelow --exit --skip` | any finding in `ankusa` core, `ankusa_gateway`, `ankusa_gateway_server` or `ankusa_server` | a deliberate finding is marked in the code with `# sobelow_skip ["<Check>"]` and a line saying why it is safe; `--skip` is what makes sobelow read those marks |
+| `mix sobelow --exit --skip` | any finding in `ankusa` core, `ankusa_gateway`, `ankusa_gateway_server`, `ankusa_server` or `ankusa_console` | a deliberate finding is marked in the code with `# sobelow_skip ["<Check>"]` and a line saying why it is safe; `--skip` is what makes sobelow read those marks. `ankusa_console` also passes `--ignore Config.HTTPS`: Phoenix's `force_ssl` is a compile-time setting, and the console redirects to https itself, at run time, when `ANKUSA_CONSOLE_URL` is https |
 | `mix test --cover` | line coverage under the package's `test_coverage` threshold | `85` for `ankusa` core (shared test helpers excluded), `80` for every other package, in each `mix.exs`. Core's suite runs as four shards, each of which only exports its share, so the floor is enforced on the **merged** report in the `ankusa (coverage)` job (`mix test.coverage`, same threshold and `ignore_modules`); every other package runs one process in its own job |
 
 The test run prints its ExUnit seed; in CI `check:package` also appends it to the
