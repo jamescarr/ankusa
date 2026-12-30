@@ -4,15 +4,26 @@
 //   * data-theme: the daisyUI theme in force, `ankusa-light` or `ankusa-dark`
 //     (the operator's choice, or the system's when they chose System);
 //   * data-theme-choice: `system`, `light` or `dark`;
-//   * data-rail: `collapsed` or `expanded`.
+//   * data-rail: `collapsed` or `expanded`;
+//   * data-keys: `on` or `off`, whether the single-letter keys (g, /, j, k, ?)
+//     do anything (DESIGN.md, "Keys");
+//   * data-platform: `mac` or `other`, which names the palette's chord ⌘ K or
+//     Ctrl K.
 //
 // theme.js applies them before the page paints; app.js changes them. Each
 // change fires `ankusa:prefs` on window.
 
 const THEME_KEY = "ankusa:theme"
 const RAIL_KEY = "ankusa:rail"
+const KEYS_KEY = "ankusa:keys"
 const THEMES = {light: "ankusa-light", dark: "ankusa-dark"}
 const darkScheme = window.matchMedia("(prefers-color-scheme: dark)")
+const navigator = window.navigator || {}
+const platform = /mac|iphone|ipad/i.test(
+  (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "",
+)
+  ? "mac"
+  : "other"
 
 // A browser that refuses storage (a private window, a policy) still gets the
 // choice for this page: it is kept on <html>, which is where it is read.
@@ -43,37 +54,60 @@ export const themeChoice = () =>
 export const railCollapsed = () =>
   (document.documentElement.dataset.rail || read(RAIL_KEY)) === "collapsed"
 
+/** Whether the single-letter keys are on (they are unless the operator turned them off). */
+export const singleKeys = () => (document.documentElement.dataset.keys || read(KEYS_KEY)) !== "off"
+
+// The choices this page holds, for a change of one of them that keeps the others.
+const current = () => {
+  const root = document.documentElement
+  return {theme: themeChoice(), rail: root.dataset.rail, keys: root.dataset.keys}
+}
+
 /** Puts the stored choices (or the ones given) on <html>. */
-export function apply({theme = validTheme(read(THEME_KEY)), rail = read(RAIL_KEY)} = {}) {
+export function apply({
+  theme = validTheme(read(THEME_KEY)),
+  rail = read(RAIL_KEY),
+  keys = read(KEYS_KEY),
+} = {}) {
   const root = document.documentElement
   const resolved = theme === "system" ? (darkScheme.matches ? "dark" : "light") : theme
 
   root.dataset.theme = THEMES[resolved]
   root.dataset.themeChoice = theme
   root.dataset.rail = rail === "collapsed" ? "collapsed" : "expanded"
-  window.dispatchEvent(new CustomEvent("ankusa:prefs", {detail: {theme, rail: root.dataset.rail}}))
+  root.dataset.keys = keys === "off" ? "off" : "on"
+  root.dataset.platform = platform
+  window.dispatchEvent(
+    new CustomEvent("ankusa:prefs", {
+      detail: {theme, rail: root.dataset.rail, keys: root.dataset.keys},
+    }),
+  )
 }
 
 /** Chooses `system`, `light` or `dark`, for this tab and the next. */
 export function setTheme(choice) {
   const theme = validTheme(choice)
   write(THEME_KEY, theme === "system" ? null : theme)
-  apply({theme, rail: document.documentElement.dataset.rail})
+  apply({...current(), theme})
 }
 
 /** Collapses the rail to icons, or expands it, for this tab and the next. */
 export function setRailCollapsed(collapsed) {
   write(RAIL_KEY, collapsed ? "collapsed" : null)
-  apply({theme: themeChoice(), rail: collapsed ? "collapsed" : "expanded"})
+  apply({...current(), rail: collapsed ? "collapsed" : "expanded"})
+}
+
+/** Turns the single-letter keys on or off, for this tab and the next. */
+export function setSingleKeys(on) {
+  write(KEYS_KEY, on ? null : "off")
+  apply({...current(), keys: on ? "on" : "off"})
 }
 
 /** Follows the system's scheme under System, and a choice made in another tab. */
 export function watch() {
-  darkScheme.addEventListener("change", () =>
-    apply({theme: themeChoice(), rail: document.documentElement.dataset.rail}),
-  )
+  darkScheme.addEventListener("change", () => apply(current()))
 
   window.addEventListener("storage", event => {
-    if (event.key === THEME_KEY || event.key === RAIL_KEY || event.key === null) apply()
+    if ([THEME_KEY, RAIL_KEY, KEYS_KEY, null].includes(event.key)) apply()
   })
 }

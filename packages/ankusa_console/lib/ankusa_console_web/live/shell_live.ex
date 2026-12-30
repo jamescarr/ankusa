@@ -9,7 +9,10 @@ defmodule AnkusaConsoleWeb.ShellLive do
     * the theme toggle;
     * the operator, as the token's fingerprint, and Sign out;
     * the alerts (`"alerts"`), the newest five, each dismissible and linking to
-      its subject.
+      its subject;
+    * the command palette and the list of keys (`Layouts.command_palette/1`,
+      `Layouts.shortcuts/1`), whose hook owns the keys of every page; the
+      palette's nodes are read again when the fleet's membership changes.
 
   It reads the operator from the session itself: a nested LiveView does not
   run the `live_session`'s `on_mount`. With no operator it shows nothing and
@@ -34,12 +37,15 @@ defmodule AnkusaConsoleWeb.ShellLive do
     {:ok,
      socket
      |> assign(operator: operator, alerts: [])
-     |> assign_fleet(), layout: false}
+     |> assign_fleet()
+     |> assign_nodes(), layout: false}
   end
 
   @impl true
   def handle_info({:fleet, :node, _id}, socket), do: {:noreply, assign_fleet(socket)}
-  def handle_info({:fleet, :nodes}, socket), do: {:noreply, assign_fleet(socket)}
+
+  def handle_info({:fleet, :nodes}, socket),
+    do: {:noreply, socket |> assign_fleet() |> assign_nodes()}
 
   def handle_info({:alert, alert}, socket) do
     shown = shown(alert)
@@ -83,6 +89,10 @@ defmodule AnkusaConsoleWeb.ShellLive do
 
   defp assign_fleet(%{assigns: %{operator: nil}} = socket), do: assign(socket, :fleet, nil)
   defp assign_fleet(socket), do: assign(socket, :fleet, fleet_summary(Fleet.statuses()))
+
+  # The palette's nodes: the ids of `Fleet.nodes/0` (at most 50, one ETS read).
+  defp assign_nodes(%{assigns: %{operator: nil}} = socket), do: assign(socket, :nodes, [])
+  defp assign_nodes(socket), do: assign(socket, :nodes, Enum.map(Fleet.nodes(), & &1.id))
 
   # What an alert shows: its sentence, the level of its icon, and the page of
   # its subject when it names one the console can open.
@@ -215,6 +225,13 @@ defmodule AnkusaConsoleWeb.ShellLive do
         </button>
       </div>
     </div>
+
+    <Layouts.command_palette
+      :if={@operator}
+      nodes={@nodes}
+      sign_out={@operator.kind == :operator}
+    />
+    <Layouts.shortcuts :if={@operator} />
     """
   end
 
