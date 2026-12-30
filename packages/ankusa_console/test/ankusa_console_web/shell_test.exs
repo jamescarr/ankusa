@@ -31,7 +31,7 @@ defmodule AnkusaConsoleWeb.ShellTest do
 
   # The pages built so far; every other address is a placeholder until its
   # bullet builds it.
-  @built ["/", "/nodes/a", "/tenants", "/tenants/acme", "/routes"]
+  @built ["/", "/nodes/a", "/tenants", "/tenants/acme", "/routes", "/dlq"]
 
   @rail ~w(overview tenants routes sources dlq replays quarantine activity)
   @labels [
