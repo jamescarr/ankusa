@@ -101,7 +101,8 @@ defmodule AnkusaConsole.Fleet do
 
   A node whose status is `:unreachable` is not asked: its result is
   `{:error, %Api.Error{kind: :unreachable}}` at once, and the liveness probe
-  alone decides when it is back. A node whose task did not end within
+  alone decides when it is back (a node with no status yet is asked). A node
+  whose task did not end within
   `:timeout_ms` (#{@read_deadline_ms}, a read's deadline) and 1 s more is shut
   down and has the same error; one whose task crashed has
   `{:error, %Api.Error{kind: :unexpected}}`.
@@ -142,7 +143,9 @@ defmodule AnkusaConsole.Fleet do
   Several nodes' pages of one list, in one key order. Every node's page was
   asked from the same cursor; `results` is `[{node_id, {:ok, page} | {:error,
   error}}]`, a page being `%{entries: entries, next_cursor: key | nil}` whose
-  cursor is its last key when more follow, and `key_fun` gives an entry's key.
+  cursor is its last key when more follow, and `key_fun` gives an entry's key:
+  the binary the node uses as its cursor, so the console's order (binary
+  order) is the node's.
 
   The merged page holds the keys up to the smallest `next_cursor` any node
   returned (a node that stopped earlier has not been read past it, so nothing

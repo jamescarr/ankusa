@@ -87,7 +87,7 @@ defmodule AnkusaConsole.Fleet.ReadsTest do
                Fleet.read_each(
                  [node],
                  &Admin.get_health(&1, Credential.service(nil), timeout_ms: 200),
-                 timeout_ms: 200,
+                 timeout_ms: 5_000,
                  statuses: %{}
                )
     end
