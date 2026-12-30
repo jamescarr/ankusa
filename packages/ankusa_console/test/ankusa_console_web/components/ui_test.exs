@@ -188,6 +188,20 @@ defmodule AnkusaConsoleWeb.UITest do
       assert has_element?(view, "#gallery-panel", "Node a")
     end
 
+    test "a button inside a row that opens runs its own action, and the table guards it",
+         %{conn: conn} do
+      {view, html} = gallery(conn)
+
+      [table] = Enum.to_list(query(html, "#gallery-nodes-table"))
+      assert [hook] = LazyHTML.attribute(table, "phx-hook")
+      assert hook =~ "DataTable"
+      assert LazyHTML.attribute(table, "data-own-click") == ["[]"]
+
+      view |> form("#gallery_nodes-b form", %{}) |> render_submit(%{"what" => "check-b"})
+      assert last_event(view) == ~s|gallery %{"what" => "check-b"}|
+      refute has_element?(view, "#gallery-panel")
+    end
+
     test "a confirmation is a native dialog whose button is the verb, and sends its event",
          %{conn: conn} do
       {view, _html} = gallery(conn)
@@ -244,6 +258,21 @@ defmodule AnkusaConsoleWeb.UITest do
       assert texts(full, "td.text-right") == ["1", "2"]
       assert query(full, "tr[tabindex]") |> Enum.empty?()
       assert [_] = Enum.to_list(query(full, "tr#t-empty.hidden.only\\:table-row"))
+    end
+
+    test "a click on a control in a row is the control's, not the row's (assets/js/rows.js)" do
+      script = Path.expand("../../js/rows_test.mjs", __DIR__)
+
+      node =
+        System.find_executable("node") ||
+          flunk("the console's suite needs Node for #{script}; `mise install` provides it")
+
+      {output, status} =
+        System.cmd(node, ["--no-warnings", "--test-reporter=spec", script],
+          stderr_to_stdout: true
+        )
+
+      assert status == 0, output
     end
   end
 
