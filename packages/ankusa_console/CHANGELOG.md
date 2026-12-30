@@ -59,3 +59,10 @@ All notable changes to the Ankusa console are documented here. It is the
   committed and refused, deliveries that succeeded and failed, dead letters),
   six series of the last 120 samples, and the 20 busiest tenants by pending,
   in-flight and ingest; a scrape over 32 MiB is not read.
+- Who a write goes to (`AnkusaConsole.Fleet.targets/1`): the nodes that hold
+  limits, suspensions, quota counts, routes, sources, replays and the pen,
+  grouped by the store they share, a node with unknown facts as a group of its
+  own; every node read at once with an unreachable one not asked
+  (`read_each/3`); several nodes' pages of one list merged in key order
+  (`merge_pages/3`); and whether the nodes agree
+  (`AnkusaConsole.Fleet.Convergence`: in sync, drifted, unknown, shared).
