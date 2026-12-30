@@ -20,6 +20,15 @@ defmodule AnkusaConsole.ApiTest do
 
   defp get(node, opts \\ []), do: Api.request(node, :admin, cred(), :get, "/v1/thing", opts)
 
+  # The sockets of this VM connected to `port`: the client side of each
+  # connection to a stub node.
+  defp connections_to(port) do
+    Enum.count(Port.list(), fn socket ->
+      Port.info(socket, :name) == {:name, ~c"tcp_inet"} and
+        match?({:ok, {_address, ^port}}, :inet.peername(socket))
+    end)
+  end
+
   defp closed_port do
     {:ok, socket} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
     {:ok, port} = :inet.port(socket)
@@ -191,7 +200,9 @@ defmodule AnkusaConsole.ApiTest do
       holders =
         for _ <- 1..50, do: Task.async(fn -> get(node, timeout_ms: 4_000) end)
 
-      Process.sleep(300)
+      # A connection is made while it is checked out: once 50 are open to the
+      # stub, every one of the pool's is held.
+      eventually(fn -> connections_to(node.port) >= 50 end, 2_000)
       started = System.monotonic_time(:millisecond)
 
       assert {:error, %Error{kind: :unreachable, reason: :pool_timeout} = error} =
