@@ -195,3 +195,15 @@ All notable changes to the Ankusa console are documented here. It is the
   every change to the console or `sdk-elixir`, publishes
   `jamescarr/ankusa-console:edge` from `main`, and releases it on an
   `ankusa_console-vX.Y.Z` tag.
+- Writing sources from the Sources page: New source (a name and its JSON
+  spec, parsed as it is typed) and Edit (the entry as the nodes show it),
+  reviewed key by key with where they will be written, then written to every
+  node that keeps the fleet's sources, each node's answer kept in the
+  source's panel with Retry on the ones that failed. A value a node hides
+  (`[REDACTED]`) must be replaced before a review; `verify.secret` may be left
+  out instead and each node keeps its own. A save creates the source on a
+  node that lacks it. A node's refusal is shown in its own words, and a name
+  that exists links to that source. A created source on a fleet with routes
+  enabled offers the route a hook needs. Delete asks first; a node whose
+  queue still holds deliveries of the source says how many, and they can be
+  dead-lettered so the source is deleted.

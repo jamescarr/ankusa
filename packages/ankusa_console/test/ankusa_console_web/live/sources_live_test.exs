@@ -208,13 +208,16 @@ defmodule AnkusaConsoleWeb.SourcesLiveTest do
     view |> element("#source-new") |> render_click()
     assert_patch(view, ~p"/sources?#{[tenant: tenant, new: "1"]}")
     assert has_element?(view, "#source-panel h2", "New source")
-    assert has_element?(view, ~s|#source-panel [data-placeholder="source-editor"]|)
+    assert has_element?(view, "#source-panel #source-editor-name")
+    assert has_element?(view, "#source-panel #source-editor-spec", ~s|"type": "none"|)
 
     {:ok, view, html} = live(conn, ~p"/sources?#{[tenant: tenant, source: "ed", edit: "1"]}")
-    refute html =~ "source-editor"
+    refute html =~ "source-editor-form"
     loaded(view)
     assert has_element?(view, "#source-panel h2", "Edit ed")
-    assert has_element?(view, ~s|#source-panel [data-placeholder="source-editor"]|)
+    refute has_element?(view, "#source-panel #source-editor-name")
+    assert has_element?(view, "#source-panel #source-editor-spec", ~s|"type": "log"|)
+    refute has_element?(view, "#source-panel #source-editor-spec", "source_id")
   end
 
   test "a token the fleet no longer accepts ends the session", %{conn: conn, tenant: tenant} do
