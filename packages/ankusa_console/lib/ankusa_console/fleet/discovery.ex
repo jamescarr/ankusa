@@ -28,6 +28,12 @@ defmodule AnkusaConsole.Fleet.Discovery do
   restarted process starts from the last answer), and broadcasts
   `{:fleet, :nodes}` on `"fleet"` when the list changed. `nodes/1` and
   `node/2` read the table without calling any process.
+
+  With `:pollers` (the application's), each lookup also makes sure every node
+  has its poller (`AnkusaConsole.Fleet.Poller`): a node that left, or whose
+  address changed, has its poller stopped and its snapshot deleted before
+  `{:fleet, :nodes}` is sent, and a node without one gets one, so a poller
+  missing for any reason is back within 30 s.
   """
 
   use GenServer
@@ -36,7 +42,7 @@ defmodule AnkusaConsole.Fleet.Discovery do
 
   require Logger
 
-  alias AnkusaConsole.Fleet.Node
+  alias AnkusaConsole.Fleet.{Node, Poller}
 
   @table :ankusa_console_nodes
   @topic "fleet"
@@ -149,7 +155,8 @@ defmodule AnkusaConsole.Fleet.Discovery do
   Start it. Options: `:entries` (required), `:resolver` (`resolve/1`),
   `:interval_ms` (#{@interval_ms}), `:table` (`#{inspect(@table)}`, created
   beforehand with `create_table/1`), `:topic` (`#{inspect(@topic)}`), `:name`
-  (`#{inspect(__MODULE__)}`; `nil` for none).
+  (`#{inspect(__MODULE__)}`; `nil` for none), `:pollers` (`false`, none; or
+  the options `AnkusaConsole.Fleet.Poller.start/2` and `stop/2` take).
 
   The first lookup is made before it returns, so the table holds the fleet once
   the application has started.
@@ -170,6 +177,7 @@ defmodule AnkusaConsole.Fleet.Discovery do
       interval_ms: Keyword.get(opts, :interval_ms, @interval_ms),
       table: table,
       topic: Keyword.get(opts, :topic, @topic),
+      pollers: Keyword.get(opts, :pollers, false),
       nodes: nodes(table),
       dropped: []
     }
@@ -183,17 +191,30 @@ defmodule AnkusaConsole.Fleet.Discovery do
   defp refresh(state) do
     Process.send_after(self(), :refresh, state.interval_ms)
     {nodes, dropped} = expand(state.entries, state.resolver, previous: state.nodes)
-    if nodes != state.nodes, do: publish(state, nodes)
+    changed? = nodes != state.nodes
+    if changed?, do: write(state, nodes)
+    ensure_pollers(state, nodes)
+
+    if changed?,
+      do: Phoenix.PubSub.broadcast(AnkusaConsole.PubSub, state.topic, {:fleet, :nodes})
+
     if dropped != [] and dropped != state.dropped, do: warn_dropped(dropped)
     %{state | nodes: nodes, dropped: dropped}
   end
 
-  defp publish(state, nodes) do
+  defp write(state, nodes) do
     # One insert of a list is atomic: a reader sees the old list or the new.
     :ets.insert(state.table, [{:nodes, nodes} | Enum.map(nodes, &{&1.id, &1})])
     ids = MapSet.new(nodes, & &1.id)
     for %{id: id} <- state.nodes, not MapSet.member?(ids, id), do: :ets.delete(state.table, id)
-    Phoenix.PubSub.broadcast(AnkusaConsole.PubSub, state.topic, {:fleet, :nodes})
+  end
+
+  defp ensure_pollers(%{pollers: false}, _nodes), do: :ok
+
+  defp ensure_pollers(%{pollers: opts} = state, nodes) do
+    for node <- state.nodes, node not in nodes, do: Poller.stop(node.id, opts)
+    for node <- nodes, do: Poller.start(node, opts)
+    :ok
   end
 
   defp warn_dropped(dropped) do

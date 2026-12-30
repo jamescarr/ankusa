@@ -34,3 +34,9 @@ All notable changes to the Ankusa console are documented here. It is the
   routes, a tenant's routes, the IP rules and the dry run; and a contract test
   that holds every operation the console calls against core's OpenAPI
   document, so a route renamed or moved in core fails the console's checks.
+- A poller per node (`AnkusaConsole.Fleet.Poller`): each node's health and
+  readiness every 5 s as a status (healthy, degraded, not ready, draining,
+  unauthorized, unreachable after three missed probes, connecting), read with
+  `AnkusaConsole.Fleet.snapshot/1` and `statuses/0`; a change is announced on
+  `"fleet"` at most once a second per node, and `AnkusaConsole.Changed` sends a
+  `{:changed, kind, key}` hint at most once per 500 ms.
