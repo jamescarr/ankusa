@@ -23,3 +23,7 @@ All notable changes to the Ankusa console are documented here. It is the
 - `DESIGN.md`: what the console looks like and how it behaves: layout, type,
   the light and dark themes, status words, keys and states. Every UI change is
   built to it.
+- The client of the nodes' operator API (`AnkusaConsole.Api`): one request
+  function with deadlines and no hidden retry, one error shape with the node's
+  own code and message, and a function per operation; a credential's token
+  never shows in `inspect/1`.
